@@ -78,7 +78,7 @@ up run -O3 examples/quickstart.up
 
 ## Benchmarks
 
-Measured on a 20,000-row realistic transaction dataset comparing native `up.data` (`-O3`) against Python 3 stdlib, charted with `up.plot`:
+Measured on a 20,000 row realistic transaction dataset comparing native `up.data` (`-O3`) against Python 3 stdlib, charted with `up.plot`:
 
 <p align="center">
   <img src="./docs/assets/bench_dark.svg#gh-dark-mode-only" width="760" alt="up.data benchmark comparison" />
