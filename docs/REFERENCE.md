@@ -1,17 +1,18 @@
 # up.data API Reference
 
-Complete API reference for `up.data` covering 160 exported symbols across 7 modules.
+Complete API reference for `up.data` covering 251 exported symbols across 8 modules.
 
 ## Modules
 
 | Module | Source | Symbols | Description |
 | --- | --- | ---: | --- |
 | [Package Entry Point](#mod) | `src/mod.up` | 1 | Unified re-export of all up.data subsystems and package version metadata. |
-| [Typed Series](#series) | `src/series.up` | 76 | Columnar vectors with null masks, arithmetic, statistics, string ops, rolling windows, and sorting. |
-| [DataFrame](#dataframe) | `src/dataframe.up` | 39 | Tabular container supporting selection, filtering, sorting, melting, pivoting, correlation, and parallel upflow reductions. |
-| [GroupBy Aggregations](#groupby) | `src/groupby.up` | 12 | Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, and multi-metric summary). |
-| [Relational Hash Joins](#join) | `src/join.up` | 2 | Inner, left, right, outer, semi, anti, and cross joins with automatic column collision suffixes. |
-| [CSV, TSV, JSON, JSONL, and .updf I/O](#codec) | `src/codec.up` | 26 | RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files. |
+| [Typed Series](#series) | `src/series.up` | 100 | Columnar vectors with null masks, arithmetic, statistics, string ops, rolling windows, and sorting. |
+| [DataFrame](#dataframe) | `src/dataframe.up` | 55 | Tabular container supporting selection, filtering, sorting, melting, pivoting, correlation, and parallel upflow reductions. |
+| [GroupBy Aggregations](#groupby) | `src/groupby.up` | 17 | Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, and multi-metric summary). |
+| [Relational Hash Joins](#join) | `src/join.up` | 3 | Inner, left, right, outer, semi, anti, and cross joins with automatic column collision suffixes. |
+| [CSV, TSV, JSON, JSONL, and .updf I/O](#codec) | `src/codec.up` | 29 | RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files. |
+| [Lazy Query Planner and Partitioned Frames](#lazy) | `src/lazy.up` | 42 | Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame parallel reductions via upflow. |
 | [Terminal & upnote Display](#terminal) | `src/terminal.up` | 4 | Unicode box-drawing terminal table renderer and upnote structured MIME serializer. |
 
 <a id="mod"></a>
@@ -27,7 +28,7 @@ func upDataVersion() -> str
 
 Return the current semantic version string of the up.data package.
 
-Returns: Package version string (for example "0.1.0").
+Returns: Package version string (for example "0.2.0").
 
 <a id="series"></a>
 ## Typed Series
@@ -661,12 +662,13 @@ Returns: Float64 cumulative sum Series.
 func Series.rollingMean(window: int) -> Series
 ```
 
-Compute trailing moving average over a fixed window size.
+Compute trailing moving average over a fixed window size. Compute trailing rolling arithmetic mean over a fixed window size in O(n) time.
 
 Parameters:
 - `window`: Window width (>= 1).
+- `window`: Window width (>= 1).
 
-Returns: Float64 Series with nulls for indices < window - 1.
+Returns: Float64 Series of rolling means.
 
 ### `Series.rollingSum`
 
@@ -674,7 +676,7 @@ Returns: Float64 Series with nulls for indices < window - 1.
 func Series.rollingSum(window: int) -> Series
 ```
 
-Compute trailing rolling sum over a fixed window size.
+Compute trailing rolling sum over a fixed window size in O(n) time.
 
 Parameters:
 - `window`: Window width (>= 1).
@@ -805,6 +807,284 @@ Parameters:
 - `ascending`: Sort ascending when true, descending when false.
 
 Returns: Sorted Series.
+
+### `Series.isna`
+
+```up
+func Series.isna() -> List<bool>
+```
+
+Return a boolean mask where true indicates a null entry.
+
+Returns: Boolean null mask of length len().
+
+### `Series.notna`
+
+```up
+func Series.notna() -> List<bool>
+```
+
+Return a boolean mask where true indicates a non-null entry.
+
+Returns: Boolean validity mask of length len().
+
+### `Series.ffill`
+
+```up
+func Series.ffill() -> Series
+```
+
+Forward-fill null entries using the last observed non-null value.
+
+Returns: Forward-filled float64 Series (or string Series for text columns).
+
+### `Series.bfill`
+
+```up
+func Series.bfill() -> Series
+```
+
+Backward-fill null entries using the next observed non-null value.
+
+Returns: Backward-filled float64 Series (or string Series for text columns).
+
+### `Series.interpolate`
+
+```up
+func Series.interpolate() -> Series
+```
+
+Linearly interpolate missing numeric values between neighboring valid observations.
+
+Returns: Interpolated float64 Series.
+
+### `Series.cummax`
+
+```up
+func Series.cummax() -> Series
+```
+
+Compute cumulative maximum over non-null numeric entries.
+
+Returns: Cumulative maximum float64 Series.
+
+### `Series.cummin`
+
+```up
+func Series.cummin() -> Series
+```
+
+Compute cumulative minimum over non-null numeric entries.
+
+Returns: Cumulative minimum float64 Series.
+
+### `Series.cumprod`
+
+```up
+func Series.cumprod() -> Series
+```
+
+Compute cumulative product over non-null numeric entries.
+
+Returns: Cumulative product float64 Series.
+
+### `Series.rollingMin`
+
+```up
+func Series.rollingMin(window: int) -> Series
+```
+
+Compute rolling window minimum over a trailing window of size window.
+
+Parameters:
+- `window`: Window length (>= 1).
+
+Returns: Rolling minimum float64 Series.
+
+### `Series.rollingMax`
+
+```up
+func Series.rollingMax(window: int) -> Series
+```
+
+Compute rolling window maximum over a trailing window of size window.
+
+Parameters:
+- `window`: Window length (>= 1).
+
+Returns: Rolling maximum float64 Series.
+
+### `Series.ewmStd`
+
+```up
+func Series.ewmStd(alpha: float) -> Series
+```
+
+Compute exponentially weighted moving standard deviation with smoothing factor alpha.
+
+Parameters:
+- `alpha`: Smoothing weight in (0, 1].
+
+Returns: Exponentially weighted moving standard deviation Series.
+
+### `Series.rank`
+
+```up
+func Series.rank(ascending: bool, dense: bool) -> Series
+```
+
+Assign 1-based ordinal or dense ranks to non-null entries (null entries remain null).
+
+Parameters:
+- `ascending`: Rank smallest first when true, largest first when false.
+- `dense`: Use consecutive dense ranks (1, 1, 2) when true, competition ranks (1, 1, 3) when false.
+
+Returns: Float64 Series containing ranks.
+
+### `Series.zscore`
+
+```up
+func Series.zscore() -> Series
+```
+
+Standardize numeric values into z-scores using (x - mean) / std.
+
+Returns: Standardized float64 Series.
+
+### `Series.minMaxScale`
+
+```up
+func Series.minMaxScale() -> Series
+```
+
+Normalize numeric values into the [0, 1] interval via min-max scaling.
+
+Returns: Scaled float64 Series.
+
+### `Series.skew`
+
+```up
+func Series.skew() -> float
+```
+
+Compute sample skewness of non-null numeric entries.
+
+Returns: Sample skewness (0.0 when fewer than 3 valid values or zero variance).
+
+### `Series.kurtosis`
+
+```up
+func Series.kurtosis() -> float
+```
+
+Compute excess kurtosis (Fisher definition) of non-null numeric entries.
+
+Returns: Sample excess kurtosis (0.0 when fewer than 4 valid values or zero variance).
+
+### `Series.cut`
+
+```up
+func Series.cut(edges: List<float>, labels: List<str>) -> Series
+```
+
+Bin numeric values into discrete intervals defined by ascending bin edges.
+
+Parameters:
+- `edges`: Sorted bin boundary values of length k + 1.
+- `labels`: Optional bin labels of length k (auto-generated when empty).
+
+Returns: Categorical string Series of bin assignments.
+
+### `Series.qcut`
+
+```up
+func Series.qcut(q: int, labels: List<str>) -> Series
+```
+
+Bin numeric values into q equal-frequency quantile buckets.
+
+Parameters:
+- `q`: Number of quantile buckets (>= 2).
+- `labels`: Optional labels of length q (auto-generated as Q1..Qq when empty).
+
+Returns: Categorical string Series of quantile bucket assignments.
+
+### `Series.isin`
+
+```up
+func Series.isin(targets: List<str>) -> List<bool>
+```
+
+Test membership of each entry against a list of allowed string values.
+
+Parameters:
+- `targets`: Allowed string values.
+
+Returns: Boolean mask indicating membership.
+
+### `Series.strReplace`
+
+```up
+func Series.strReplace(oldSub: str, newSub: str) -> Series
+```
+
+Replace all occurrences of oldSub with newSub across string entries.
+
+Parameters:
+- `oldSub`: Substring to search for.
+- `newSub`: Replacement substring.
+
+Returns: Transformed string Series.
+
+### `Series.strStartsWith`
+
+```up
+func Series.strStartsWith(prefix: str) -> List<bool>
+```
+
+Return a boolean mask for entries starting with prefix.
+
+Parameters:
+- `prefix`: Required prefix string.
+
+Returns: Boolean match mask.
+
+### `Series.strEndsWith`
+
+```up
+func Series.strEndsWith(suffix: str) -> List<bool>
+```
+
+Return a boolean mask for entries ending with suffix.
+
+Parameters:
+- `suffix`: Required suffix string.
+
+Returns: Boolean match mask.
+
+### `Series.strLen`
+
+```up
+func Series.strLen() -> Series
+```
+
+Compute byte length of each entry as a nullable integer Series.
+
+Returns: Integer Series of string lengths.
+
+### `Series.strSlice`
+
+```up
+func Series.strSlice(start: int, count: int) -> Series
+```
+
+Extract a substring slice of length count starting at byte offset start.
+
+Parameters:
+- `start`: Zero-based start offset.
+- `count`: Maximum bytes to extract.
+
+Returns: Sliced string Series.
 
 ### `seriesFloat`
 
@@ -1289,6 +1569,183 @@ Parameters:
 
 Returns: Filtered DataFrame.
 
+### `DataFrame.filterNeStr`
+
+```up
+func DataFrame.filterNeStr(colName: str, value: str) -> DataFrame
+```
+
+Filter rows where column colName does not equal a given string value.
+
+Parameters:
+- `colName`: Target column name.
+- `value`: Excluded string value.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.filterBetween`
+
+```up
+func DataFrame.filterBetween(colName: str, lo: float, hi: float) -> DataFrame
+```
+
+Filter rows where numeric column colName lies in the inclusive range [lo, hi].
+
+Parameters:
+- `colName`: Target numeric column name.
+- `lo`: Inclusive lower bound.
+- `hi`: Inclusive upper bound.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.filterIsIn`
+
+```up
+func DataFrame.filterIsIn(colName: str, values: List<str>) -> DataFrame
+```
+
+Filter rows where column colName matches any string in values.
+
+Parameters:
+- `colName`: Target column name.
+- `values`: Allowed string values.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.filterNull`
+
+```up
+func DataFrame.filterNull(colName: str) -> DataFrame
+```
+
+Filter rows where column colName is null.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Filtered DataFrame containing rows with null in colName.
+
+### `DataFrame.filterNotNull`
+
+```up
+func DataFrame.filterNotNull(colName: str) -> DataFrame
+```
+
+Filter rows where column colName is not null.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Filtered DataFrame containing rows with valid values in colName.
+
+### `DataFrame.sortByMulti`
+
+```up
+func DataFrame.sortByMulti(colNames: List<str>, ascendingList: List<bool>) -> DataFrame
+```
+
+Sort rows by multiple columns in priority order (leftmost column has highest precedence).
+
+Parameters:
+- `colNames`: Ordered list of sort key column names.
+- `ascendingList`: Per-column ascending flags (defaults to ascending when shorter than colNames).
+
+Returns: Multi-key sorted DataFrame.
+
+### `DataFrame.sample`
+
+```up
+func DataFrame.sample(k: int, seed: int) -> DataFrame
+```
+
+Deterministically draw up to k rows without replacement using a seeded linear congruential generator.
+
+Parameters:
+- `k`: Number of rows to sample.
+- `seed`: Deterministic RNG seed.
+
+Returns: Sampled DataFrame.
+
+### `DataFrame.fillnaFloat`
+
+```up
+func DataFrame.fillnaFloat(colName: str, val: float) -> DataFrame
+```
+
+Fill nulls in a single numeric column with a constant float value.
+
+Parameters:
+- `colName`: Target column name.
+- `val`: Replacement numeric value.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.ffill`
+
+```up
+func DataFrame.ffill(colName: str) -> DataFrame
+```
+
+Forward-fill nulls in a single column.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.bfill`
+
+```up
+func DataFrame.bfill(colName: str) -> DataFrame
+```
+
+Backward-fill nulls in a single column.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.interpolate`
+
+```up
+func DataFrame.interpolate(colName: str) -> DataFrame
+```
+
+Linearly interpolate missing numeric values in a single column.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.valueCounts`
+
+```up
+func DataFrame.valueCounts(colName: str) -> DataFrame
+```
+
+Compute a frequency table DataFrame (value, count, proportion) for a single column.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Frequency summary DataFrame sorted descending by count.
+
+### `DataFrame.explode`
+
+```up
+func DataFrame.explode(colName: str, sep: str) -> DataFrame
+```
+
+Split delimited string entries in colName into multiple rows while duplicating other columns.
+
+Parameters:
+- `colName`: Column containing delimited tokens.
+- `sep`: Token separator (for example "," or "|").
+
+Returns: Exploded DataFrame.
+
 ### `DataFrame.dropna`
 
 ```up
@@ -1444,6 +1901,52 @@ Parameters:
 - `b`: Bottom DataFrame.
 
 Returns: Combined DataFrame with a.nrows() + b.nrows() rows.
+
+### `dfConcatCols`
+
+```up
+func dfConcatCols(a: DataFrame, b: DataFrame) -> DataFrame
+```
+
+Horizontally concatenate two DataFrames with identical row counts.
+
+Parameters:
+- `a`: Left DataFrame.
+- `b`: Right DataFrame (colliding column names receive a "_right" suffix).
+
+Returns: Combined wide DataFrame.
+
+### `dfCrosstab`
+
+```up
+func dfCrosstab(df: DataFrame, rowCol: str, colCol: str) -> DataFrame
+```
+
+Compute a contingency cross-tabulation frequency table between two categorical columns.
+
+Parameters:
+- `df`: Source DataFrame.
+- `rowCol`: Column defining output rows.
+- `colCol`: Column whose unique values become output count columns.
+
+Returns: Cross-tabulation DataFrame with integer frequency counts.
+
+### `dfPivotAgg`
+
+```up
+func dfPivotAgg(df: DataFrame, indexCol: str, pivotCol: str, valueCol: str, agg: str) -> DataFrame
+```
+
+Pivot a long DataFrame into a wide summary matrix with configurable aggregation mode.
+
+Parameters:
+- `df`: Source DataFrame.
+- `indexCol`: Row key column name.
+- `pivotCol`: Column whose unique values become output column names.
+- `valueCol`: Numeric column to aggregate.
+- `agg`: Aggregation function: "sum", "mean", "count", "min", or "max".
+
+Returns: Pivoted wide DataFrame.
 
 ### `dfMelt`
 
@@ -1618,6 +2121,59 @@ Parameters:
 
 Returns: Summary DataFrame with one row per group.
 
+### `GroupBy.first`
+
+```up
+func GroupBy.first(valCol: str) -> DataFrame
+```
+
+Aggregate the first non-null numeric value per group.
+
+Parameters:
+- `valCol`: Numeric column name.
+
+Returns: DataFrame with keyCol and valCol columns.
+
+### `GroupBy.last`
+
+```up
+func GroupBy.last(valCol: str) -> DataFrame
+```
+
+Aggregate the last non-null numeric value per group.
+
+Parameters:
+- `valCol`: Numeric column name.
+
+Returns: DataFrame with keyCol and valCol columns.
+
+### `GroupBy.nunique`
+
+```up
+func GroupBy.nunique(valCol: str) -> DataFrame
+```
+
+Count distinct non-null values in valCol per group.
+
+Parameters:
+- `valCol`: Target column name.
+
+Returns: DataFrame with keyCol and valCol unique count columns.
+
+### `GroupBy.quantile`
+
+```up
+func GroupBy.quantile(valCol: str, q: float) -> DataFrame
+```
+
+Aggregate a specified quantile q in [0, 1] per group.
+
+Parameters:
+- `valCol`: Numeric column name.
+- `q`: Quantile level in [0, 1].
+
+Returns: DataFrame with keyCol and valCol quantile columns.
+
 ### `dfGroupBy`
 
 ```up
@@ -1631,6 +2187,21 @@ Parameters:
 - `keyCol`: Grouping key column name.
 
 Returns: GroupBy handle ready for aggregation.
+
+### `dfGroupByMulti`
+
+```up
+func dfGroupByMulti(df: DataFrame, keyCols: List<str>, sep: str) -> GroupBy
+```
+
+Partition a DataFrame by multiple key columns using a composite key separator.
+
+Parameters:
+- `df`: Source DataFrame.
+- `keyCols`: Ordered list of grouping column names.
+- `sep`: Separator joining composite keys (for example "|").
+
+Returns: GroupBy handle keyed on the joined composite column.
 
 <a id="join"></a>
 ## Relational Hash Joins
@@ -1669,6 +2240,22 @@ Parameters:
 - `how`: Join mode: "inner", "left", "right", "outer", "semi", "anti", or "cross".
 
 Returns: Joined DataFrame.
+
+### `dfJoinAsof`
+
+```up
+func dfJoinAsof(left: DataFrame, right: DataFrame, keyCol: str, direction: str) -> DataFrame
+```
+
+Perform an ordered as-of join matching each numeric left key to the closest right key.
+
+Parameters:
+- `left`: Left DataFrame containing numeric keyCol.
+- `right`: Right DataFrame containing numeric keyCol.
+- `keyCol`: Shared numeric ordering key column (such as timestamp).
+- `direction`: Match direction: "backward" (<= left), "forward" (>= left), or "nearest".
+
+Returns: Left-aligned DataFrame enriched with matched right columns.
 
 <a id="codec"></a>
 ## CSV, TSV, JSON, JSONL, and .updf I/O
@@ -1782,10 +2369,10 @@ Parameters:
 
 Returns: Parsed DataFrame.
 
-### `parseTsv`
+### `dfParseTsv`
 
 ```up
-func parseTsv(text: str) -> DataFrame
+func dfParseTsv(text: str) -> DataFrame
 ```
 
 Parse TSV (tab-separated) text into a typed DataFrame.
@@ -1805,6 +2392,48 @@ Read and parse a TSV file from disk into a typed DataFrame.
 
 Parameters:
 - `path`: Filesystem path to a .tsv file.
+
+Returns: Parsed DataFrame.
+
+### `parseCsvOptions`
+
+```up
+func parseCsvOptions(text: str, sep: str, hasHeader: bool, skipRows: int) -> DataFrame
+```
+
+Parse delimited text with custom delimiter, optional header toggle, and leading row skipping.
+
+Parameters:
+- `text`: Raw delimited text payload.
+- `sep`: Field delimiter string (for example "," or ";" or "\t").
+- `hasHeader`: Treat the first unskipped row as column headers when true, otherwise generate c0..ck names.
+- `skipRows`: Number of initial non-empty lines to skip before reading headers or data.
+
+Returns: Parsed DataFrame.
+
+### `parseJson`
+
+```up
+func parseJson(text: str) -> DataFrame
+```
+
+Parse a JSON array of row objects into a typed DataFrame.
+
+Parameters:
+- `text`: JSON text containing an array of JSON objects.
+
+Returns: Parsed DataFrame.
+
+### `readJson`
+
+```up
+func readJson(path: str) -> DataFrame
+```
+
+Read and parse a JSON array file from disk into a typed DataFrame.
+
+Parameters:
+- `path`: Filesystem path to a .json file.
 
 Returns: Parsed DataFrame.
 
@@ -2013,6 +2642,518 @@ Parameters:
 - `path`: Input .updf file path.
 
 Returns: Decoded DataFrame.
+
+<a id="lazy"></a>
+## Lazy Query Planner and Partitioned Frames
+
+Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame parallel reductions via upflow.
+
+### `LAZY_FILTER_GT`
+
+```up
+const LAZY_FILTER_GT: int = 1
+```
+
+Lazy plan operation: filter numeric column greater than threshold.
+
+### `LAZY_FILTER_GE`
+
+```up
+const LAZY_FILTER_GE: int = 2
+```
+
+Lazy plan operation: filter numeric column greater than or equal to threshold.
+
+### `LAZY_FILTER_LT`
+
+```up
+const LAZY_FILTER_LT: int = 3
+```
+
+Lazy plan operation: filter numeric column less than threshold.
+
+### `LAZY_FILTER_EQ_STR`
+
+```up
+const LAZY_FILTER_EQ_STR: int = 4
+```
+
+Lazy plan operation: filter string column equal to value.
+
+### `LAZY_SELECT`
+
+```up
+const LAZY_SELECT: int = 5
+```
+
+Lazy plan operation: project a subset of columns.
+
+### `LAZY_DROP`
+
+```up
+const LAZY_DROP: int = 6
+```
+
+Lazy plan operation: drop specified columns.
+
+### `LAZY_SORT`
+
+```up
+const LAZY_SORT: int = 7
+```
+
+Lazy plan operation: sort by a column.
+
+### `LAZY_LIMIT`
+
+```up
+const LAZY_LIMIT: int = 8
+```
+
+Lazy plan operation: cap row count to leading k rows.
+
+### `LazyOp`
+
+```up
+class LazyOp
+```
+
+Single logical operator node stored inside a LazyFrame execution plan.
+
+Fields:
+- `kind: int`
+- `col: str`
+- `numVal: float`
+- `strVal: str`
+- `colList: List<str>`
+- `asc: bool`
+- `limitN: int`
+
+### `LazyOp.init`
+
+```up
+func LazyOp.init(kind: int, col: str, numVal: float, strVal: str, colList: List<str>, asc: bool, limitN: int) -> LazyOp
+```
+
+Construct a logical plan operator node.
+
+Parameters:
+- `kind`: Operator tag (LAZY_FILTER_GT .. LAZY_LIMIT).
+- `col`: Target column name when applicable.
+- `numVal`: Numeric predicate threshold when applicable.
+- `strVal`: String predicate value when applicable.
+- `colList`: Column projection or drop list when applicable.
+- `asc`: Sort direction flag for LAZY_SORT.
+- `limitN`: Row limit for LAZY_LIMIT.
+
+### `LazyOp.describe`
+
+```up
+func LazyOp.describe() -> str
+```
+
+Format a single-line human-readable plan description for explain().
+
+Returns: Operator description string.
+
+### `LazyFrame`
+
+```up
+class LazyFrame
+```
+
+Deferred tabular query plan supporting predicate pushdown, plan inspection, and collection.
+
+Fields:
+- `sourceDf: DataFrame`
+- `sourceCsvPath: str`
+- `hasSourceDf: bool`
+- `ops: List<LazyOp>`
+
+### `LazyFrame.init`
+
+```up
+func LazyFrame.init(sourceDf: DataFrame, sourceCsvPath: str, hasSourceDf: bool, ops: List<LazyOp>) -> LazyFrame
+```
+
+Create a LazyFrame backed by an in-memory DataFrame or CSV file path.
+
+Parameters:
+- `sourceDf`: Backing DataFrame (ignored when hasSourceDf is false).
+- `sourceCsvPath`: Backing CSV path (used when hasSourceDf is false).
+- `hasSourceDf`: True when backed by an eager DataFrame.
+- `ops`: Ordered list of deferred logical operators.
+
+### `LazyFrame.appendOp`
+
+```up
+func LazyFrame.appendOp(op: LazyOp) -> LazyFrame
+```
+
+Clone the current operator list and append one new LazyOp.
+
+Parameters:
+- `op`: Operator to append.
+
+Returns: New LazyFrame containing the appended operator.
+
+### `LazyFrame.filterGt`
+
+```up
+func LazyFrame.filterGt(colName: str, threshold: float) -> LazyFrame
+```
+
+Queue a numeric greater-than predicate.
+
+Parameters:
+- `colName`: Target numeric column.
+- `threshold`: Strict lower bound.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.filterGe`
+
+```up
+func LazyFrame.filterGe(colName: str, threshold: float) -> LazyFrame
+```
+
+Queue a numeric greater-or-equal predicate.
+
+Parameters:
+- `colName`: Target numeric column.
+- `threshold`: Inclusive lower bound.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.filterLt`
+
+```up
+func LazyFrame.filterLt(colName: str, threshold: float) -> LazyFrame
+```
+
+Queue a numeric less-than predicate.
+
+Parameters:
+- `colName`: Target numeric column.
+- `threshold`: Strict upper bound.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.filterEqStr`
+
+```up
+func LazyFrame.filterEqStr(colName: str, value: str) -> LazyFrame
+```
+
+Queue an exact string equality predicate.
+
+Parameters:
+- `colName`: Target string column.
+- `value`: Exact match string.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.select`
+
+```up
+func LazyFrame.select(cols: List<str>) -> LazyFrame
+```
+
+Queue a column projection.
+
+Parameters:
+- `cols`: Ordered column names to keep.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.dropCols`
+
+```up
+func LazyFrame.dropCols(cols: List<str>) -> LazyFrame
+```
+
+Queue dropping one or more columns.
+
+Parameters:
+- `cols`: Column names to exclude.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.sortBy`
+
+```up
+func LazyFrame.sortBy(colName: str, ascending: bool) -> LazyFrame
+```
+
+Queue a single-column sort.
+
+Parameters:
+- `colName`: Column to sort by.
+- `ascending`: Sort ascending when true, descending when false.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.limit`
+
+```up
+func LazyFrame.limit(k: int) -> LazyFrame
+```
+
+Queue a row limit cap.
+
+Parameters:
+- `k`: Maximum rows to retain.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.optimizedOps`
+
+```up
+func LazyFrame.optimizedOps() -> List<LazyOp>
+```
+
+Optimize the operator queue by pushing filter predicates ahead of sorts and projections where safe.
+
+Returns: Optimized operator list.
+
+### `LazyFrame.explain`
+
+```up
+func LazyFrame.explain() -> str
+```
+
+Format the optimized logical query plan for inspection and debugging.
+
+Returns: Multi-line query plan string.
+
+### `LazyFrame.collect`
+
+```up
+func LazyFrame.collect() -> DataFrame
+```
+
+Materialize the optimized query plan into a concrete DataFrame.
+
+Returns: Executed DataFrame result.
+
+### `scanFrame`
+
+```up
+func scanFrame(df: DataFrame) -> LazyFrame
+```
+
+Wrap an eager DataFrame as a LazyFrame for deferred optimization and execution.
+
+Parameters:
+- `df`: Input DataFrame.
+
+Returns: LazyFrame handle.
+
+### `scanCsv`
+
+```up
+func scanCsv(path: str) -> LazyFrame
+```
+
+Create a LazyFrame that scans a CSV file from disk upon collect().
+
+Parameters:
+- `path`: Filesystem path to a .csv file.
+
+Returns: LazyFrame handle.
+
+### `partPtrSum`
+
+```up
+func partPtrSum(pv: Ptr, start: int, end: int) -> float
+```
+
+Sendable worker computing the sum over [start, end) of a packed float64 buffer.
+
+Parameters:
+- `pv`: Raw pointer to float64 column values (nulls encoded as 0.0).
+- `start`: Inclusive start index.
+- `end`: Exclusive end index.
+
+Returns: Partial sum for the range.
+
+### `partCsvFilterGt`
+
+```up
+func partCsvFilterGt(csvPayload: str, colName: str, threshold: float) -> str
+```
+
+Sendable worker filtering a serialized CSV partition where colName > threshold.
+
+Parameters:
+- `csvPayload`: Partition CSV text.
+- `colName`: Target numeric column name.
+- `threshold`: Strict lower bound.
+
+Returns: Filtered partition CSV text.
+
+### `partCsvGroupSum`
+
+```up
+func partCsvGroupSum(csvPayload: str, keyCol: str, valCol: str) -> str
+```
+
+Sendable worker computing per-partition GroupBy sum and returning CSV output.
+
+Parameters:
+- `csvPayload`: Partition CSV text.
+- `keyCol`: Grouping key column.
+- `valCol`: Numeric column to sum.
+
+Returns: Partial group sum CSV text.
+
+### `PartitionedFrame`
+
+```up
+class PartitionedFrame
+```
+
+Dask-style chunked DataFrame partitioned into independent shards executed in parallel via upflow.
+
+Fields:
+- `partitions: List<DataFrame>`
+
+### `PartitionedFrame.init`
+
+```up
+func PartitionedFrame.init(partitions: List<DataFrame>) -> PartitionedFrame
+```
+
+Initialize a PartitionedFrame from an ordered list of DataFrame partitions.
+
+Parameters:
+- `partitions`: List of partition DataFrames sharing a schema.
+
+### `PartitionedFrame.npartitions`
+
+```up
+func PartitionedFrame.npartitions() -> int
+```
+
+Return the number of partitions.
+
+Returns: Partition count.
+
+### `PartitionedFrame.partition`
+
+```up
+func PartitionedFrame.partition(idx: int) -> DataFrame
+```
+
+Return the partition at index idx.
+
+Parameters:
+- `idx`: Zero-based partition index.
+
+Returns: Partition DataFrame.
+
+### `PartitionedFrame.nrows`
+
+```up
+func PartitionedFrame.nrows() -> int
+```
+
+Return total row count across all partitions.
+
+Returns: Combined row count.
+
+### `PartitionedFrame.filterGtPar`
+
+```up
+func PartitionedFrame.filterGtPar(colName: str, threshold: float) -> PartitionedFrame
+```
+
+Filter all partitions in parallel where numeric column colName > threshold.
+
+Parameters:
+- `colName`: Target numeric column name.
+- `threshold`: Strict lower bound.
+
+Returns: Filtered PartitionedFrame.
+
+### `PartitionedFrame.sumPar`
+
+```up
+func PartitionedFrame.sumPar(colName: str) -> float
+```
+
+Compute the exact global sum of a numeric column across all partitions in parallel.
+
+Parameters:
+- `colName`: Target numeric column name.
+
+Returns: Global sum.
+
+### `PartitionedFrame.meanPar`
+
+```up
+func PartitionedFrame.meanPar(colName: str) -> float
+```
+
+Compute the exact global mean of a numeric column across all partitions in parallel.
+
+Parameters:
+- `colName`: Target numeric column name.
+
+Returns: Global arithmetic mean (0.0 when no valid entries exist).
+
+### `PartitionedFrame.groupBySumPar`
+
+```up
+func PartitionedFrame.groupBySumPar(keyCol: str, valCol: str) -> DataFrame
+```
+
+Compute a two-stage map-reduce GroupBy sum across all partitions in parallel.
+
+Parameters:
+- `keyCol`: Grouping key column name.
+- `valCol`: Numeric column name to sum.
+
+Returns: Combined DataFrame with one row per global key.
+
+### `PartitionedFrame.compute`
+
+```up
+func PartitionedFrame.compute() -> DataFrame
+```
+
+Concatenate all partitions back into a single concrete DataFrame.
+
+Returns: Materialized DataFrame.
+
+### `dfPartitionSlice`
+
+```up
+func dfPartitionSlice(df: DataFrame, start: int, end: int) -> DataFrame
+```
+
+Extract a contiguous partition slice [start, end) from a DataFrame.
+
+Parameters:
+- `df`: Input DataFrame.
+- `start`: Inclusive start row index.
+- `end`: Exclusive end row index.
+
+Returns: Partition DataFrame slice.
+
+### `dfPartition`
+
+```up
+func dfPartition(df: DataFrame, npartitions: int) -> PartitionedFrame
+```
+
+Split an eager DataFrame into npartitions contiguous slices for parallel processing.
+
+Parameters:
+- `df`: Input DataFrame.
+- `npartitions`: Desired partition count (>= 1).
+
+Returns: PartitionedFrame ready for parallel reductions and map-reduce aggregations.
 
 <a id="terminal"></a>
 ## Terminal & upnote Display

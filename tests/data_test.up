@@ -7,7 +7,7 @@ import bytes
 import mod
 
 test "series: creation, accessors, nulls, math, windows, strings, and sorting" {
-    assertEq(upDataVersion(), "0.1.0")
+    assertEq(upDataVersion(), "0.2.0")
     assertEq(dtypeName(DTYPE_FLOAT), "f64")
     assertEq(dtypeName(DTYPE_INT), "i64")
     assertEq(dtypeName(DTYPE_STR), "str")
@@ -382,3 +382,155 @@ test "io: CSV, TSV, JSON, JSONL, and compressed binary .updf roundtrips" {
     _ = file.remove(jsonlPath)
     _ = file.remove(updfPath)
 }
+
+test "pandas and dask parity: missing fills, windows, binning, multi-groupby, asof join, lazy, and partitioned frames" {
+    # Missing value fills and interpolation
+    sMiss = seriesNullableFloat("sensor", [10.0, 0.0, 0.0, 40.0, 0.0], [true, false, false, true, false])
+    assertEq(sMiss.isna()[1], true)
+    assertEq(sMiss.notna()[0], true)
+    ff = sMiss.ffill()
+    assert(abs(ff.atFloat(2) - 10.0) < 1e-9)
+    assert(abs(ff.atFloat(4) - 40.0) < 1e-9)
+    bf = sMiss.bfill()
+    assert(abs(bf.atFloat(1) - 40.0) < 1e-9)
+    assert(bf.isNull(4))
+    interp = sMiss.interpolate()
+    assert(abs(interp.atFloat(1) - 20.0) < 1e-9)
+    assert(abs(interp.atFloat(2) - 30.0) < 1e-9)
+    assert(abs(interp.atFloat(4) - 40.0) < 1e-9)
+
+    sStrMiss = seriesNullableStr("code", ["A", "", "B"], [true, false, true])
+    assertEq(sStrMiss.ffill().atStr(1), "A")
+    assertEq(sStrMiss.bfill().atStr(1), "B")
+
+    # Cumulative, rolling min/max, ewmStd, rank, zscore, minMaxScale, skew, kurtosis
+    sv = seriesFloat("v", [2.0, 5.0, 5.0, 1.0, 10.0])
+    assert(abs(sv.cummax().atFloat(3) - 5.0) < 1e-9)
+    assert(abs(sv.cummin().atFloat(3) - 1.0) < 1e-9)
+    assert(abs(sv.cumprod().atFloat(2) - 50.0) < 1e-9)
+    assert(abs(sv.rollingMin(3).atFloat(3) - 1.0) < 1e-9)
+    assert(abs(sv.rollingMax(3).atFloat(4) - 10.0) < 1e-9)
+    assert(sv.ewmStd(0.5).atFloat(4) > 0.0)
+    rkDense = sv.rank(true, true)
+    assert(abs(rkDense.atFloat(3) - 1.0) < 1e-9)
+    assert(abs(rkDense.atFloat(4) - 4.0) < 1e-9)
+    rkComp = sv.rank(true, false)
+    assert(abs(rkComp.atFloat(4) - 5.0) < 1e-9)
+    zs = sv.zscore()
+    assert(abs(zs.mean()) < 1e-9)
+    mm = sv.minMaxScale()
+    assert(abs(mm.min() - 0.0) < 1e-9)
+    assert(abs(mm.max() - 1.0) < 1e-9)
+    assert(sv.skew() > 0.0)
+    _ = sv.kurtosis()
+
+    # Binning (cut, qcut) and string utilities
+    binned = sv.cut([0.0, 3.0, 6.0, 12.0], ["low", "mid", "high"])
+    assertEq(binned.atStr(0), "low")
+    assertEq(binned.atStr(1), "mid")
+    assertEq(binned.atStr(4), "high")
+    qbin = sv.qcut(2, List<str>())
+    assertEq(qbin.len(), 5)
+
+    words = seriesStr("w", ["up-core", "up-plot", "py-num"])
+    assert(words.strStartsWith("up-")[0])
+    assert(!words.strStartsWith("up-")[2])
+    assert(words.strEndsWith("plot")[1])
+    assertEq(words.strReplace("-", "_").atStr(0), "up_core")
+    assertEq(words.strLen().atInt(0), 7)
+    assertEq(words.strSlice(3, 4).atStr(1), "plot")
+    assert(words.isin(["up-core", "py-num"])[2])
+
+    # DataFrame filters, multi-sort, sample, valueCounts, explode, crosstab, pivotAgg, concatCols
+    df = dfFromSeries([
+        seriesStr("region", ["west", "east", "west", "east", "north"]),
+        seriesStr("tier", ["pro", "free", "free", "pro", "pro"]),
+        seriesFloat("rev", [200.0, 50.0, 120.0, 180.0, 90.0]),
+        seriesStr("tags", ["a,b", "b", "a,c", "c", "a"])
+    ])
+    assertEq(df.filterNeStr("region", "north").nrows(), 4)
+    assertEq(df.filterBetween("rev", 90.0, 180.0).nrows(), 3)
+    assertEq(df.filterIsIn("region", ["west", "north"]).nrows(), 3)
+    assertEq(df.filterNull("rev").nrows(), 0)
+    assertEq(df.filterNotNull("rev").nrows(), 5)
+
+    ms = df.sortByMulti(["region", "rev"], [true, false])
+    assertEq(ms.col("region").atStr(0), "east")
+    assert(abs(ms.col("rev").atFloat(0) - 180.0) < 1e-9)
+
+    samp = df.sample(3, 42)
+    assertEq(samp.nrows(), 3)
+    vcDf = df.valueCounts("region")
+    assertEq(vcDf.nrows(), 3)
+    assertEq(vcDf.col("count").atInt(0), 2)
+
+    exp = df.head(3).explode("tags", ",")
+    assertEq(exp.nrows(), 5)
+
+    ct = dfCrosstab(df, "region", "tier")
+    assertEq(ct.nrows(), 3)
+    paMean = dfPivotAgg(df, "region", "tier", "rev", "mean")
+    assertEq(paMean.nrows(), 3)
+    paCnt = dfPivotAgg(df, "region", "tier", "rev", "count")
+    assertEq(paCnt.nrows(), 3)
+
+    wideJoin = dfConcatCols(df.select(["region"]), df.select(["rev"]))
+    assertEq(wideJoin.ncols(), 2)
+
+    # Multi-key GroupBy + first/last/nunique/quantile
+    mgb = dfGroupByMulti(df, ["region", "tier"], "/")
+    assertEq(mgb.ngroups(), 5)
+    gb = dfGroupBy(df, "region")
+    assertEq(gb.nunique("tier").col("tier").atInt(0), 2)
+    assert(abs(gb.first("rev").col("rev").atFloat(0) - 200.0) < 1e-9)
+    assert(abs(gb.last("rev").col("rev").atFloat(0) - 120.0) < 1e-9)
+    assert(gb.quantile("rev", 0.5).nrows() == 3)
+
+    # Time-series as-of join (backward, forward, nearest)
+    trades = dfFromSeries([
+        seriesFloat("ts", [10.0, 22.0, 35.0]),
+        seriesStr("sym", ["A", "A", "A"])
+    ])
+    quotes = dfFromSeries([
+        seriesFloat("ts", [8.0, 20.0, 25.0, 40.0]),
+        seriesFloat("bid", [100.0, 102.0, 105.0, 110.0])
+    ])
+    asofBack = dfJoinAsof(trades, quotes, "ts", "backward")
+    assert(abs(asofBack.col("bid").atFloat(0) - 100.0) < 1e-9)
+    assert(abs(asofBack.col("bid").atFloat(1) - 102.0) < 1e-9)
+    assert(abs(asofBack.col("bid").atFloat(2) - 105.0) < 1e-9)
+    asofFwd = dfJoinAsof(trades, quotes, "ts", "forward")
+    assert(abs(asofFwd.col("bid").atFloat(0) - 102.0) < 1e-9)
+    asofNear = dfJoinAsof(trades, quotes, "ts", "nearest")
+    assert(abs(asofNear.col("bid").atFloat(1) - 102.0) < 1e-9)
+
+    # JSON array + CSV options + dfParseTsv
+    parsedJson = parseJson(dfToJson(df.head(2)))
+    assertEq(parsedJson.nrows(), 2)
+    assertEq(parsedJson.col("region").atStr(0), "west")
+    optDf = parseCsvOptions("# comment line\na;10\nb;20\n", ";", false, 1)
+    assertEq(optDf.nrows(), 2)
+    assertEq(optDf.col("c1").atInt(1), 20)
+    tsvDirect = dfParseTsv("k\tv\nx\t7\n")
+    assertEq(tsvDirect.col("v").atInt(0), 7)
+
+    # LazyFrame query planner + predicate pushdown
+    plan = scanFrame(df).sortBy("rev", false).filterGt("rev", 100.0).select(["region", "rev"]).limit(2)
+    planText = plan.explain()
+    assert(planText.contains("FILTER rev > 100"))
+    collected = plan.collect()
+    assertEq(collected.nrows(), 2)
+    assert(abs(collected.col("rev").atFloat(0) - 200.0) < 1e-9)
+
+    # Dask-style PartitionedFrame parallel reductions & map-reduce GroupBy
+    pf = dfPartition(df, 3)
+    assertEq(pf.npartitions(), 3)
+    assertEq(pf.nrows(), 5)
+    assert(abs(pf.sumPar("rev") - 640.0) < 1e-9)
+    assert(abs(pf.meanPar("rev") - 128.0) < 1e-9)
+    filteredPf = pf.filterGtPar("rev", 100.0)
+    assertEq(filteredPf.compute().nrows(), 3)
+    gbPar = pf.groupBySumPar("region", "rev").sortBy("rev", false)
+    assert(abs(gbPar.col("rev").atFloat(0) - 320.0) < 1e-9)
+}
+

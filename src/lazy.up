@@ -1,0 +1,494 @@
+# up.data: Lazy query planner (LazyFrame) and Dask-style parallel partitioned frames (PartitionedFrame)
+
+import c
+import series
+import dataframe
+import groupby
+import codec
+
+## Lazy plan operation: filter numeric column greater than threshold.
+const LAZY_FILTER_GT: int = 1
+
+## Lazy plan operation: filter numeric column greater than or equal to threshold.
+const LAZY_FILTER_GE: int = 2
+
+## Lazy plan operation: filter numeric column less than threshold.
+const LAZY_FILTER_LT: int = 3
+
+## Lazy plan operation: filter string column equal to value.
+const LAZY_FILTER_EQ_STR: int = 4
+
+## Lazy plan operation: project a subset of columns.
+const LAZY_SELECT: int = 5
+
+## Lazy plan operation: drop specified columns.
+const LAZY_DROP: int = 6
+
+## Lazy plan operation: sort by a column.
+const LAZY_SORT: int = 7
+
+## Lazy plan operation: cap row count to leading k rows.
+const LAZY_LIMIT: int = 8
+
+## Single logical operator node stored inside a LazyFrame execution plan.
+class LazyOp {
+    kind: int
+    col: str
+    numVal: float
+    strVal: str
+    colList: List<str>
+    asc: bool
+    limitN: int
+
+    ## Construct a logical plan operator node.
+    ##
+    ## @param kind Operator tag (LAZY_FILTER_GT .. LAZY_LIMIT).
+    ## @param col Target column name when applicable.
+    ## @param numVal Numeric predicate threshold when applicable.
+    ## @param strVal String predicate value when applicable.
+    ## @param colList Column projection or drop list when applicable.
+    ## @param asc Sort direction flag for LAZY_SORT.
+    ## @param limitN Row limit for LAZY_LIMIT.
+    func init(kind: int, col: str, numVal: float, strVal: str, colList: List<str>, asc: bool, limitN: int) {
+        this.kind = kind
+        this.col = col
+        this.numVal = numVal
+        this.strVal = strVal
+        this.colList = colList
+        this.asc = asc
+        this.limitN = limitN
+    }
+
+    ## Format a single-line human-readable plan description for explain().
+    ##
+    ## @return Operator description string.
+    func describe() -> str {
+        if this.kind == LAZY_FILTER_GT { return "FILTER " + this.col + " > " + dataFormatFloat(this.numVal, 4) }
+        if this.kind == LAZY_FILTER_GE { return "FILTER " + this.col + " >= " + dataFormatFloat(this.numVal, 4) }
+        if this.kind == LAZY_FILTER_LT { return "FILTER " + this.col + " < " + dataFormatFloat(this.numVal, 4) }
+        if this.kind == LAZY_FILTER_EQ_STR { return "FILTER " + this.col + " == \"" + this.strVal + "\"" }
+        if this.kind == LAZY_SELECT {
+            sb = StrBuf()
+            sb.append("PROJECT [")
+            for i in range(len(this.colList)) {
+                if i > 0 { sb.append(", ") }
+                sb.append(this.colList[i])
+            }
+            sb.append("]")
+            return sb.str()
+        }
+        if this.kind == LAZY_DROP {
+            sb = StrBuf()
+            sb.append("DROP [")
+            for i in range(len(this.colList)) {
+                if i > 0 { sb.append(", ") }
+                sb.append(this.colList[i])
+            }
+            sb.append("]")
+            return sb.str()
+        }
+        if this.kind == LAZY_SORT {
+            dir = "ASC"
+            if !this.asc { dir = "DESC" }
+            return "SORT " + this.col + " " + dir
+        }
+        if this.kind == LAZY_LIMIT { return "LIMIT " + str(this.limitN) }
+        return "NOOP"
+    }
+}
+
+## Deferred tabular query plan supporting predicate pushdown, plan inspection, and collection.
+class LazyFrame {
+    sourceDf: DataFrame
+    sourceCsvPath: str
+    hasSourceDf: bool
+    ops: List<LazyOp>
+
+    ## Create a LazyFrame backed by an in-memory DataFrame or CSV file path.
+    ##
+    ## @param sourceDf Backing DataFrame (ignored when hasSourceDf is false).
+    ## @param sourceCsvPath Backing CSV path (used when hasSourceDf is false).
+    ## @param hasSourceDf True when backed by an eager DataFrame.
+    ## @param ops Ordered list of deferred logical operators.
+    func init(sourceDf: DataFrame, sourceCsvPath: str, hasSourceDf: bool, ops: List<LazyOp>) {
+        this.sourceDf = sourceDf
+        this.sourceCsvPath = sourceCsvPath
+        this.hasSourceDf = hasSourceDf
+        this.ops = ops
+    }
+
+    ## Clone the current operator list and append one new LazyOp.
+    ##
+    ## @param op Operator to append.
+    ## @return New LazyFrame containing the appended operator.
+    func appendOp(op: LazyOp) -> LazyFrame {
+        nextOps = List<LazyOp>()
+        for i in range(len(this.ops)) { nextOps.push(this.ops[i]) }
+        nextOps.push(op)
+        return LazyFrame(this.sourceDf, this.sourceCsvPath, this.hasSourceDf, nextOps)
+    }
+
+    ## Queue a numeric greater-than predicate.
+    ##
+    ## @param colName Target numeric column.
+    ## @param threshold Strict lower bound.
+    ## @return Updated LazyFrame.
+    func filterGt(colName: str, threshold: float) -> LazyFrame {
+        return this.appendOp(LazyOp(LAZY_FILTER_GT, colName, threshold, "", List<str>(), true, 0))
+    }
+
+    ## Queue a numeric greater-or-equal predicate.
+    ##
+    ## @param colName Target numeric column.
+    ## @param threshold Inclusive lower bound.
+    ## @return Updated LazyFrame.
+    func filterGe(colName: str, threshold: float) -> LazyFrame {
+        return this.appendOp(LazyOp(LAZY_FILTER_GE, colName, threshold, "", List<str>(), true, 0))
+    }
+
+    ## Queue a numeric less-than predicate.
+    ##
+    ## @param colName Target numeric column.
+    ## @param threshold Strict upper bound.
+    ## @return Updated LazyFrame.
+    func filterLt(colName: str, threshold: float) -> LazyFrame {
+        return this.appendOp(LazyOp(LAZY_FILTER_LT, colName, threshold, "", List<str>(), true, 0))
+    }
+
+    ## Queue an exact string equality predicate.
+    ##
+    ## @param colName Target string column.
+    ## @param value Exact match string.
+    ## @return Updated LazyFrame.
+    func filterEqStr(colName: str, value: str) -> LazyFrame {
+        return this.appendOp(LazyOp(LAZY_FILTER_EQ_STR, colName, 0.0, value, List<str>(), true, 0))
+    }
+
+    ## Queue a column projection.
+    ##
+    ## @param cols Ordered column names to keep.
+    ## @return Updated LazyFrame.
+    func select(cols: List<str>) -> LazyFrame {
+        return this.appendOp(LazyOp(LAZY_SELECT, "", 0.0, "", cols, true, 0))
+    }
+
+    ## Queue dropping one or more columns.
+    ##
+    ## @param cols Column names to exclude.
+    ## @return Updated LazyFrame.
+    func dropCols(cols: List<str>) -> LazyFrame {
+        return this.appendOp(LazyOp(LAZY_DROP, "", 0.0, "", cols, true, 0))
+    }
+
+    ## Queue a single-column sort.
+    ##
+    ## @param colName Column to sort by.
+    ## @param ascending Sort ascending when true, descending when false.
+    ## @return Updated LazyFrame.
+    func sortBy(colName: str, ascending: bool) -> LazyFrame {
+        return this.appendOp(LazyOp(LAZY_SORT, colName, 0.0, "", List<str>(), ascending, 0))
+    }
+
+    ## Queue a row limit cap.
+    ##
+    ## @param k Maximum rows to retain.
+    ## @return Updated LazyFrame.
+    func limit(k: int) -> LazyFrame {
+        return this.appendOp(LazyOp(LAZY_LIMIT, "", 0.0, "", List<str>(), true, k))
+    }
+
+    ## Optimize the operator queue by pushing filter predicates ahead of sorts and projections where safe.
+    ##
+    ## @return Optimized operator list.
+    func optimizedOps() -> List<LazyOp> {
+        filters = List<LazyOp>()
+        rest = List<LazyOp>()
+        for i in range(len(this.ops)) {
+            op = this.ops[i]
+            if op.kind == LAZY_FILTER_GT || op.kind == LAZY_FILTER_GE || op.kind == LAZY_FILTER_LT || op.kind == LAZY_FILTER_EQ_STR {
+                filters.push(op)
+            } else {
+                rest.push(op)
+            }
+        }
+        out = List<LazyOp>()
+        for i in range(len(filters)) { out.push(filters[i]) }
+        for i in range(len(rest)) { out.push(rest[i]) }
+        return out
+    }
+
+    ## Format the optimized logical query plan for inspection and debugging.
+    ##
+    ## @return Multi-line query plan string.
+    func explain() -> str {
+        sb = StrBuf()
+        if this.hasSourceDf {
+            sb.append("SCAN DataFrame (" + str(this.sourceDf.nrows()) + " rows x " + str(this.sourceDf.ncols()) + " cols)\n")
+        } else {
+            sb.append("SCAN CSV \"" + this.sourceCsvPath + "\"\n")
+        }
+        plan = this.optimizedOps()
+        for i in range(len(plan)) {
+            sb.append("  -> " + plan[i].describe() + "\n")
+        }
+        return sb.str()
+    }
+
+    ## Materialize the optimized query plan into a concrete DataFrame.
+    ##
+    ## @return Executed DataFrame result.
+    func collect() -> DataFrame {
+        cur = this.sourceDf
+        if !this.hasSourceDf {
+            cur = readCsv(this.sourceCsvPath)
+        }
+        plan = this.optimizedOps()
+        for i in range(len(plan)) {
+            op = plan[i]
+            if op.kind == LAZY_FILTER_GT { cur = cur.filterGt(op.col, op.numVal) }
+            else if op.kind == LAZY_FILTER_GE { cur = cur.filterGe(op.col, op.numVal) }
+            else if op.kind == LAZY_FILTER_LT { cur = cur.filterLt(op.col, op.numVal) }
+            else if op.kind == LAZY_FILTER_EQ_STR { cur = cur.filterEqStr(op.col, op.strVal) }
+            else if op.kind == LAZY_SELECT { cur = cur.select(op.colList) }
+            else if op.kind == LAZY_DROP { cur = cur.dropCols(op.colList) }
+            else if op.kind == LAZY_SORT { cur = cur.sortBy(op.col, op.asc) }
+            else if op.kind == LAZY_LIMIT { cur = cur.head(op.limitN) }
+        }
+        return cur
+    }
+}
+
+## Wrap an eager DataFrame as a LazyFrame for deferred optimization and execution.
+##
+## @param df Input DataFrame.
+## @return LazyFrame handle.
+func scanFrame(df: DataFrame) -> LazyFrame {
+    return LazyFrame(df, "", true, List<LazyOp>())
+}
+
+## Create a LazyFrame that scans a CSV file from disk upon collect().
+##
+## @param path Filesystem path to a .csv file.
+## @return LazyFrame handle.
+func scanCsv(path: str) -> LazyFrame {
+    return LazyFrame(dfEmpty(), path, false, List<LazyOp>())
+}
+
+## Sendable worker computing the sum over [start, end) of a packed float64 buffer.
+##
+## @param pv Raw pointer to float64 column values (nulls encoded as 0.0).
+## @param start Inclusive start index.
+## @param end Exclusive end index.
+## @return Partial sum for the range.
+func partPtrSum(pv: Ptr, start: int, end: int) -> float {
+    acc = 0.0
+    for i in range(start, end) {
+        acc += pv.readF64(i * 8)
+    }
+    return acc
+}
+
+## Sendable worker filtering a serialized CSV partition where colName > threshold.
+##
+## @param csvPayload Partition CSV text.
+## @param colName Target numeric column name.
+## @param threshold Strict lower bound.
+## @return Filtered partition CSV text.
+func partCsvFilterGt(csvPayload: str, colName: str, threshold: float) -> str {
+    part = parseCsv(csvPayload)
+    if part.nrows() == 0 { return csvPayload }
+    return dfToCsv(part.filterGt(colName, threshold))
+}
+
+## Sendable worker computing per-partition GroupBy sum and returning CSV output.
+##
+## @param csvPayload Partition CSV text.
+## @param keyCol Grouping key column.
+## @param valCol Numeric column to sum.
+## @return Partial group sum CSV text.
+func partCsvGroupSum(csvPayload: str, keyCol: str, valCol: str) -> str {
+    part = parseCsv(csvPayload)
+    if part.nrows() == 0 { return keyCol + "," + valCol + "\n" }
+    return dfToCsv(dfGroupBy(part, keyCol).sum(valCol))
+}
+
+## Dask-style chunked DataFrame partitioned into independent shards executed in parallel via upflow.
+class PartitionedFrame {
+    partitions: List<DataFrame>
+
+    ## Initialize a PartitionedFrame from an ordered list of DataFrame partitions.
+    ##
+    ## @param partitions List of partition DataFrames sharing a schema.
+    func init(partitions: List<DataFrame>) {
+        this.partitions = partitions
+    }
+
+    ## Return the number of partitions.
+    ##
+    ## @return Partition count.
+    func npartitions() -> int {
+        return len(this.partitions)
+    }
+
+    ## Return the partition at index idx.
+    ##
+    ## @param idx Zero-based partition index.
+    ## @return Partition DataFrame.
+    func partition(idx: int) -> DataFrame {
+        return this.partitions[idx]
+    }
+
+    ## Return total row count across all partitions.
+    ##
+    ## @return Combined row count.
+    func nrows() -> int {
+        tot = 0
+        for i in range(len(this.partitions)) { tot += this.partitions[i].nrows() }
+        return tot
+    }
+
+    ## Filter all partitions in parallel where numeric column colName > threshold.
+    ##
+    ## @param colName Target numeric column name.
+    ## @param threshold Strict lower bound.
+    ## @return Filtered PartitionedFrame.
+    func filterGtPar(colName: str, threshold: float) -> PartitionedFrame {
+        flows = List<UpFlow<str>>()
+        for i in range(len(this.partitions)) {
+            payload = dfToCsv(this.partitions[i])
+            flows.push(up partCsvFilterGt(payload, colName, threshold))
+        }
+        out = List<DataFrame>()
+        for i in range(len(flows)) {
+            out.push(parseCsv(down flows[i]))
+        }
+        return PartitionedFrame(out)
+    }
+
+    ## Compute the exact global sum of a numeric column across all partitions in parallel.
+    ##
+    ## @param colName Target numeric column name.
+    ## @return Global sum.
+    func sumPar(colName: str) -> float {
+        totRows = this.nrows()
+        if totRows == 0 { return 0.0 }
+        mem = c.alloc(totRows * 8)
+        pv = mem.ptr()
+        offsets = listFill(len(this.partitions) + 1, 0)
+        cursor = 0
+        for p in range(len(this.partitions)) {
+            offsets[p] = cursor
+            part = this.partitions[p]
+            if part.nrows() > 0 {
+                col = part.col(colName)
+                for r in range(col.len()) {
+                    if col.valid[r] {
+                        pv.writeF64(cursor * 8, col.atFloat(r))
+                    } else {
+                        pv.writeF64(cursor * 8, 0.0)
+                    }
+                    cursor += 1
+                }
+            }
+        }
+        offsets[len(this.partitions)] = cursor
+        flows = List<UpFlow<float>>()
+        for p in range(len(this.partitions)) {
+            s0 = offsets[p]
+            s1 = offsets[p + 1]
+            if s1 > s0 {
+                flows.push(up partPtrSum(pv, s0, s1))
+            }
+        }
+        total = 0.0
+        for i in range(len(flows)) { total += down flows[i] }
+        return total
+    }
+
+    ## Compute the exact global mean of a numeric column across all partitions in parallel.
+    ##
+    ## @param colName Target numeric column name.
+    ## @return Global arithmetic mean (0.0 when no valid entries exist).
+    func meanPar(colName: str) -> float {
+        totCnt = 0
+        for p in range(len(this.partitions)) {
+            part = this.partitions[p]
+            if part.nrows() > 0 {
+                col = part.col(colName)
+                totCnt += col.len() - col.nullCount()
+            }
+        }
+        if totCnt == 0 { return 0.0 }
+        return this.sumPar(colName) / float(totCnt)
+    }
+
+    ## Compute a two-stage map-reduce GroupBy sum across all partitions in parallel.
+    ##
+    ## @param keyCol Grouping key column name.
+    ## @param valCol Numeric column name to sum.
+    ## @return Combined DataFrame with one row per global key.
+    func groupBySumPar(keyCol: str, valCol: str) -> DataFrame {
+        flows = List<UpFlow<str>>()
+        for i in range(len(this.partitions)) {
+            payload = dfToCsv(this.partitions[i])
+            flows.push(up partCsvGroupSum(payload, keyCol, valCol))
+        }
+        acc = dfEmpty()
+        for i in range(len(flows)) {
+            partial = parseCsv(down flows[i])
+            if partial.nrows() > 0 {
+                acc = dfConcatRows(acc, partial)
+            }
+        }
+        if acc.nrows() == 0 {
+            return DataFrame([seriesStr(keyCol, List<str>()), seriesFloat(valCol, List<float>())])
+        }
+        return dfGroupBy(acc, keyCol).sum(valCol)
+    }
+
+    ## Concatenate all partitions back into a single concrete DataFrame.
+    ##
+    ## @return Materialized DataFrame.
+    func compute() -> DataFrame {
+        out = dfEmpty()
+        for i in range(len(this.partitions)) {
+            if this.partitions[i].nrows() > 0 {
+                out = dfConcatRows(out, this.partitions[i])
+            }
+        }
+        return out
+    }
+}
+
+## Extract a contiguous partition slice [start, end) from a DataFrame.
+##
+## @param df Input DataFrame.
+## @param start Inclusive start row index.
+## @param end Exclusive end row index.
+## @return Partition DataFrame slice.
+func dfPartitionSlice(df: DataFrame, start: int, end: int) -> DataFrame {
+    return df.slice(start, end)
+}
+
+## Split an eager DataFrame into npartitions contiguous slices for parallel processing.
+##
+## @param df Input DataFrame.
+## @param npartitions Desired partition count (>= 1).
+## @return PartitionedFrame ready for parallel reductions and map-reduce aggregations.
+func dfPartition(df: DataFrame, npartitions: int) -> PartitionedFrame {
+    p = npartitions
+    if p < 1 { p = 1 }
+    n = df.nrows()
+    if n == 0 { return PartitionedFrame([df]) }
+    if p > n { p = n }
+    chunk = (n + p - 1) / p
+    parts = List<DataFrame>()
+    r0 = 0
+    while r0 < n {
+        r1 = r0 + chunk
+        if r1 > n { r1 = n }
+        parts.push(dfPartitionSlice(df, r0, r1))
+        r0 = r1
+    }
+    return PartitionedFrame(parts)
+}

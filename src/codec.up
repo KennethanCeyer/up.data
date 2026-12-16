@@ -238,7 +238,7 @@ func readCsv(path: str) -> DataFrame {
 ##
 ## @param text TSV string with header row.
 ## @return Parsed DataFrame.
-func parseTsv(text: str) -> DataFrame {
+func dfParseTsv(text: str) -> DataFrame {
     return parseDelimited(text, "\t")
 }
 
@@ -247,7 +247,113 @@ func parseTsv(text: str) -> DataFrame {
 ## @param path Filesystem path to a .tsv file.
 ## @return Parsed DataFrame.
 func readTsv(path: str) -> DataFrame {
-    return parseTsv(file.readAll(path))
+    return parseDelimited(file.readAll(path), "\t")
+}
+
+## Parse delimited text with custom delimiter, optional header toggle, and leading row skipping.
+##
+## @param text Raw delimited text payload.
+## @param sep Field delimiter string (for example "," or ";" or "\t").
+## @param hasHeader Treat the first unskipped row as column headers when true, otherwise generate c0..ck names.
+## @param skipRows Number of initial non-empty lines to skip before reading headers or data.
+## @return Parsed DataFrame.
+func parseCsvOptions(text: str, sep: str, hasHeader: bool, skipRows: int) -> DataFrame {
+    rawLines = text.split("\n")
+    lines = List<str>()
+    for i in range(len(rawLines)) {
+        ln = rawLines[i].replace("\r", "")
+        if len(ln.trim()) > 0 { lines.push(ln) }
+    }
+    start = skipRows
+    if start < 0 { start = 0 }
+    if start >= len(lines) { return dfEmpty() }
+    firstFields = parseDelimitedLine(lines[start], sep)
+    nc = len(firstFields)
+    headers = List<str>()
+    dataStart = start
+    if hasHeader {
+        for c in range(nc) { headers.push(firstFields[c].trim()) }
+        dataStart = start + 1
+    } else {
+        for c in range(nc) { headers.push("c" + str(c)) }
+    }
+    nr = len(lines) - dataStart
+    if nr < 0 { nr = 0 }
+    colCells = List<List<str>>()
+    for c in range(nc) { colCells.push(listFill(nr, "")) }
+    for r in range(nr) {
+        fields = parseDelimitedLine(lines[dataStart + r], sep)
+        for c in range(nc) {
+            if c < len(fields) { colCells[c][r] = fields[c] }
+        }
+    }
+    cols = List<Series>()
+    for c in range(nc) {
+        cols.push(buildInferredSeries(headers[c], colCells[c]))
+    }
+    return DataFrame(cols)
+}
+
+## Parse a JSON array of row objects into a typed DataFrame.
+##
+## @param text JSON text containing an array of JSON objects.
+## @return Parsed DataFrame.
+func parseJson(text: str) -> DataFrame {
+    trimmed = text.trim()
+    if len(trimmed) == 0 { return dfEmpty() }
+    arr = json.parse(trimmed)
+    nr = arr.len()
+    if nr == 0 { return dfEmpty() }
+    colNames = List<str>()
+    seen = Map<str, bool>()
+    for i in range(nr) {
+        obj = arr.at(i)
+        keys = obj.keys()
+        for k in range(len(keys)) {
+            kn = "" + keys[k]
+            if !seen.has(kn) {
+                seen.set(kn, true)
+                colNames.push(kn)
+            }
+        }
+    }
+    cols = List<Series>()
+    for c in range(len(colNames)) {
+        cn = colNames[c]
+        cells = listFill(nr, "")
+        for r in range(nr) {
+            row = arr.at(r)
+            if row.has(cn) {
+                v = row.get(cn)
+                k = v.kind()
+                if k == "string" {
+                    cells[r] = "" + v.asStr()
+                } else if k == "bool" {
+                    if v.asBool() { cells[r] = "true" } else { cells[r] = "false" }
+                } else if k == "int" {
+                    cells[r] = str(v.asInt())
+                } else if k == "float" || k == "number" {
+                    fv = v.asFloat()
+                    iv = int(fv)
+                    if float(iv) == fv {
+                        cells[r] = str(iv)
+                    } else {
+                        cells[r] = dataFormatFloat(fv, 8)
+                    }
+                }
+            }
+        }
+        cols.push(buildInferredSeries(cn, cells))
+    }
+    return DataFrame(cols)
+}
+
+## Read and parse a JSON array file from disk into a typed DataFrame.
+##
+## @param path Filesystem path to a .json file.
+## @return Parsed DataFrame.
+func readJson(path: str) -> DataFrame {
+    return parseJson(file.readAll(path))
 }
 
 ## Escape a single field for RFC 4180 CSV/TSV output.
@@ -519,3 +625,4 @@ func writeUpdf(path: str, df: DataFrame) {
 func readUpdf(path: str) -> DataFrame {
     return decodeUpdf(file.readBytes(path))
 }
+

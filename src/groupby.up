@@ -223,6 +223,88 @@ class GroupBy {
             seriesFloat("std", stds)
         ])
     }
+
+    ## Aggregate the first non-null numeric value per group.
+    ##
+    ## @param valCol Numeric column name.
+    ## @return DataFrame with keyCol and valCol columns.
+    func first(valCol: str) -> DataFrame {
+        vc = this.df.col(valCol)
+        ng = len(this.groupKeys)
+        out = listFill(ng, 0.0)
+        valid = listFill(ng, false)
+        for g in range(ng) {
+            rows = this.groupRows[g]
+            for i in range(len(rows)) {
+                r = rows[i]
+                if vc.valid[r] {
+                    out[g] = vc.atFloat(r)
+                    valid[g] = true
+                    break
+                }
+            }
+        }
+        return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesNullableFloat(valCol, out, valid)])
+    }
+
+    ## Aggregate the last non-null numeric value per group.
+    ##
+    ## @param valCol Numeric column name.
+    ## @return DataFrame with keyCol and valCol columns.
+    func last(valCol: str) -> DataFrame {
+        vc = this.df.col(valCol)
+        ng = len(this.groupKeys)
+        out = listFill(ng, 0.0)
+        valid = listFill(ng, false)
+        for g in range(ng) {
+            rows = this.groupRows[g]
+            i = len(rows) - 1
+            while i >= 0 {
+                r = rows[i]
+                if vc.valid[r] {
+                    out[g] = vc.atFloat(r)
+                    valid[g] = true
+                    break
+                }
+                i -= 1
+            }
+        }
+        return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesNullableFloat(valCol, out, valid)])
+    }
+
+    ## Count distinct non-null values in valCol per group.
+    ##
+    ## @param valCol Target column name.
+    ## @return DataFrame with keyCol and valCol unique count columns.
+    func nunique(valCol: str) -> DataFrame {
+        vc = this.df.col(valCol)
+        ng = len(this.groupKeys)
+        out = listFill(ng, 0)
+        for g in range(ng) {
+            out[g] = vc.take(this.groupRows[g]).nunique()
+        }
+        return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesInt(valCol, out)])
+    }
+
+    ## Aggregate a specified quantile q in [0, 1] per group.
+    ##
+    ## @param valCol Numeric column name.
+    ## @param q Quantile level in [0, 1].
+    ## @return DataFrame with keyCol and valCol quantile columns.
+    func quantile(valCol: str, q: float) -> DataFrame {
+        vc = this.df.col(valCol)
+        ng = len(this.groupKeys)
+        out = listFill(ng, 0.0)
+        valid = listFill(ng, false)
+        for g in range(ng) {
+            sub = vc.take(this.groupRows[g])
+            if sub.len() - sub.nullCount() > 0 {
+                out[g] = sub.quantile(q)
+                valid[g] = true
+            }
+        }
+        return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesNullableFloat(valCol, out, valid)])
+    }
 }
 
 ## Partition a DataFrame into groups by keyCol.
@@ -232,4 +314,34 @@ class GroupBy {
 ## @return GroupBy handle ready for aggregation.
 func dfGroupBy(df: DataFrame, keyCol: str) -> GroupBy {
     return GroupBy(df, keyCol)
+}
+
+## Partition a DataFrame by multiple key columns using a composite key separator.
+##
+## @param df Source DataFrame.
+## @param keyCols Ordered list of grouping column names.
+## @param sep Separator joining composite keys (for example "|").
+## @return GroupBy handle keyed on the joined composite column.
+func dfGroupByMulti(df: DataFrame, keyCols: List<str>, sep: str) -> GroupBy {
+    if len(keyCols) == 0 { throw Error("dfGroupByMulti requires at least 1 key column") }
+    if len(keyCols) == 1 { return GroupBy(df, keyCols[0]) }
+    n = df.nrows()
+    compName = keyCols[0]
+    for k in range(1, len(keyCols)) { compName = compName + sep + keyCols[k] }
+    cols = List<Series>()
+    for k in range(len(keyCols)) { cols.push(df.col(keyCols[k])) }
+    vals = listFill(n, "")
+    valid = listFill(n, true)
+    for i in range(n) {
+        sb = StrBuf()
+        ok = true
+        for k in range(len(cols)) {
+            if !cols[k].valid[i] { ok = false; break }
+            if k > 0 { sb.append(sep) }
+            sb.append(cols[k].atStr(i))
+        }
+        if ok { vals[i] = sb.str() } else { valid[i] = false }
+    }
+    augmented = df.withCol(seriesNullableStr(compName, vals, valid))
+    return GroupBy(augmented, compName)
 }

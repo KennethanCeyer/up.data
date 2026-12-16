@@ -1,15 +1,16 @@
-# up.data: Unified entry point re-exporting Series, DataFrame, GroupBy, joins, I/O, and terminal rendering
+# up.data: Unified entry point re-exporting Series, DataFrame, GroupBy, joins, I/O, lazy/partitioned frames, and terminal rendering
 
 import series
 import dataframe
 import groupby
 import join
 import codec
+import lazy
 import terminal
 
 ## Return the current semantic version string of the up.data package.
 ##
-## @return Package version string (for example "0.1.0").
+## @return Package version string (for example "0.2.0").
 func upDataVersion() -> str {
-    return "0.1.0"
+    return "0.2.0"
 }

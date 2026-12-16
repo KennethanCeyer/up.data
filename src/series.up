@@ -852,31 +852,38 @@ class Series {
     ##
     ## @param window Window width (>= 1).
     ## @return Float64 Series with nulls for indices < window - 1.
+    ## Compute trailing rolling arithmetic mean over a fixed window size in O(n) time.
+    ##
+    ## @param window Window width (>= 1).
+    ## @return Float64 Series of rolling means.
     func rollingMean(window: int) -> Series {
         if window <= 0 { throw Error("rolling window must be >= 1") }
         n = len(this.valid)
         fv = listFill(n, 0.0)
         nv = listFill(n, false)
+        acc = 0.0
+        cnt = 0
         for i in range(n) {
-            if i + 1 >= window {
-                acc = 0.0
-                cnt = 0
-                for j in range(i - window + 1, i + 1) {
-                    if this.valid[j] {
-                        acc += this.atFloat(j)
-                        cnt += 1
-                    }
+            if this.valid[i] {
+                acc += this.atFloat(i)
+                cnt += 1
+            }
+            if i >= window {
+                outIdx = i - window
+                if this.valid[outIdx] {
+                    acc -= this.atFloat(outIdx)
+                    cnt -= 1
                 }
-                if cnt > 0 {
-                    fv[i] = acc / float(cnt)
-                    nv[i] = true
-                }
+            }
+            if i + 1 >= window && cnt > 0 {
+                fv[i] = acc / float(cnt)
+                nv[i] = true
             }
         }
         return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
     }
 
-    ## Compute trailing rolling sum over a fixed window size.
+    ## Compute trailing rolling sum over a fixed window size in O(n) time.
     ##
     ## @param window Window width (>= 1).
     ## @return Float64 Series of window sums.
@@ -885,20 +892,23 @@ class Series {
         n = len(this.valid)
         fv = listFill(n, 0.0)
         nv = listFill(n, false)
+        acc = 0.0
+        cnt = 0
         for i in range(n) {
-            if i + 1 >= window {
-                acc = 0.0
-                cnt = 0
-                for j in range(i - window + 1, i + 1) {
-                    if this.valid[j] {
-                        acc += this.atFloat(j)
-                        cnt += 1
-                    }
+            if this.valid[i] {
+                acc += this.atFloat(i)
+                cnt += 1
+            }
+            if i >= window {
+                outIdx = i - window
+                if this.valid[outIdx] {
+                    acc -= this.atFloat(outIdx)
+                    cnt -= 1
                 }
-                if cnt > 0 {
-                    fv[i] = acc
-                    nv[i] = true
-                }
+            }
+            if i + 1 >= window && cnt > 0 {
+                fv[i] = acc
+                nv[i] = true
             }
         }
         return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
@@ -1101,6 +1111,574 @@ class Series {
     ## @return Sorted Series.
     func sortValues(ascending: bool) -> Series {
         return this.take(this.argsort(ascending))
+    }
+
+    ## Return a boolean mask where true indicates a null entry.
+    ##
+    ## @return Boolean null mask of length len().
+    func isna() -> List<bool> {
+        n = this.len()
+        out = listFill(n, false)
+        for i in range(n) { out[i] = !this.valid[i] }
+        return out
+    }
+
+    ## Return a boolean mask where true indicates a non-null entry.
+    ##
+    ## @return Boolean validity mask of length len().
+    func notna() -> List<bool> {
+        n = this.len()
+        out = listFill(n, false)
+        for i in range(n) { out[i] = this.valid[i] }
+        return out
+    }
+
+    ## Forward-fill null entries using the last observed non-null value.
+    ##
+    ## @return Forward-filled float64 Series (or string Series for text columns).
+    func ffill() -> Series {
+        n = this.len()
+        if this.dtype == DTYPE_STR {
+            sv = listFill(n, "")
+            nv = listFill(n, false)
+            hasPrev = false
+            prev = ""
+            for i in range(n) {
+                if this.valid[i] {
+                    prev = this.svals[i]
+                    hasPrev = true
+                    sv[i] = prev
+                    nv[i] = true
+                } else if hasPrev {
+                    sv[i] = prev
+                    nv[i] = true
+                }
+            }
+            return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+        }
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        hasPrev = false
+        prevF = 0.0
+        for i in range(n) {
+            if this.valid[i] {
+                prevF = this.atFloat(i)
+                hasPrev = true
+                fv[i] = prevF
+                nv[i] = true
+            } else if hasPrev {
+                fv[i] = prevF
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Backward-fill null entries using the next observed non-null value.
+    ##
+    ## @return Backward-filled float64 Series (or string Series for text columns).
+    func bfill() -> Series {
+        n = this.len()
+        if this.dtype == DTYPE_STR {
+            sv = listFill(n, "")
+            nv = listFill(n, false)
+            hasNext = false
+            nextS = ""
+            i = n - 1
+            while i >= 0 {
+                if this.valid[i] {
+                    nextS = this.svals[i]
+                    hasNext = true
+                    sv[i] = nextS
+                    nv[i] = true
+                } else if hasNext {
+                    sv[i] = nextS
+                    nv[i] = true
+                }
+                i -= 1
+            }
+            return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+        }
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        hasNext = false
+        nextF = 0.0
+        i = n - 1
+        while i >= 0 {
+            if this.valid[i] {
+                nextF = this.atFloat(i)
+                hasNext = true
+                fv[i] = nextF
+                nv[i] = true
+            } else if hasNext {
+                fv[i] = nextF
+                nv[i] = true
+            }
+            i -= 1
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Linearly interpolate missing numeric values between neighboring valid observations.
+    ##
+    ## @return Interpolated float64 Series.
+    func interpolate() -> Series {
+        n = this.len()
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.valid[i] {
+                fv[i] = this.atFloat(i)
+                nv[i] = true
+            }
+        }
+        i = 0
+        while i < n {
+            if !nv[i] {
+                start = i
+                while i < n && !nv[i] { i += 1 }
+                leftIdx = start - 1
+                rightIdx = i
+                if leftIdx >= 0 && rightIdx < n {
+                    y0 = fv[leftIdx]
+                    y1 = fv[rightIdx]
+                    span = float(rightIdx - leftIdx)
+                    for k in range(start, rightIdx) {
+                        t = float(k - leftIdx) / span
+                        fv[k] = y0 + (y1 - y0) * t
+                        nv[k] = true
+                    }
+                } else if leftIdx >= 0 {
+                    for k in range(start, rightIdx) {
+                        fv[k] = fv[leftIdx]
+                        nv[k] = true
+                    }
+                } else if rightIdx < n {
+                    for k in range(start, rightIdx) {
+                        fv[k] = fv[rightIdx]
+                        nv[k] = true
+                    }
+                }
+            } else {
+                i += 1
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Compute cumulative maximum over non-null numeric entries.
+    ##
+    ## @return Cumulative maximum float64 Series.
+    func cummax() -> Series {
+        n = this.len()
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        found = false
+        best = 0.0
+        for i in range(n) {
+            if this.valid[i] {
+                v = this.atFloat(i)
+                if !found || v > best { best = v; found = true }
+                fv[i] = best
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Compute cumulative minimum over non-null numeric entries.
+    ##
+    ## @return Cumulative minimum float64 Series.
+    func cummin() -> Series {
+        n = this.len()
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        found = false
+        best = 0.0
+        for i in range(n) {
+            if this.valid[i] {
+                v = this.atFloat(i)
+                if !found || v < best { best = v; found = true }
+                fv[i] = best
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Compute cumulative product over non-null numeric entries.
+    ##
+    ## @return Cumulative product float64 Series.
+    func cumprod() -> Series {
+        n = this.len()
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        acc = 1.0
+        for i in range(n) {
+            if this.valid[i] {
+                acc *= this.atFloat(i)
+                fv[i] = acc
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Compute rolling window minimum over a trailing window of size window.
+    ##
+    ## @param window Window length (>= 1).
+    ## @return Rolling minimum float64 Series.
+    func rollingMin(window: int) -> Series {
+        n = this.len()
+        w = window
+        if w < 1 { w = 1 }
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        for i in range(w - 1, n) {
+            found = false
+            best = 0.0
+            for j in range(i - w + 1, i + 1) {
+                if this.valid[j] {
+                    v = this.atFloat(j)
+                    if !found || v < best { best = v; found = true }
+                }
+            }
+            if found { fv[i] = best; nv[i] = true }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Compute rolling window maximum over a trailing window of size window.
+    ##
+    ## @param window Window length (>= 1).
+    ## @return Rolling maximum float64 Series.
+    func rollingMax(window: int) -> Series {
+        n = this.len()
+        w = window
+        if w < 1 { w = 1 }
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        for i in range(w - 1, n) {
+            found = false
+            best = 0.0
+            for j in range(i - w + 1, i + 1) {
+                if this.valid[j] {
+                    v = this.atFloat(j)
+                    if !found || v > best { best = v; found = true }
+                }
+            }
+            if found { fv[i] = best; nv[i] = true }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Compute exponentially weighted moving standard deviation with smoothing factor alpha.
+    ##
+    ## @param alpha Smoothing weight in (0, 1].
+    ## @return Exponentially weighted moving standard deviation Series.
+    func ewmStd(alpha: float) -> Series {
+        n = this.len()
+        a = alpha
+        if a <= 0.0 { a = 0.1 }
+        if a > 1.0 { a = 1.0 }
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        started = false
+        meanVal = 0.0
+        varVal = 0.0
+        for i in range(n) {
+            if this.valid[i] {
+                x = this.atFloat(i)
+                if !started {
+                    meanVal = x
+                    varVal = 0.0
+                    started = true
+                } else {
+                    diffVal = x - meanVal
+                    meanVal = meanVal + a * diffVal
+                    varVal = (1.0 - a) * (varVal + a * diffVal * diffVal)
+                }
+                fv[i] = math.sqrt(varVal)
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Assign 1-based ordinal or dense ranks to non-null entries (null entries remain null).
+    ##
+    ## @param ascending Rank smallest first when true, largest first when false.
+    ## @param dense Use consecutive dense ranks (1, 1, 2) when true, competition ranks (1, 1, 3) when false.
+    ## @return Float64 Series containing ranks.
+    func rank(ascending: bool, dense: bool) -> Series {
+        n = this.len()
+        ord = this.argsort(ascending)
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        curRank = 0
+        seenValid = 0
+        prevVal = 0.0
+        hasPrev = false
+        for pos in range(n) {
+            idx = ord[pos]
+            if !this.valid[idx] { continue }
+            v = this.atFloat(idx)
+            seenValid += 1
+            if !hasPrev {
+                curRank = 1
+                prevVal = v
+                hasPrev = true
+            } else if v != prevVal {
+                if dense { curRank += 1 } else { curRank = seenValid }
+                prevVal = v
+            }
+            fv[idx] = float(curRank)
+            nv[idx] = true
+        }
+        return Series(this.name + "_rank", DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Standardize numeric values into z-scores using (x - mean) / std.
+    ##
+    ## @return Standardized float64 Series.
+    func zscore() -> Series {
+        st = this.describe()
+        n = this.len()
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.valid[i] {
+                if st.std > 0.0 {
+                    fv[i] = (this.atFloat(i) - st.mean) / st.std
+                } else {
+                    fv[i] = 0.0
+                }
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Normalize numeric values into the [0, 1] interval via min-max scaling.
+    ##
+    ## @return Scaled float64 Series.
+    func minMaxScale() -> Series {
+        st = this.describe()
+        span = st.max - st.min
+        n = this.len()
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.valid[i] {
+                if span > 0.0 {
+                    fv[i] = (this.atFloat(i) - st.min) / span
+                } else {
+                    fv[i] = 0.0
+                }
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Compute sample skewness of non-null numeric entries.
+    ##
+    ## @return Sample skewness (0.0 when fewer than 3 valid values or zero variance).
+    func skew() -> float {
+        st = this.describe()
+        if st.count < 3 || st.std == 0.0 { return 0.0 }
+        acc = 0.0
+        for i in range(this.len()) {
+            if this.valid[i] {
+                z = (this.atFloat(i) - st.mean) / st.std
+                acc += z * z * z
+            }
+        }
+        nf = float(st.count)
+        return (nf / ((nf - 1.0) * (nf - 2.0))) * acc
+    }
+
+    ## Compute excess kurtosis (Fisher definition) of non-null numeric entries.
+    ##
+    ## @return Sample excess kurtosis (0.0 when fewer than 4 valid values or zero variance).
+    func kurtosis() -> float {
+        st = this.describe()
+        if st.count < 4 || st.std == 0.0 { return 0.0 }
+        acc = 0.0
+        for i in range(this.len()) {
+            if this.valid[i] {
+                z = (this.atFloat(i) - st.mean) / st.std
+                z2 = z * z
+                acc += z2 * z2
+            }
+        }
+        nf = float(st.count)
+        term1 = (nf * (nf + 1.0)) / ((nf - 1.0) * (nf - 2.0) * (nf - 3.0))
+        term2 = (3.0 * (nf - 1.0) * (nf - 1.0)) / ((nf - 2.0) * (nf - 3.0))
+        return term1 * acc - term2
+    }
+
+    ## Bin numeric values into discrete intervals defined by ascending bin edges.
+    ##
+    ## @param edges Sorted bin boundary values of length k + 1.
+    ## @param labels Optional bin labels of length k (auto-generated when empty).
+    ## @return Categorical string Series of bin assignments.
+    func cut(edges: List<float>, labels: List<str>) -> Series {
+        n = this.len()
+        k = len(edges) - 1
+        if k <= 0 { throw Error("cut requires at least 2 edges") }
+        binLabels = labels
+        if len(binLabels) != k {
+            binLabels = List<str>()
+            for b in range(k) {
+                binLabels.push("[" + dataFormatFloat(edges[b], 4) + ", " + dataFormatFloat(edges[b + 1], 4) + "]")
+            }
+        }
+        sv = listFill(n, "")
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.valid[i] {
+                v = this.atFloat(i)
+                for b in range(k) {
+                    inBin = false
+                    if b == 0 {
+                        inBin = v >= edges[b] && v <= edges[b + 1]
+                    } else {
+                        inBin = v > edges[b] && v <= edges[b + 1]
+                    }
+                    if inBin {
+                        sv[i] = binLabels[b]
+                        nv[i] = true
+                        break
+                    }
+                }
+            }
+        }
+        return Series(this.name + "_bin", DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+    }
+
+    ## Bin numeric values into q equal-frequency quantile buckets.
+    ##
+    ## @param q Number of quantile buckets (>= 2).
+    ## @param labels Optional labels of length q (auto-generated as Q1..Qq when empty).
+    ## @return Categorical string Series of quantile bucket assignments.
+    func qcut(q: int, labels: List<str>) -> Series {
+        buckets = q
+        if buckets < 2 { buckets = 2 }
+        edges = listFill(buckets + 1, 0.0)
+        for b in range(buckets + 1) {
+            edges[b] = this.quantile(float(b) / float(buckets))
+        }
+        qLabels = labels
+        if len(qLabels) != buckets {
+            qLabels = List<str>()
+            for b in range(buckets) { qLabels.push("Q" + str(b + 1)) }
+        }
+        return this.cut(edges, qLabels)
+    }
+
+    ## Test membership of each entry against a list of allowed string values.
+    ##
+    ## @param targets Allowed string values.
+    ## @return Boolean mask indicating membership.
+    func isin(targets: List<str>) -> List<bool> {
+        lookup = Map<str, bool>()
+        for i in range(len(targets)) { lookup.set(targets[i], true) }
+        n = this.len()
+        out = listFill(n, false)
+        for i in range(n) {
+            if this.valid[i] && lookup.has(this.atStr(i)) { out[i] = true }
+        }
+        return out
+    }
+
+    ## Replace all occurrences of oldSub with newSub across string entries.
+    ##
+    ## @param oldSub Substring to search for.
+    ## @param newSub Replacement substring.
+    ## @return Transformed string Series.
+    func strReplace(oldSub: str, newSub: str) -> Series {
+        n = this.len()
+        sv = listFill(n, "")
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.valid[i] {
+                sv[i] = this.atStr(i).replace(oldSub, newSub)
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+    }
+
+    ## Return a boolean mask for entries starting with prefix.
+    ##
+    ## @param prefix Required prefix string.
+    ## @return Boolean match mask.
+    func strStartsWith(prefix: str) -> List<bool> {
+        n = this.len()
+        out = listFill(n, false)
+        for i in range(n) {
+            if this.valid[i] && this.atStr(i).startsWith(prefix) { out[i] = true }
+        }
+        return out
+    }
+
+    ## Return a boolean mask for entries ending with suffix.
+    ##
+    ## @param suffix Required suffix string.
+    ## @return Boolean match mask.
+    func strEndsWith(suffix: str) -> List<bool> {
+        n = this.len()
+        out = listFill(n, false)
+        for i in range(n) {
+            if this.valid[i] && this.atStr(i).endsWith(suffix) { out[i] = true }
+        }
+        return out
+    }
+
+    ## Compute byte length of each entry as a nullable integer Series.
+    ##
+    ## @return Integer Series of string lengths.
+    func strLen() -> Series {
+        n = this.len()
+        iv = listFill(n, 0)
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.valid[i] {
+                iv[i] = len(this.atStr(i))
+                nv[i] = true
+            }
+        }
+        return Series(this.name + "_len", DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), nv)
+    }
+
+    ## Extract a substring slice of length count starting at byte offset start.
+    ##
+    ## @param start Zero-based start offset.
+    ## @param count Maximum bytes to extract.
+    ## @return Sliced string Series.
+    func strSlice(start: int, count: int) -> Series {
+        n = this.len()
+        sv = listFill(n, "")
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.valid[i] {
+                raw = this.atStr(i)
+                s0 = start
+                if s0 < 0 { s0 = 0 }
+                if s0 >= len(raw) || count <= 0 {
+                    sv[i] = ""
+                } else {
+                    takeLen = count
+                    if s0 + takeLen > len(raw) { takeLen = len(raw) - s0 }
+                    sb = StrBuf()
+                    sb.append(raw.readN(s0, takeLen))
+                    sv[i] = sb.str()
+                }
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
     }
 }
 

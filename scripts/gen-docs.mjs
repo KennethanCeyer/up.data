@@ -57,6 +57,12 @@ const MODULE_META = [
     "summary": "RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files."
   },
   {
+    "id": "lazy",
+    "file": "lazy.up",
+    "title": "Lazy Query Planner and Partitioned Frames",
+    "summary": "Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame parallel reductions via upflow."
+  },
+  {
     "id": "terminal",
     "file": "terminal.up",
     "title": "Terminal & upnote Display",

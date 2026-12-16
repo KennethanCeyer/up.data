@@ -1,0 +1,53 @@
+# Reproducible native benchmark for up.data (-O3) against pandas, dask, and polars
+
+import file
+import time
+import mod
+
+func main() {
+    csvPath = "/tmp/updata_bench_50k.csv"
+    dimPath = "/tmp/updata_bench_dim.csv"
+
+    # 1. CSV Parse + Type Inference
+    t0 = time.nowMs()
+    df = readCsv(csvPath)
+    t1 = time.nowMs()
+    parseMs = float(t1 - t0)
+
+    dim = readCsv(dimPath)
+
+    # 2. Filter + Sort
+    t2 = time.nowMs()
+    filtered = df.filterGt("revenue", 250.0).sortBy("revenue", false)
+    t3 = time.nowMs()
+    filterSortMs = float(t3 - t2)
+
+    # 3. GroupBy Summary
+    t4 = time.nowMs()
+    grouped = dfGroupBy(df, "region").summary("revenue")
+    t5 = time.nowMs()
+    groupbyMs = float(t5 - t4)
+
+    # 4. Hash Inner Join
+    t6 = time.nowMs()
+    joined = dfJoin(df, dim, "store_id", "inner")
+    t7 = time.nowMs()
+    joinMs = float(t7 - t6)
+
+    # 5. Rolling Mean (window 20) + 4-thread Parallel Sum
+    t8 = time.nowMs()
+    roll = df.col("revenue").rollingMean(20)
+    parSum = df.sumPar("revenue", 4)
+    t9 = time.nowMs()
+    rollingParMs = float(t9 - t8)
+
+    # Guard against dead-code elimination
+    check = filtered.nrows() + grouped.nrows() + joined.nrows() + roll.len() + int(parSum > 0.0)
+    print("UPDATA_JSON={\"rows\":" + str(df.nrows()) +
+        ",\"csv_parse_ms\":" + dataFormatFloat(parseMs, 2) +
+        ",\"filter_sort_ms\":" + dataFormatFloat(filterSortMs, 2) +
+        ",\"groupby_ms\":" + dataFormatFloat(groupbyMs, 2) +
+        ",\"join_ms\":" + dataFormatFloat(joinMs, 2) +
+        ",\"rolling_par_ms\":" + dataFormatFloat(rollingParMs, 2) +
+        ",\"check\":" + str(check) + "}")
+}

@@ -253,11 +253,17 @@ class DataFrame {
     func filterGt(colName: str, threshold: float) -> DataFrame {
         c = this.col(colName)
         n = c.len()
-        mask = listFill(n, false)
-        for i in range(n) {
-            if c.valid[i] && c.atFloat(i) > threshold { mask[i] = true }
+        idx = List<int>()
+        if c.dtype == DTYPE_FLOAT {
+            for i in range(n) {
+                if c.valid[i] && c.fvals[i] > threshold { idx.push(i) }
+            }
+        } else {
+            for i in range(n) {
+                if c.valid[i] && c.atFloat(i) > threshold { idx.push(i) }
+            }
         }
-        return this.filterMask(mask)
+        return this.take(idx)
     }
 
     ## Filter rows where numeric column colName >= threshold.
@@ -268,11 +274,17 @@ class DataFrame {
     func filterGe(colName: str, threshold: float) -> DataFrame {
         c = this.col(colName)
         n = c.len()
-        mask = listFill(n, false)
-        for i in range(n) {
-            if c.valid[i] && c.atFloat(i) >= threshold { mask[i] = true }
+        idx = List<int>()
+        if c.dtype == DTYPE_FLOAT {
+            for i in range(n) {
+                if c.valid[i] && c.fvals[i] >= threshold { idx.push(i) }
+            }
+        } else {
+            for i in range(n) {
+                if c.valid[i] && c.atFloat(i) >= threshold { idx.push(i) }
+            }
         }
-        return this.filterMask(mask)
+        return this.take(idx)
     }
 
     ## Filter rows where numeric column colName < threshold.
@@ -283,11 +295,17 @@ class DataFrame {
     func filterLt(colName: str, threshold: float) -> DataFrame {
         c = this.col(colName)
         n = c.len()
-        mask = listFill(n, false)
-        for i in range(n) {
-            if c.valid[i] && c.atFloat(i) < threshold { mask[i] = true }
+        idx = List<int>()
+        if c.dtype == DTYPE_FLOAT {
+            for i in range(n) {
+                if c.valid[i] && c.fvals[i] < threshold { idx.push(i) }
+            }
+        } else {
+            for i in range(n) {
+                if c.valid[i] && c.atFloat(i) < threshold { idx.push(i) }
+            }
         }
-        return this.filterMask(mask)
+        return this.take(idx)
     }
 
     ## Filter rows where column colName equals a given string value.
@@ -298,11 +316,204 @@ class DataFrame {
     func filterEqStr(colName: str, value: str) -> DataFrame {
         c = this.col(colName)
         n = c.len()
+        idx = List<int>()
+        if c.dtype == DTYPE_STR {
+            for i in range(n) {
+                if c.valid[i] && c.svals[i] == value { idx.push(i) }
+            }
+        } else {
+            for i in range(n) {
+                if c.valid[i] && c.atStr(i) == value { idx.push(i) }
+            }
+        }
+        return this.take(idx)
+    }
+
+    ## Filter rows where column colName does not equal a given string value.
+    ##
+    ## @param colName Target column name.
+    ## @param value Excluded string value.
+    ## @return Filtered DataFrame.
+    func filterNeStr(colName: str, value: str) -> DataFrame {
+        c = this.col(colName)
+        n = c.len()
         mask = listFill(n, false)
         for i in range(n) {
-            if c.valid[i] && c.atStr(i) == value { mask[i] = true }
+            if c.valid[i] && c.atStr(i) != value { mask[i] = true }
         }
         return this.filterMask(mask)
+    }
+
+    ## Filter rows where numeric column colName lies in the inclusive range [lo, hi].
+    ##
+    ## @param colName Target numeric column name.
+    ## @param lo Inclusive lower bound.
+    ## @param hi Inclusive upper bound.
+    ## @return Filtered DataFrame.
+    func filterBetween(colName: str, lo: float, hi: float) -> DataFrame {
+        c = this.col(colName)
+        n = c.len()
+        mask = listFill(n, false)
+        for i in range(n) {
+            if c.valid[i] {
+                v = c.atFloat(i)
+                if v >= lo && v <= hi { mask[i] = true }
+            }
+        }
+        return this.filterMask(mask)
+    }
+
+    ## Filter rows where column colName matches any string in values.
+    ##
+    ## @param colName Target column name.
+    ## @param values Allowed string values.
+    ## @return Filtered DataFrame.
+    func filterIsIn(colName: str, values: List<str>) -> DataFrame {
+        return this.filterMask(this.col(colName).isin(values))
+    }
+
+    ## Filter rows where column colName is null.
+    ##
+    ## @param colName Target column name.
+    ## @return Filtered DataFrame containing rows with null in colName.
+    func filterNull(colName: str) -> DataFrame {
+        return this.filterMask(this.col(colName).isna())
+    }
+
+    ## Filter rows where column colName is not null.
+    ##
+    ## @param colName Target column name.
+    ## @return Filtered DataFrame containing rows with valid values in colName.
+    func filterNotNull(colName: str) -> DataFrame {
+        return this.filterMask(this.col(colName).notna())
+    }
+
+    ## Sort rows by multiple columns in priority order (leftmost column has highest precedence).
+    ##
+    ## @param colNames Ordered list of sort key column names.
+    ## @param ascendingList Per-column ascending flags (defaults to ascending when shorter than colNames).
+    ## @return Multi-key sorted DataFrame.
+    func sortByMulti(colNames: List<str>, ascendingList: List<bool>) -> DataFrame {
+        if len(colNames) == 0 { return this }
+        cur = this
+        k = len(colNames) - 1
+        while k >= 0 {
+            asc = true
+            if k < len(ascendingList) { asc = ascendingList[k] }
+            cur = cur.sortBy(colNames[k], asc)
+            k -= 1
+        }
+        return cur
+    }
+
+    ## Deterministically draw up to k rows without replacement using a seeded linear congruential generator.
+    ##
+    ## @param k Number of rows to sample.
+    ## @param seed Deterministic RNG seed.
+    ## @return Sampled DataFrame.
+    func sample(k: int, seed: int) -> DataFrame {
+        n = this.nrows()
+        takeN = k
+        if takeN <= 0 || n == 0 { return this.slice(0, 0) }
+        if takeN > n { takeN = n }
+        pool = listFill(n, 0)
+        for i in range(n) { pool[i] = i }
+        state = seed
+        if state < 0 { state = -state }
+        if state == 0 { state = 1337 }
+        outIdx = listFill(takeN, 0)
+        for i in range(takeN) {
+            state = (state * 1103515245 + 12345) % 2147483647
+            if state < 0 { state = -state }
+            rem = n - i
+            j = i + (state % rem)
+            tmp = pool[i]
+            pool[i] = pool[j]
+            pool[j] = tmp
+            outIdx[i] = pool[i]
+        }
+        return this.take(outIdx)
+    }
+
+    ## Fill nulls in a single numeric column with a constant float value.
+    ##
+    ## @param colName Target column name.
+    ## @param val Replacement numeric value.
+    ## @return Updated DataFrame.
+    func fillnaFloat(colName: str, val: float) -> DataFrame {
+        return this.withCol(this.col(colName).fillnaFloat(val))
+    }
+
+    ## Forward-fill nulls in a single column.
+    ##
+    ## @param colName Target column name.
+    ## @return Updated DataFrame.
+    func ffill(colName: str) -> DataFrame {
+        return this.withCol(this.col(colName).ffill())
+    }
+
+    ## Backward-fill nulls in a single column.
+    ##
+    ## @param colName Target column name.
+    ## @return Updated DataFrame.
+    func bfill(colName: str) -> DataFrame {
+        return this.withCol(this.col(colName).bfill())
+    }
+
+    ## Linearly interpolate missing numeric values in a single column.
+    ##
+    ## @param colName Target column name.
+    ## @return Updated DataFrame.
+    func interpolate(colName: str) -> DataFrame {
+        return this.withCol(this.col(colName).interpolate())
+    }
+
+    ## Compute a frequency table DataFrame (value, count, proportion) for a single column.
+    ##
+    ## @param colName Target column name.
+    ## @return Frequency summary DataFrame sorted descending by count.
+    func valueCounts(colName: str) -> DataFrame {
+        vc = this.col(colName).valueCounts()
+        m = len(vc)
+        total = 0
+        for i in range(m) { total += vc[i].count }
+        vals = listFill(m, "")
+        cnts = listFill(m, 0)
+        props = listFill(m, 0.0)
+        for i in range(m) {
+            vals[i] = vc[i].value
+            cnts[i] = vc[i].count
+            if total > 0 { props[i] = float(vc[i].count) / float(total) }
+        }
+        return DataFrame([seriesStr(colName, vals), seriesInt("count", cnts), seriesFloat("proportion", props)])
+    }
+
+    ## Split delimited string entries in colName into multiple rows while duplicating other columns.
+    ##
+    ## @param colName Column containing delimited tokens.
+    ## @param sep Token separator (for example "," or "|").
+    ## @return Exploded DataFrame.
+    func explode(colName: str, sep: str) -> DataFrame {
+        target = this.col(colName)
+        rowIdx = List<int>()
+        explodedVals = List<str>()
+        explodedValid = List<bool>()
+        for i in range(this.nrows()) {
+            if !target.valid[i] {
+                rowIdx.push(i)
+                explodedVals.push("")
+                explodedValid.push(false)
+            } else {
+                parts = target.atStr(i).split(sep)
+                for p in range(len(parts)) {
+                    rowIdx.push(i)
+                    explodedVals.push(parts[p].trim())
+                    explodedValid.push(true)
+                }
+            }
+        }
+        base = this.take(rowIdx)
+        return base.withCol(seriesNullableStr(colName, explodedVals, explodedValid))
     }
 
     ## Drop any row containing at least one null value across all columns.
@@ -582,6 +793,132 @@ func dfConcatRows(a: DataFrame, b: DataFrame) -> DataFrame {
             }
             out.push(Series(ca.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv))
         }
+    }
+    return DataFrame(out)
+}
+
+## Horizontally concatenate two DataFrames with identical row counts.
+##
+## @param a Left DataFrame.
+## @param b Right DataFrame (colliding column names receive a "_right" suffix).
+## @return Combined wide DataFrame.
+func dfConcatCols(a: DataFrame, b: DataFrame) -> DataFrame {
+    if a.ncols() == 0 { return b }
+    if b.ncols() == 0 { return a }
+    if a.nrows() != b.nrows() { throw Error("dfConcatCols row count mismatch") }
+    out = List<Series>()
+    used = Map<str, bool>()
+    for i in range(a.ncols()) {
+        out.push(a.cols[i])
+        used.set(a.cols[i].name, true)
+    }
+    for i in range(b.ncols()) {
+        s = b.cols[i]
+        if used.has(s.name) { s = s.rename(s.name + "_right") }
+        out.push(s)
+    }
+    return DataFrame(out)
+}
+
+## Compute a contingency cross-tabulation frequency table between two categorical columns.
+##
+## @param df Source DataFrame.
+## @param rowCol Column defining output rows.
+## @param colCol Column whose unique values become output count columns.
+## @return Cross-tabulation DataFrame with integer frequency counts.
+func dfCrosstab(df: DataFrame, rowCol: str, colCol: str) -> DataFrame {
+    rc = df.col(rowCol)
+    cc = df.col(colCol)
+    rowKeys = rc.unique()
+    colKeys = cc.unique()
+    rowIdx = Map<str, int>()
+    for i in range(len(rowKeys)) { rowIdx.set(rowKeys[i], i) }
+    colIdx = Map<str, int>()
+    for j in range(len(colKeys)) { colIdx.set(colKeys[j], j) }
+    nr = len(rowKeys)
+    nc = len(colKeys)
+    counts = listFill(nr * nc, 0)
+    for i in range(df.nrows()) {
+        if rc.valid[i] && cc.valid[i] {
+            r = rowIdx.get(rc.atStr(i))
+            c = colIdx.get(cc.atStr(i))
+            pos = r * nc + c
+            counts[pos] = counts[pos] + 1
+        }
+    }
+    out = [seriesStr(rowCol, rowKeys)]
+    for c in range(nc) {
+        iv = listFill(nr, 0)
+        for r in range(nr) { iv[r] = counts[r * nc + c] }
+        out.push(seriesInt(colKeys[c], iv))
+    }
+    return DataFrame(out)
+}
+
+## Pivot a long DataFrame into a wide summary matrix with configurable aggregation mode.
+##
+## @param df Source DataFrame.
+## @param indexCol Row key column name.
+## @param pivotCol Column whose unique values become output column names.
+## @param valueCol Numeric column to aggregate.
+## @param agg Aggregation function: "sum", "mean", "count", "min", or "max".
+## @return Pivoted wide DataFrame.
+func dfPivotAgg(df: DataFrame, indexCol: str, pivotCol: str, valueCol: str, agg: str) -> DataFrame {
+    ic = df.col(indexCol)
+    pc = df.col(pivotCol)
+    vc = df.col(valueCol)
+    rowKeys = ic.unique()
+    colKeys = pc.unique()
+    rowIdx = Map<str, int>()
+    for i in range(len(rowKeys)) { rowIdx.set(rowKeys[i], i) }
+    colIdx = Map<str, int>()
+    for j in range(len(colKeys)) { colIdx.set(colKeys[j], j) }
+    nr = len(rowKeys)
+    nc = len(colKeys)
+    sums = listFill(nr * nc, 0.0)
+    mins = listFill(nr * nc, 0.0)
+    maxs = listFill(nr * nc, 0.0)
+    cnts = listFill(nr * nc, 0)
+    for i in range(df.nrows()) {
+        if ic.valid[i] && pc.valid[i] && vc.valid[i] {
+            r = rowIdx.get(ic.atStr(i))
+            c = colIdx.get(pc.atStr(i))
+            pos = r * nc + c
+            v = vc.atFloat(i)
+            if cnts[pos] == 0 {
+                sums[pos] = v
+                mins[pos] = v
+                maxs[pos] = v
+            } else {
+                sums[pos] = sums[pos] + v
+                if v < mins[pos] { mins[pos] = v }
+                if v > maxs[pos] { maxs[pos] = v }
+            }
+            cnts[pos] = cnts[pos] + 1
+        }
+    }
+    out = [seriesStr(indexCol, rowKeys)]
+    for c in range(nc) {
+        fv = listFill(nr, 0.0)
+        mv = listFill(nr, false)
+        for r in range(nr) {
+            pos = r * nc + c
+            if cnts[pos] > 0 {
+                mv[r] = true
+                if agg == "mean" {
+                    fv[r] = sums[pos] / float(cnts[pos])
+                } else if agg == "count" {
+                    fv[r] = float(cnts[pos])
+                } else if agg == "min" {
+                    fv[r] = mins[pos]
+                } else if agg == "max" {
+                    fv[r] = maxs[pos]
+                } else {
+                    fv[r] = sums[pos]
+                }
+            }
+        }
+        out.push(seriesNullableFloat(colKeys[c], fv, mv))
     }
     return DataFrame(out)
 }
