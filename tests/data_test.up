@@ -2,6 +2,7 @@
 
 import math
 import file
+import path
 import bytes
 import mod
 
@@ -323,8 +324,9 @@ test "io: CSV, TSV, JSON, JSONL, and compressed binary .updf roundtrips" {
     assert(df.col("note").isNull(2))
 
     # CSV & TSV disk roundtrip
-    csvPath = "/tmp/up_data_test_roundtrip.csv"
-    tsvPath = "/tmp/up_data_test_roundtrip.tsv"
+    tmpDir = file.tempDir()
+    csvPath = path.join(tmpDir, "up_data_test_roundtrip.csv")
+    tsvPath = path.join(tmpDir, "up_data_test_roundtrip.tsv")
     writeCsv(csvPath, df)
     dfCsv = readCsv(csvPath)
     assertEq(dfCsv.nrows(), 3)
@@ -339,14 +341,14 @@ test "io: CSV, TSV, JSON, JSONL, and compressed binary .updf roundtrips" {
     js = dfToJson(df)
     assert(js.contains("\"Han, S\""))
     assert(js.contains("null"))
-    jsonlPath = "/tmp/up_data_test_roundtrip.jsonl"
+    jsonlPath = path.join(tmpDir, "up_data_test_roundtrip.jsonl")
     writeJsonl(jsonlPath, df)
     dfJl = readJsonl(jsonlPath)
     assertEq(dfJl.nrows(), 3)
     assert(abs(dfJl.col("score").atFloat(2) - 95.25) < 1e-6)
 
     # Compressed binary .updf roundtrip + CRC32 verification
-    updfPath = "/tmp/up_data_test_roundtrip.updf"
+    updfPath = path.join(tmpDir, "up_data_test_roundtrip.updf")
     writeUpdf(updfPath, df)
     dfBin = readUpdf(updfPath)
     assertEq(dfBin.nrows(), 3)
