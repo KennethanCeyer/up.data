@@ -7,3 +7,6 @@ website/node_modules/
 *.ll
 *.cov
 /tmp/
+-e 
+__pycache__/
+*.pyc
