@@ -1,0 +1,521 @@
+# up.data: CSV, TSV, JSON, JSONL, and compressed binary columnar .updf I/O
+
+import file
+import json
+import bytes
+import compress
+import series
+import dataframe
+
+## Check whether a trimmed cell token represents a missing/null value.
+##
+## @param tok Raw cell string.
+## @return True when empty or a recognized null sentinel.
+func dataIsNullToken(tok: str) -> bool {
+    t = tok.trim()
+    if len(t) == 0 { return true }
+    low = t.toLower()
+    return low == "null" || low == "na" || low == "nan" || low == "none"
+}
+
+## Check whether a trimmed string can be parsed as a base-10 integer.
+##
+## @param s Trimmed candidate string.
+## @return True if valid signed integer syntax.
+func dataLooksInt(s: str) -> bool {
+    n = len(s)
+    if n == 0 { return false }
+    i = 0
+    b0 = s.byteAt(0)
+    if b0 == 45 || b0 == 43 {
+        if n == 1 { return false }
+        i = 1
+    }
+    while i < n {
+        b = s.byteAt(i)
+        if b < 48 || b > 57 { return false }
+        i += 1
+    }
+    return true
+}
+
+## Check whether a trimmed string can be parsed as a decimal or scientific float.
+##
+## @param s Trimmed candidate string.
+## @return True if valid floating-point syntax.
+func dataLooksFloat(s: str) -> bool {
+    n = len(s)
+    if n == 0 { return false }
+    i = 0
+    b0 = s.byteAt(0)
+    if b0 == 45 || b0 == 43 {
+        if n == 1 { return false }
+        i = 1
+    }
+    hasDigit = false
+    hasDot = false
+    hasExp = false
+    while i < n {
+        b = s.byteAt(i)
+        if b >= 48 && b <= 57 {
+            hasDigit = true
+        } else if b == 46 && !hasDot && !hasExp {
+            hasDot = true
+        } else if (b == 101 || b == 69) && hasDigit && !hasExp {
+            hasExp = true
+            hasDigit = false
+            if i + 1 < n && (s.byteAt(i + 1) == 43 || s.byteAt(i + 1) == 45) {
+                i += 1
+            }
+        } else {
+            return false
+        }
+        i += 1
+    }
+    return hasDigit
+}
+
+## Parse a single delimited RFC 4180 record line into fields.
+##
+## @param line Single text line without trailing newline.
+## @param sep Field delimiter character (for example "," or "\t").
+## @return List of unescaped field strings.
+func parseDelimitedLine(line: str, sep: str) -> List<str> {
+    if !line.contains("\"") { return line.split(sep) }
+    out = List<str>()
+    n = len(line)
+    sepByte = sep.byteAt(0)
+    i = 0
+    while i <= n {
+        if i == n {
+            out.push("")
+            break
+        }
+        if line.byteAt(i) == 34 {
+            sb = StrBuf()
+            i += 1
+            while i < n {
+                b = line.byteAt(i)
+                if b == 34 {
+                    if i + 1 < n && line.byteAt(i + 1) == 34 {
+                        sb.append("\"")
+                        i += 2
+                        continue
+                    }
+                    i += 1
+                    break
+                }
+                segStart = i
+                while i < n && line.byteAt(i) != 34 { i += 1 }
+                sb.append(line.readN(segStart, i - segStart))
+            }
+            out.push(sb.str())
+            if i < n && line.byteAt(i) == sepByte {
+                i += 1
+                continue
+            }
+            break
+        }
+        start = i
+        while i < n && line.byteAt(i) != sepByte { i += 1 }
+        sb = StrBuf()
+        if i > start { sb.append(line.readN(start, i - start)) }
+        out.push(sb.str())
+        if i < n && line.byteAt(i) == sepByte {
+            i += 1
+            continue
+        }
+        break
+    }
+    return out
+}
+
+## Infer the narrowest dtype for a column of raw cell strings and build a typed Series.
+##
+## @param name Column header name.
+## @param cells Raw cell strings for each row.
+## @return Typed Series (bool, int, float, or str).
+func buildInferredSeries(name: str, cells: List<str>) -> Series {
+    n = len(cells)
+    valid = listFill(n, false)
+    allBool = true
+    allInt = true
+    allFloat = true
+    nonNull = 0
+    for i in range(n) {
+        t = cells[i].trim()
+        if !dataIsNullToken(t) {
+            valid[i] = true
+            nonNull += 1
+            low = t.toLower()
+            if low != "true" && low != "false" { allBool = false }
+            if !dataLooksInt(t) { allInt = false }
+            if !dataLooksFloat(t) { allFloat = false }
+        }
+    }
+    if nonNull == 0 {
+        return seriesNullableStr(name, listFill(n, ""), valid)
+    }
+    if allBool {
+        bv = listFill(n, false)
+        for i in range(n) {
+            if valid[i] { bv[i] = cells[i].trim().toLower() == "true" }
+        }
+        return Series(name, DTYPE_BOOL, List<float>(), List<int>(), List<str>(), bv, valid)
+    }
+    if allInt {
+        iv = listFill(n, 0)
+        for i in range(n) {
+            if valid[i] { iv[i] = cells[i].trim().toInt() }
+        }
+        return Series(name, DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), valid)
+    }
+    if allFloat {
+        fv = listFill(n, 0.0)
+        for i in range(n) {
+            if valid[i] { fv[i] = cells[i].trim().toFloat() }
+        }
+        return Series(name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), valid)
+    }
+    sv = listFill(n, "")
+    for i in range(n) {
+        if valid[i] { sv[i] = cells[i] }
+    }
+    return Series(name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), valid)
+}
+
+## Parse delimited text (CSV or TSV) with a header row and automatic column type inference.
+##
+## @param text Full delimited text payload.
+## @param sep Field separator ("," for CSV, "\t" for TSV).
+## @return Parsed DataFrame.
+func parseDelimited(text: str, sep: str) -> DataFrame {
+    rawLines = text.split("\n")
+    lines = List<str>()
+    for i in range(len(rawLines)) {
+        ln = rawLines[i].replace("\r", "")
+        if len(ln.trim()) > 0 { lines.push(ln) }
+    }
+    if len(lines) == 0 { return dfEmpty() }
+    headers = parseDelimitedLine(lines[0], sep)
+    nc = len(headers)
+    nr = len(lines) - 1
+    colCells = List<List<str>>()
+    for c in range(nc) {
+        headers[c] = headers[c].trim()
+        colCells.push(listFill(nr, ""))
+    }
+    for r in range(nr) {
+        fields = parseDelimitedLine(lines[r + 1], sep)
+        for c in range(nc) {
+            if c < len(fields) { colCells[c][r] = fields[c] }
+        }
+    }
+    cols = List<Series>()
+    for c in range(nc) {
+        cols.push(buildInferredSeries(headers[c], colCells[c]))
+    }
+    return DataFrame(cols)
+}
+
+## Parse RFC 4180 CSV text into a typed DataFrame.
+##
+## @param text CSV string with header row.
+## @return Parsed DataFrame.
+func parseCsv(text: str) -> DataFrame {
+    return parseDelimited(text, ",")
+}
+
+## Read and parse a CSV file from disk into a typed DataFrame.
+##
+## @param path Filesystem path to a .csv file.
+## @return Parsed DataFrame.
+func readCsv(path: str) -> DataFrame {
+    return parseCsv(file.readAll(path))
+}
+
+## Parse TSV (tab-separated) text into a typed DataFrame.
+##
+## @param text TSV string with header row.
+## @return Parsed DataFrame.
+func parseTsv(text: str) -> DataFrame {
+    return parseDelimited(text, "\t")
+}
+
+## Read and parse a TSV file from disk into a typed DataFrame.
+##
+## @param path Filesystem path to a .tsv file.
+## @return Parsed DataFrame.
+func readTsv(path: str) -> DataFrame {
+    return parseTsv(file.readAll(path))
+}
+
+## Escape a single field for RFC 4180 CSV/TSV output.
+##
+## @param field Raw field string.
+## @param sep Field delimiter.
+## @return Escaped field string.
+func escapeDelimitedField(field: str, sep: str) -> str {
+    if field.contains(sep) || field.contains("\"") || field.contains("\n") || field.contains("\r") {
+        return "\"" + field.replace("\"", "\"\"") + "\""
+    }
+    return field
+}
+
+## Serialize a DataFrame into delimited CSV or TSV text.
+##
+## @param df Input DataFrame.
+## @param sep Field delimiter ("," or "\t").
+## @return Delimited string with trailing newline.
+func formatDelimited(df: DataFrame, sep: str) -> str {
+    sb = StrBuf()
+    for c in range(df.ncols()) {
+        if c > 0 { sb.append(sep) }
+        sb.append(escapeDelimitedField(df.cols[c].name, sep))
+    }
+    sb.append("\n")
+    for r in range(df.nrows()) {
+        for c in range(df.ncols()) {
+            if c > 0 { sb.append(sep) }
+            col = df.cols[c]
+            if col.valid[r] {
+                sb.append(escapeDelimitedField(col.atStr(r), sep))
+            }
+        }
+        sb.append("\n")
+    }
+    return sb.str()
+}
+
+## Serialize a DataFrame to CSV text.
+##
+## @param df Input DataFrame.
+## @return CSV string.
+func dfToCsv(df: DataFrame) -> str {
+    return formatDelimited(df, ",")
+}
+
+## Write a DataFrame to a CSV file on disk.
+##
+## @param path Output .csv path.
+## @param df DataFrame to write.
+func writeCsv(path: str, df: DataFrame) {
+    _ = file.writeAll(path, dfToCsv(df))
+}
+
+## Serialize a DataFrame to TSV text.
+##
+## @param df Input DataFrame.
+## @return TSV string.
+func dfToTsv(df: DataFrame) -> str {
+    return formatDelimited(df, "\t")
+}
+
+## Write a DataFrame to a TSV file on disk.
+##
+## @param path Output .tsv path.
+## @param df DataFrame to write.
+func writeTsv(path: str, df: DataFrame) {
+    _ = file.writeAll(path, dfToTsv(df))
+}
+
+## Escape a string for safe JSON output.
+##
+## @param s Raw string.
+## @return JSON-escaped inner string (without surrounding quotes).
+func dataEscapeJson(s: str) -> str {
+    return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+}
+
+## Serialize a DataFrame to a JSON array of row objects.
+##
+## @param df Input DataFrame.
+## @return JSON string.
+func dfToJson(df: DataFrame) -> str {
+    sb = StrBuf()
+    sb.append("[")
+    for r in range(df.nrows()) {
+        if r > 0 { sb.append(",") }
+        sb.append("{")
+        for c in range(df.ncols()) {
+            if c > 0 { sb.append(",") }
+            col = df.cols[c]
+            sb.append("\"" + dataEscapeJson(col.name) + "\":")
+            if !col.valid[r] {
+                sb.append("null")
+            } else if col.dtype == DTYPE_INT {
+                sb.append(str(col.ivals[r]))
+            } else if col.dtype == DTYPE_FLOAT {
+                sb.append(dataFormatFloat(col.fvals[r], 8))
+            } else if col.dtype == DTYPE_BOOL {
+                if col.bvals[r] { sb.append("true") } else { sb.append("false") }
+            } else {
+                sb.append("\"" + dataEscapeJson(col.svals[r]) + "\"")
+            }
+        }
+        sb.append("}")
+    }
+    sb.append("]")
+    return sb.str()
+}
+
+## Serialize a DataFrame to newline-delimited JSON (JSONL / NDJSON).
+##
+## @param df Input DataFrame.
+## @return JSONL string.
+func dfToJsonl(df: DataFrame) -> str {
+    sb = StrBuf()
+    for r in range(df.nrows()) {
+        sb.append("{")
+        for c in range(df.ncols()) {
+            if c > 0 { sb.append(",") }
+            col = df.cols[c]
+            sb.append("\"" + dataEscapeJson(col.name) + "\":")
+            if !col.valid[r] {
+                sb.append("null")
+            } else if col.dtype == DTYPE_INT {
+                sb.append(str(col.ivals[r]))
+            } else if col.dtype == DTYPE_FLOAT {
+                sb.append(dataFormatFloat(col.fvals[r], 8))
+            } else if col.dtype == DTYPE_BOOL {
+                if col.bvals[r] { sb.append("true") } else { sb.append("false") }
+            } else {
+                sb.append("\"" + dataEscapeJson(col.svals[r]) + "\"")
+            }
+        }
+        sb.append("}\n")
+    }
+    return sb.str()
+}
+
+## Parse a JSONL (newline-delimited JSON objects) payload into a typed DataFrame.
+##
+## @param text JSONL text with one JSON object per non-empty line.
+## @return Parsed DataFrame.
+func parseJsonl(text: str) -> DataFrame {
+    rawLines = text.split("\n")
+    rows = List<Json>()
+    colNames = List<str>()
+    seen = Map<str, bool>()
+    for i in range(len(rawLines)) {
+        ln = rawLines[i].trim()
+        if len(ln) == 0 { continue }
+        obj = json.parse(ln)
+        rows.push(obj)
+        keys = obj.keys()
+        for k in range(len(keys)) {
+            kn = keys[k]
+            if !seen.has(kn) {
+                seen.set(kn, true)
+                colNames.push(kn)
+            }
+        }
+    }
+    nr = len(rows)
+    if nr == 0 { return dfEmpty() }
+    cols = List<Series>()
+    for c in range(len(colNames)) {
+        cn = colNames[c]
+        cells = listFill(nr, "")
+        for r in range(nr) {
+            row = rows[r]
+            if row.has(cn) {
+                v = row.get(cn)
+                k = v.kind()
+                if k == "string" {
+                    cells[r] = v.asStr()
+                } else if k == "bool" {
+                    if v.asBool() { cells[r] = "true" } else { cells[r] = "false" }
+                } else if k == "int" {
+                    cells[r] = str(v.asInt())
+                } else if k == "float" || k == "number" {
+                    fv = v.asFloat()
+                    iv = int(fv)
+                    if float(iv) == fv {
+                        cells[r] = str(iv)
+                    } else {
+                        cells[r] = dataFormatFloat(fv, 8)
+                    }
+                }
+            }
+        }
+        cols.push(buildInferredSeries(cn, cells))
+    }
+    return DataFrame(cols)
+}
+
+## Read a JSONL file from disk into a typed DataFrame.
+##
+## @param path Filesystem path to a .jsonl file.
+## @return Parsed DataFrame.
+func readJsonl(path: str) -> DataFrame {
+    return parseJsonl(file.readAll(path))
+}
+
+## Write a DataFrame to a JSONL file on disk.
+##
+## @param path Output .jsonl path.
+## @param df DataFrame to write.
+func writeJsonl(path: str, df: DataFrame) {
+    _ = file.writeAll(path, dfToJsonl(df))
+}
+
+## Encode a DataFrame into a compressed binary .updf container (UPDF magic + CRC32 + zlib).
+##
+## @param df Input DataFrame.
+## @return Binary .updf payload as Bytes.
+func encodeUpdf(df: DataFrame) -> Bytes {
+    payload = dfToCsv(df)
+    compressed = compress.zlibCompress(payload, 6)
+    crc = compress.crc32(compressed)
+    out = bytes.alloc(12 + compressed.len())
+    # Magic "UPDF" = 0x55 0x50 0x44 0x46
+    out.set(0, 85)
+    out.set(1, 80)
+    out.set(2, 68)
+    out.set(3, 70)
+    _ = out.writeU32Be(4, crc)
+    _ = out.writeU32Be(8, compressed.len())
+    for i in range(compressed.len()) {
+        out.set(12 + i, compressed.get(i))
+    }
+    return out
+}
+
+## Decode a compressed binary .updf container back into a typed DataFrame with CRC32 verification.
+##
+## @param data Binary .updf payload.
+## @return Decoded DataFrame.
+func decodeUpdf(data: Bytes) -> DataFrame {
+    if data.len() < 12 { throw Error("Invalid .updf header: truncated") }
+    if data.get(0) != 85 || data.get(1) != 80 || data.get(2) != 68 || data.get(3) != 70 {
+        throw Error("Invalid .updf magic bytes")
+    }
+    expectedCrc = data.readU32Be(4)
+    compLen = data.readU32Be(8)
+    if compLen < 0 || 12 + compLen > data.len() {
+        throw Error("Invalid .updf payload length")
+    }
+    comp = bytes.alloc(compLen)
+    for i in range(compLen) { comp.set(i, data.get(12 + i)) }
+    actualCrc = compress.crc32(comp)
+    if actualCrc != expectedCrc { throw Error("Corrupted .updf checksum mismatch") }
+    csvText = compress.zlibDecompressStr(comp)
+    return parseCsv(csvText)
+}
+
+## Write a DataFrame to a compressed .updf file on disk.
+##
+## @param path Output .updf file path.
+## @param df DataFrame to persist.
+func writeUpdf(path: str, df: DataFrame) {
+    _ = file.writeBytes(path, encodeUpdf(df))
+}
+
+## Read and verify a compressed .updf file from disk.
+##
+## @param path Input .updf file path.
+## @return Decoded DataFrame.
+func readUpdf(path: str) -> DataFrame {
+    return decodeUpdf(file.readBytes(path))
+}

@@ -1,0 +1,153 @@
+# up.data: Hash joins (inner, left, right, outer, semi, anti, cross)
+
+import series
+import dataframe
+
+## Perform a relational hash join between two DataFrames on distinct left and right key columns.
+##
+## @param left Left DataFrame.
+## @param right Right DataFrame.
+## @param leftKey Join key column in left.
+## @param rightKey Join key column in right.
+## @param how Join mode: "inner", "left", "right", "outer", "semi", "anti", or "cross".
+## @return Joined DataFrame with "_right" suffix on colliding non-key column names.
+func dfJoinOn(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, how: str) -> DataFrame {
+    if how == "cross" {
+        nl = left.nrows()
+        nr = right.nrows()
+        lIdx = listFill(nl * nr, 0)
+        rIdx = listFill(nl * nr, 0)
+        p = 0
+        for i in range(nl) {
+            for j in range(nr) {
+                lIdx[p] = i
+                rIdx[p] = j
+                p += 1
+            }
+        }
+        outCols = List<Series>()
+        used = Map<str, bool>()
+        for c in range(left.ncols()) {
+            s = left.cols[c].take(lIdx)
+            outCols.push(s)
+            used.set(s.name, true)
+        }
+        for c in range(right.ncols()) {
+            rc = right.cols[c]
+            s = rc.take(rIdx)
+            if used.has(s.name) { s = s.rename(s.name + "_right") }
+            outCols.push(s)
+        }
+        return DataFrame(outCols)
+    }
+
+    lk = left.col(leftKey)
+    rk = right.col(rightKey)
+    rBuckets = Map<str, List<int>>()
+    for j in range(rk.len()) {
+        if rk.valid[j] {
+            k = rk.atStr(j)
+            if !rBuckets.has(k) {
+                rBuckets.set(k, [j])
+            } else {
+                rBuckets.get(k).push(j)
+            }
+        }
+    }
+
+    if how == "semi" || how == "anti" {
+        keep = List<int>()
+        for i in range(lk.len()) {
+            matched = lk.valid[i] && rBuckets.has(lk.atStr(i))
+            if (how == "semi" && matched) || (how == "anti" && !matched) {
+                keep.push(i)
+            }
+        }
+        return left.take(keep)
+    }
+
+    if how != "inner" && how != "left" && how != "right" && how != "outer" {
+        throw Error("Unsupported join mode: " + how)
+    }
+
+    lIdx = List<int>()
+    rIdx = List<int>()
+    rMatched = listFill(right.nrows(), false)
+
+    for i in range(lk.len()) {
+        if lk.valid[i] {
+            k = lk.atStr(i)
+            if rBuckets.has(k) {
+                hits = rBuckets.get(k)
+                for h in range(len(hits)) {
+                    rj = hits[h]
+                    lIdx.push(i)
+                    rIdx.push(rj)
+                    rMatched[rj] = true
+                }
+            } else if how == "left" || how == "outer" {
+                lIdx.push(i)
+                rIdx.push(-1)
+            }
+        } else if how == "left" || how == "outer" {
+            lIdx.push(i)
+            rIdx.push(-1)
+        }
+    }
+
+    if how == "right" || how == "outer" {
+        for j in range(right.nrows()) {
+            if !rMatched[j] {
+                lIdx.push(-1)
+                rIdx.push(j)
+            }
+        }
+    }
+
+    outCols = List<Series>()
+    used = Map<str, bool>()
+    sameKey = leftKey == rightKey
+    for c in range(left.ncols()) {
+        lc = left.cols[c]
+        s = lc.take(lIdx)
+        if sameKey && lc.name == leftKey && (how == "right" || how == "outer") {
+            # Coalesce join key from right when left row is unmatched
+            n = len(lIdx)
+            sv = listFill(n, "")
+            nv = listFill(n, false)
+            for p in range(n) {
+                if lIdx[p] >= 0 && lk.valid[lIdx[p]] {
+                    sv[p] = lk.atStr(lIdx[p])
+                    nv[p] = true
+                } else if rIdx[p] >= 0 && rk.valid[rIdx[p]] {
+                    sv[p] = rk.atStr(rIdx[p])
+                    nv[p] = true
+                }
+            }
+            s = seriesNullableStr(leftKey, sv, nv)
+        }
+        outCols.push(s)
+        used.set(s.name, true)
+    }
+    for c in range(right.ncols()) {
+        rc = right.cols[c]
+        if sameKey && rc.name == rightKey {
+            continue
+        }
+        s = rc.take(rIdx)
+        if used.has(s.name) { s = s.rename(s.name + "_right") }
+        outCols.push(s)
+    }
+    return DataFrame(outCols)
+}
+
+## Perform a relational hash join between two DataFrames sharing the same key column name.
+##
+## @param left Left DataFrame.
+## @param right Right DataFrame.
+## @param keyCol Shared join key column name.
+## @param how Join mode: "inner", "left", "right", "outer", "semi", "anti", or "cross".
+## @return Joined DataFrame.
+func dfJoin(left: DataFrame, right: DataFrame, keyCol: str, how: str) -> DataFrame {
+    return dfJoinOn(left, right, keyCol, keyCol, how)
+}

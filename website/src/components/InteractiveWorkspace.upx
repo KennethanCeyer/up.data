@@ -1,0 +1,42 @@
+import { useState } from 'react'
+
+const SAMPLE_ROWS = [
+    { region: "west", quarter: "Q1", revenue: 120.5, units: 12 },
+    { region: "east", quarter: "Q1", revenue: 98.0, units: 10 },
+    { region: "west", quarter: "Q2", revenue: 164.0, units: 16 },
+    { region: "east", quarter: "Q2", revenue: 142.5, units: 14 },
+    { region: "north", quarter: "Q1", revenue: 84.0, units: 9 },
+    { region: "north", quarter: "Q2", revenue: 115.0, units: 11 }
+]
+
+export func InteractiveWorkspace({ theme }) {
+    const [minRev, setMinRev] = useState(90)
+    const filtered = SAMPLE_ROWS.filter((r) => r.revenue >= minRev)
+    const maxV = Math.max(1, ...filtered.map((r) => r.revenue))
+    const barCol = theme === "dark" ? "#38bdf8" : "#0284c7"
+
+    return (
+        <div className="card">
+            <div className="nb-slider-row" style={{ marginBottom: "14px" }}>
+                <label>
+                    <strong>Filter threshold</strong>: <code>df.filterGe("revenue", {minRev})</code> ({filtered.length} rows)<br />
+                    <input type="range" min="80" max="160" step="5" value={minRev} onChange={(e) => setMinRev(Number(e.target.value))} />
+                </label>
+            </div>
+            <table className="nb-tbl">
+                <thead><tr><th>region</th><th>quarter</th><th>revenue</th><th>units</th><th>bar (up.plot)</th></tr></thead>
+                <tbody>
+                    {filtered.map((r, idx) => (
+                        <tr key={idx}>
+                            <td>{r.region}</td>
+                            <td>{r.quarter}</td>
+                            <td>{r.revenue.toFixed(1)}</td>
+                            <td>{r.units}</td>
+                            <td><div style={{ width: `${Math.round((r.revenue / maxV) * 140)}px`, height: "10px", background: barCol, borderRadius: "2px" }} /></td>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+    )
+}

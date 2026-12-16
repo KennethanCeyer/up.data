@@ -1,0 +1,18 @@
+# up.data quickstart: CSV loading, GroupBy summary, rolling EWMA, and terminal table rendering
+
+import mod
+
+func main() {
+    csv = """region,quarter,revenue,units
+west,Q1,120.5,12
+east,Q1,98.0,10
+west,Q2,164.0,16
+east,Q2,142.5,14
+north,Q1,84.0,9
+north,Q2,115.0,11
+"""
+    df = parseCsv(csv)
+    summary = dfGroupBy(df, "region").summary("revenue").sortBy("sum", false)
+    print(renderTerminalTable(summary, 10, false))
+    print("4-thread parallel revenue total:", formatFloat(df.sumPar("revenue", 4), 2))
+}

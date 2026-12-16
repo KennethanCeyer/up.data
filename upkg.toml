@@ -1,0 +1,9 @@
+[package]
+name = "up.data"
+version = "0.1.0"
+edition = "2026"
+description = "Official tabular DataFrame, typed Series, GroupBy, hash joins, rolling windows, and CSV/JSON/JSONL/binary I/O library for up"
+license = "Apache-2.0"
+entry = "src/mod.up"
+
+[dependencies]

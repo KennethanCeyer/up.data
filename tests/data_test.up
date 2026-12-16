@@ -1,0 +1,382 @@
+# Comprehensive tests for up.data (Series, DataFrame, GroupBy, Joins, I/O, Windows, Terminal)
+
+import math
+import file
+import bytes
+import mod
+
+test "series: creation, accessors, nulls, math, windows, strings, and sorting" {
+    assertEq(upDataVersion(), "0.1.0")
+    assertEq(dtypeName(DTYPE_FLOAT), "f64")
+    assertEq(dtypeName(DTYPE_INT), "i64")
+    assertEq(dtypeName(DTYPE_STR), "str")
+    assertEq(dtypeName(DTYPE_BOOL), "bool")
+    assertEq(dtypeName(99), "unknown")
+
+    assertEq(dataFormatFloat(3.1400, 4), "3.14")
+    assertEq(dataFormatFloat(0.0, 4), "0")
+    assertEq(dataFormatFloat(-0.0, 4), "0")
+    assertEq(dataFormatFloat(0.0 / 0.0, 4), "NaN")
+    assertEq(dataFormatFloat(1.0 / 0.0, 4), "Inf")
+    assertEq(dataFormatFloat(-1.0 / 0.0, 4), "-Inf")
+
+    sf = seriesFloat("price", [10.0, 20.0, 30.0, 40.0, 50.0])
+    assertEq(sf.len(), 5)
+    assertEq(sf.nullCount(), 0)
+    assert(!sf.isNull(0))
+    assert(abs(sf.atFloat(2) - 30.0) < 1e-9)
+    assertEq(sf.atInt(1), 20)
+    assertEq(sf.atStr(0), "10")
+    assert(sf.atBool(0))
+
+    si = seriesInt("qty", [1, 2, 3, 4, 5])
+    assertEq(si.atInt(3), 4)
+    assert(abs(si.atFloat(3) - 4.0) < 1e-9)
+    assertEq(si.atStr(4), "5")
+    assert(si.atBool(1))
+
+    sb = seriesBool("ok", [true, false, true])
+    assert(sb.atBool(0))
+    assert(!sb.atBool(1))
+    assertEq(sb.atInt(0), 1)
+    assertEq(sb.atInt(1), 0)
+    assert(abs(sb.atFloat(0) - 1.0) < 1e-9)
+    assert(abs(sb.atFloat(1) - 0.0) < 1e-9)
+    assertEq(sb.atStr(0), "true")
+    assertEq(sb.atStr(1), "false")
+
+    ss = seriesStr("tag", ["  Alpha ", "beta", "ALPHA", "gamma"])
+    assertEq(ss.strTrim().atStr(0), "Alpha")
+    assertEq(ss.strLower().atStr(2), "alpha")
+    assertEq(ss.strUpper().atStr(1), "BETA")
+    cmask = ss.strContains("al")
+    assert(!cmask[0])
+    assert(ss.strLower().strContains("al")[0])
+    assertEq(ss.strLower().strTrim().nunique(), 3)
+    vc = ss.strLower().strTrim().valueCounts()
+    assertEq(vc[0].value, "alpha")
+    assertEq(vc[0].count, 2)
+
+    snum = seriesStr("numstr", ["12", "true"])
+    assertEq(snum.atInt(0), 12)
+    assert(abs(snum.atFloat(0) - 12.0) < 1e-9)
+    assert(snum.atBool(1))
+
+    # Nullable Series + fillna / dropna / slice / head / tail
+    sn = seriesNullableFloat("x", [10.0, 0.0, 30.0, 50.0], [true, false, true, true])
+    assert(sn.isNull(1))
+    assertEq(sn.nullCount(), 1)
+    assertEq(sn.atStr(1), "null")
+    assertEq(sn.atInt(1), 0)
+    assert(!sn.atBool(1))
+    nanVal = sn.atFloat(1)
+    assert(nanVal != nanVal)
+    assertEq(sn.dropna().len(), 3)
+    filled = sn.fillnaFloat(20.0)
+    assertEq(filled.nullCount(), 0)
+    assert(abs(filled.atFloat(1) - 20.0) < 1e-9)
+    assertEq(sn.fillnaStr("missing").atStr(1), "missing")
+    assertEq(sn.astypeFloat().nullCount(), 1)
+    assertEq(sn.astypeStr().atStr(1), "null")
+    assertEq(filled.head(2).len(), 2)
+    assertEq(filled.tail(2).len(), 2)
+    assertEq(filled.slice(-5, 99).len(), 4)
+    assertEq(filled.slice(3, 1).len(), 0)
+
+    # Stats & quantiles
+    st = sf.describe()
+    assertEq(st.count, 5)
+    assert(abs(st.mean - 30.0) < 1e-9)
+    assert(abs(st.median - 30.0) < 1e-9)
+    assert(abs(st.min - 10.0) < 1e-9)
+    assert(abs(st.max - 50.0) < 1e-9)
+    assert(abs(st.sum - 150.0) < 1e-9)
+    assert(st.std > 15.8 && st.std < 15.9)
+
+    # Clip, abs, scale, shift, diff, pctChange, cumsum
+    neg = seriesFloat("neg", [-5.0, 0.0, 15.0, 30.0])
+    assert(abs(neg.abs().atFloat(0) - 5.0) < 1e-9)
+    cl = neg.clip(0.0, 20.0)
+    assert(abs(cl.atFloat(0) - 0.0) < 1e-9)
+    assert(abs(cl.atFloat(3) - 20.0) < 1e-9)
+    sc = sf.scale(2.0, 5.0)
+    assert(abs(sc.atFloat(0) - 25.0) < 1e-9)
+    sh = sf.shift(1)
+    assert(sh.isNull(0))
+    assert(abs(sh.atFloat(1) - 10.0) < 1e-9)
+    df1 = sf.diff(1)
+    assert(df1.isNull(0))
+    assert(abs(df1.atFloat(1) - 10.0) < 1e-9)
+    pc = sf.pctChange(1)
+    assert(abs(pc.atFloat(1) - 1.0) < 1e-9)
+    cs = sf.cumsum()
+    assert(abs(cs.atFloat(4) - 150.0) < 1e-9)
+
+    # Rolling windows + EWMA
+    rm = sf.rollingMean(3)
+    assert(rm.isNull(0))
+    assert(rm.isNull(1))
+    assert(abs(rm.atFloat(2) - 20.0) < 1e-9)
+    assert(abs(rm.atFloat(4) - 40.0) < 1e-9)
+    rs = sf.rollingSum(2)
+    assert(abs(rs.atFloat(1) - 30.0) < 1e-9)
+    rstd = sf.rollingStd(3)
+    assert(abs(rstd.atFloat(2) - 10.0) < 1e-9)
+    ew = sf.ewmMean(0.5)
+    assert(abs(ew.atFloat(0) - 10.0) < 1e-9)
+    assert(abs(ew.atFloat(1) - 15.0) < 1e-9)
+
+    # Binary arithmetic & correlation & linspace
+    lin = seriesLinspace("t", 0.0, 10.0, 5)
+    assert(abs(lin.atFloat(4) - 10.0) < 1e-9)
+    sadd = seriesAdd(sf, si, "a")
+    assert(abs(sadd.atFloat(0) - 11.0) < 1e-9)
+    ssub = seriesSub(sf, si, "s")
+    assert(abs(ssub.atFloat(0) - 9.0) < 1e-9)
+    smul = seriesMul(sf, si, "m")
+    assert(abs(smul.atFloat(1) - 40.0) < 1e-9)
+    zdiv = seriesDiv(sf, seriesFloat("d", [2.0, 0.0, 5.0, 4.0, 5.0]), "q")
+    assert(zdiv.isNull(1))
+    assert(abs(zdiv.atFloat(0) - 5.0) < 1e-9)
+    assert(abs(seriesCorr(sf, si) - 1.0) < 1e-9)
+    assert(abs(seriesCorr(seriesFloat("c1", [1.0, 1.0]), seriesFloat("c2", [2.0, 3.0]))) < 1e-9)
+
+    # Sorting with nulls (nulls last)
+    suns = seriesNullableFloat("u", [30.0, 0.0, 10.0, 20.0], [true, false, true, true])
+    sasc = suns.sortValues(true)
+    assert(abs(sasc.atFloat(0) - 10.0) < 1e-9)
+    assert(sasc.isNull(3))
+    sdesc = suns.sortValues(false)
+    assert(abs(sdesc.atFloat(0) - 30.0) < 1e-9)
+    assert(sdesc.isNull(3))
+
+    sstr = seriesNullableStr("s", ["c", "", "a", "b"], [true, false, true, true])
+    assertEq(sstr.sortValues(true).atStr(0), "a")
+    assert(sstr.sortValues(true).isNull(3))
+    assertEq(sstr.sortValues(false).atStr(0), "c")
+    assertEq(len(sstr.toStrList()), 4)
+}
+
+test "dataframe: selection, filters, sorting, reshaping, stats, parallel sum, and formatting" {
+    empty = dfEmpty()
+    assertEq(empty.nrows(), 0)
+    assertEq(empty.ncols(), 0)
+    assertEq(empty.toMarkdown(), "")
+    assertEq(renderTerminalTable(empty, 5, false), "(empty DataFrame)\n")
+
+    df = dfFromSeries([
+        seriesStr("region", ["east", "west", "east", "north", "west", "east"]),
+        seriesStr("product", ["A", "B", "A", "C", "B", "C"]),
+        seriesFloat("revenue", [120.0, 250.0, 180.0, 90.0, 310.0, 150.0]),
+        seriesInt("units", [12, 25, 18, 9, 31, 15])
+    ])
+
+    assertEq(df.nrows(), 6)
+    assertEq(df.ncols(), 4)
+    assertEq(len(df.columns()), 4)
+    assertEq(len(df.dtypes()), 4)
+    assert(df.hasCol("revenue"))
+    assert(!df.hasCol("missing"))
+    assertEq(df.colIndex("units"), 3)
+    assertEq(df.colIndex("missing"), -1)
+    assert(df.info().contains("6 rows x 4 cols"))
+
+    # Select, drop, rename, withCol, head, tail
+    proj = df.select(["region", "revenue"]).rename("revenue", "sales")
+    assert(proj.hasCol("sales"))
+    assertEq(proj.dropCols(["region"]).ncols(), 1)
+    avgP = seriesDiv(df.col("revenue"), df.col("units"), "unit_price")
+    df2 = df.withCol(avgP).withCol(seriesInt("units", [12, 25, 18, 9, 31, 15]))
+    assertEq(df2.ncols(), 5)
+    assertEq(df2.head(2).nrows(), 2)
+    assertEq(df2.tail(2).nrows(), 2)
+
+    # Filters & sorting & nlargest/nsmallest & deduplication
+    assertEq(df.filterGt("revenue", 160.0).nrows(), 3)
+    assertEq(df.filterGe("revenue", 150.0).nrows(), 4)
+    assertEq(df.filterLt("revenue", 150.0).nrows(), 2)
+    assertEq(df.filterEqStr("region", "east").nrows(), 3)
+    assertEq(df.sortBy("revenue", true).col("region").atStr(0), "north")
+    assertEq(df.nlargest(2, "revenue").col("revenue").atFloat(0), 310.0)
+    assertEq(df.nsmallest(2, "revenue").col("revenue").atFloat(0), 90.0)
+    assertEq(df.dropDuplicates(["region"]).nrows(), 3)
+    assertEq(df.dropDuplicates(List<str>()).nrows(), 6)
+
+    # Dropna
+    dfNull = dfFromSeries([
+        seriesStr("k", ["a", "b", "c"]),
+        seriesNullableFloat("v", [1.0, 0.0, 3.0], [true, false, true])
+    ])
+    assertEq(dfNull.dropna().nrows(), 2)
+
+    # Describe, corrMatrix, parallel sumPar (1, 2, 4 workers)
+    desc = df.describe()
+    assertEq(desc.nrows(), 8)
+    assert(desc.hasCol("revenue"))
+    corr = df.corrMatrix()
+    assertEq(corr.nrows(), 2)
+    assert(abs(corr.col("units").atFloat(0) - 1.0) < 1e-9)
+    assert(abs(df.sumPar("revenue", 1) - 1100.0) < 1e-9)
+    assert(abs(df.sumPar("revenue", 2) - 1100.0) < 1e-9)
+    assert(abs(df.sumPar("revenue", 4) - 1100.0) < 1e-9)
+
+    # Concat, melt, pivot
+    cat = dfConcatRows(df.head(2), df.tail(2))
+    assertEq(cat.nrows(), 4)
+    assertEq(dfConcatRows(empty, df).nrows(), 6)
+    assertEq(dfConcatRows(df, empty).nrows(), 6)
+    catBool = dfConcatRows(dfFromSeries([seriesBool("b", [true])]), dfFromSeries([seriesBool("b", [false])]))
+    assertEq(catBool.nrows(), 2)
+
+    wide = dfFromSeries([
+        seriesStr("city", ["Seoul", "Tokyo"]),
+        seriesFloat("q1", [10.0, 20.0]),
+        seriesFloat("q2", [15.0, 25.0])
+    ])
+    long = dfMelt(wide, ["city"], ["q1", "q2"])
+    assertEq(long.nrows(), 4)
+    piv = dfPivot(long, "city", "variable", "value")
+    assertEq(piv.nrows(), 2)
+    assert(abs(piv.col("q2").atFloat(1) - 25.0) < 1e-9)
+
+    # Markdown, HTML, terminal table (plain + ansi + truncated), upnote MIME JSON
+    md = df.head(2).toMarkdown()
+    assert(md.contains("| region |"))
+    html = df.head(2).toHtml()
+    assert(html.contains("<table class=\"up-data-table\">"))
+    tblPlain = renderTerminalTable(df, 3, false)
+    assert(tblPlain.contains("showing 3 of 6 rows"))
+    tblAnsi = renderTerminalTable(dfNull, 0, true)
+    assert(tblAnsi.contains("shape: (3, 2)"))
+    mime = toUpnoteTableJson(df.head(2))
+    assert(mime.contains("application/vnd.up.table+json"))
+}
+
+test "groupby and relational hash joins" {
+    sales = dfFromSeries([
+        seriesStr("dept", ["eng", "sales", "eng", "sales", "ops"]),
+        seriesFloat("amount", [100.0, 200.0, 300.0, 400.0, 50.0])
+    ])
+    gb = dfGroupBy(sales, "dept")
+    assertEq(gb.ngroups(), 3)
+    assertEq(gb.count().col("count").atInt(0), 2)
+    assert(abs(gb.sum("amount").col("amount").atFloat(0) - 400.0) < 1e-9)
+    assert(abs(gb.mean("amount").col("amount").atFloat(1) - 300.0) < 1e-9)
+    assert(abs(gb.min("amount").col("amount").atFloat(0) - 100.0) < 1e-9)
+    assert(abs(gb.max("amount").col("amount").atFloat(1) - 400.0) < 1e-9)
+    assert(gb.std("amount").col("amount").atFloat(0) > 141.0)
+    assert(abs(gb.median("amount").col("amount").atFloat(0) - 200.0) < 1e-9)
+    summ = gb.summary("amount")
+    assertEq(summ.nrows(), 3)
+    assertEq(summ.ncols(), 8)
+
+    left = dfFromSeries([
+        seriesInt("id", [1, 2, 3]),
+        seriesStr("name", ["Ada", "Linus", "Grace"]),
+        seriesInt("score", [10, 20, 30])
+    ])
+    right = dfFromSeries([
+        seriesInt("id", [2, 3, 4]),
+        seriesStr("team", ["Kernel", "Compiler", "ML"]),
+        seriesInt("score", [200, 300, 400])
+    ])
+
+    inner = dfJoin(left, right, "id", "inner")
+    assertEq(inner.nrows(), 2)
+    assert(inner.hasCol("score_right"))
+    assertEq(inner.col("team").atStr(0), "Kernel")
+
+    lj = dfJoin(left, right, "id", "left")
+    assertEq(lj.nrows(), 3)
+    assert(lj.col("team").isNull(0))
+
+    rj = dfJoin(left, right, "id", "right")
+    assertEq(rj.nrows(), 3)
+    assert(rj.col("name").isNull(2))
+    assertEq(rj.col("id").atStr(2), "4")
+
+    oj = dfJoin(left, right, "id", "outer")
+    assertEq(oj.nrows(), 4)
+
+    semi = dfJoin(left, right, "id", "semi")
+    assertEq(semi.nrows(), 2)
+
+    anti = dfJoin(left, right, "id", "anti")
+    assertEq(anti.nrows(), 1)
+    assertEq(anti.col("name").atStr(0), "Ada")
+
+    cj = dfJoin(left.head(2), right.head(2), "id", "cross")
+    assertEq(cj.nrows(), 4)
+}
+
+test "io: CSV, TSV, JSON, JSONL, and compressed binary .updf roundtrips" {
+    csvText = "name,age,score,active,note\n\"Han, S\",31,98.5,true,\"said \"\"hi\"\"\"\nLinus,55,99.0,true,ok\nAda,,95.25,false,NA\n"
+    df = parseCsv(csvText)
+    assertEq(df.nrows(), 3)
+    assertEq(df.ncols(), 5)
+    assertEq(df.col("name").atStr(0), "Han, S")
+    assertEq(df.col("note").atStr(0), "said \"hi\"")
+    assertEq(df.col("age").dtype, DTYPE_INT)
+    assert(df.col("age").isNull(2))
+    assertEq(df.col("score").dtype, DTYPE_FLOAT)
+    assertEq(df.col("active").dtype, DTYPE_BOOL)
+    assert(df.col("note").isNull(2))
+
+    # CSV & TSV disk roundtrip
+    csvPath = "/tmp/up_data_test_roundtrip.csv"
+    tsvPath = "/tmp/up_data_test_roundtrip.tsv"
+    writeCsv(csvPath, df)
+    dfCsv = readCsv(csvPath)
+    assertEq(dfCsv.nrows(), 3)
+    assertEq(dfCsv.col("name").atStr(0), "Han, S")
+
+    writeTsv(tsvPath, df)
+    dfTsv = readTsv(tsvPath)
+    assertEq(dfTsv.nrows(), 3)
+    assertEq(dfTsv.col("age").atInt(1), 55)
+
+    # JSON & JSONL roundtrip
+    js = dfToJson(df)
+    assert(js.contains("\"Han, S\""))
+    assert(js.contains("null"))
+    jsonlPath = "/tmp/up_data_test_roundtrip.jsonl"
+    writeJsonl(jsonlPath, df)
+    dfJl = readJsonl(jsonlPath)
+    assertEq(dfJl.nrows(), 3)
+    assert(abs(dfJl.col("score").atFloat(2) - 95.25) < 1e-6)
+
+    # Compressed binary .updf roundtrip + CRC32 verification
+    updfPath = "/tmp/up_data_test_roundtrip.updf"
+    writeUpdf(updfPath, df)
+    dfBin = readUpdf(updfPath)
+    assertEq(dfBin.nrows(), 3)
+    assertEq(dfBin.col("name").atStr(0), "Han, S")
+    assert(abs(dfBin.col("score").atFloat(0) - 98.5) < 1e-6)
+
+    # Error handling coverage on invalid .updf
+    badCrc = encodeUpdf(df)
+    badCrc.set(badCrc.len() - 1, (badCrc.get(badCrc.len() - 1) + 1) % 256)
+    caught = false
+    try {
+        _ = decodeUpdf(badCrc)
+    } catch e {
+        caught = true
+    }
+    assert(caught)
+
+    caughtMagic = false
+    try {
+        _ = decodeUpdf(bytes.fromStr("BAD!00000000"))
+    } catch e {
+        caughtMagic = true
+    }
+    assert(caughtMagic)
+
+    assertEq(parseCsv("").nrows(), 0)
+    assertEq(parseJsonl("").nrows(), 0)
+
+    _ = file.remove(csvPath)
+    _ = file.remove(tsvPath)
+    _ = file.remove(jsonlPath)
+    _ = file.remove(updfPath)
+}

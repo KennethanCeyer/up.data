@@ -1,0 +1,152 @@
+# up.data: Rich Unicode terminal table rendering and upterm/upnote display serialization
+
+import series
+import dataframe
+import codec
+
+## Pad a cell string on the left or right with spaces to reach width.
+##
+## @param text Cell text.
+## @param width Target character width.
+## @param rightAlign Align text to the right when true, left when false.
+## @return Space-padded string.
+func dataPadCell(text: str, width: int, rightAlign: bool) -> str {
+    pad = width - len(text)
+    if pad <= 0 { return text }
+    spaces = ""
+    for i in range(pad) { spaces = spaces + " " }
+    if rightAlign { return spaces + text }
+    return text + spaces
+}
+
+## Repeat a single Unicode box-drawing glyph count times.
+##
+## @param ch Character string to repeat.
+## @param count Repetition count.
+## @return Repeated string.
+func dataRepeatChar(ch: str, count: int) -> str {
+    sb = StrBuf()
+    for i in range(count) { sb.append(ch) }
+    return sb.str()
+}
+
+## Render a DataFrame as a crisp Unicode box-drawing table for terminal output.
+##
+## @param df Input DataFrame.
+## @param maxRows Maximum data rows to display before inserting a truncation footer (<= 0 shows all).
+## @param ansi Enable subtle ANSI styling when true, plain text when false.
+## @return Formatted multi-line terminal table string.
+func renderTerminalTable(df: DataFrame, maxRows: int, ansi: bool) -> str {
+    nc = df.ncols()
+    nr = df.nrows()
+    if nc == 0 { return "(empty DataFrame)\n" }
+    showRows = nr
+    truncated = false
+    if maxRows > 0 && nr > maxRows {
+        showRows = maxRows
+        truncated = true
+    }
+
+    widths = listFill(nc, 0)
+    alignRight = listFill(nc, false)
+    for c in range(nc) {
+        col = df.cols[c]
+        dt = dtypeName(col.dtype)
+        w = len(col.name)
+        if len(dt) > w { w = len(dt) }
+        if col.dtype == DTYPE_FLOAT || col.dtype == DTYPE_INT { alignRight[c] = true }
+        for r in range(showRows) {
+            cl = len(col.atStr(r))
+            if cl > w { w = cl }
+        }
+        widths[c] = w
+    }
+
+    sb = StrBuf()
+    # Top border
+    sb.append("┌")
+    for c in range(nc) {
+        if c > 0 { sb.append("┬") }
+        sb.append(dataRepeatChar("─", widths[c] + 2))
+    }
+    sb.append("┐\n")
+
+    # Header names
+    sb.append("│")
+    for c in range(nc) {
+        cell = dataPadCell(df.cols[c].name, widths[c], alignRight[c])
+        if ansi {
+            sb.append(" \u001b[1m" + cell + "\u001b[0m │")
+        } else {
+            sb.append(" " + cell + " │")
+        }
+    }
+    sb.append("\n")
+
+    # Dtype subheader
+    sb.append("│")
+    for c in range(nc) {
+        cell = dataPadCell(dtypeName(df.cols[c].dtype), widths[c], alignRight[c])
+        if ansi {
+            sb.append(" \u001b[2m" + cell + "\u001b[0m │")
+        } else {
+            sb.append(" " + cell + " │")
+        }
+    }
+    sb.append("\n")
+
+    # Header divider
+    sb.append("├")
+    for c in range(nc) {
+        if c > 0 { sb.append("┼") }
+        sb.append(dataRepeatChar("─", widths[c] + 2))
+    }
+    sb.append("┤\n")
+
+    # Rows
+    for r in range(showRows) {
+        sb.append("│")
+        for c in range(nc) {
+            col = df.cols[c]
+            val = col.atStr(r)
+            cell = dataPadCell(val, widths[c], alignRight[c])
+            if ansi && !col.valid[r] {
+                sb.append(" \u001b[2m" + cell + "\u001b[0m │")
+            } else {
+                sb.append(" " + cell + " │")
+            }
+        }
+        sb.append("\n")
+    }
+
+    # Bottom border
+    sb.append("└")
+    for c in range(nc) {
+        if c > 0 { sb.append("┴") }
+        sb.append(dataRepeatChar("─", widths[c] + 2))
+    }
+    sb.append("┘\n")
+
+    if truncated {
+        sb.append("showing " + str(showRows) + " of " + str(nr) + " rows x " + str(nc) + " cols\n")
+    } else {
+        sb.append("shape: (" + str(nr) + ", " + str(nc) + ")\n")
+    }
+    return sb.str()
+}
+
+## Serialize a DataFrame into the structured MIME envelope consumed by upnote and upterm.
+##
+## @param df Input DataFrame.
+## @return JSON string representing an application/vnd.up.table+json payload.
+func toUpnoteTableJson(df: DataFrame) -> str {
+    sb = StrBuf()
+    sb.append("{\"mime\":\"application/vnd.up.table+json\",\"nrows\":" + str(df.nrows()) + ",\"ncols\":" + str(df.ncols()) + ",\"columns\":[")
+    for c in range(df.ncols()) {
+        if c > 0 { sb.append(",") }
+        col = df.cols[c]
+        sb.append("{\"name\":\"" + dataEscapeJson(col.name) + "\",\"dtype\":\"" + dtypeName(col.dtype) + "\"}")
+    }
+    sb.append("],\"rows\":" + dfToJson(df) + "}")
+    return sb.str()
+}

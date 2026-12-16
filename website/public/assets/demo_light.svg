@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 685 385" width="685" height="385" role="img" aria-label="up.data quickstart">
+<style>
+text { font-family: Roboto Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; white-space: pre; }
+.b { font-weight: 600; } .d { opacity: 0.58; } .i { font-style: italic; } .u { text-decoration: underline; }
+.fr { opacity: 0; }
+@keyframes k0 { 0%, 13.157% { opacity: 1; } 13.158%, 100% { opacity: 0; } }
+#f0 { animation: k0 3.800s linear infinite; }
+@keyframes k1 { 0%, 13.157% { opacity: 0; } 13.158%, 23.683% { opacity: 1; } 23.684%, 100% { opacity: 0; } }
+#f1 { animation: k1 3.800s linear infinite; }
+@keyframes k2 { 0%, 23.683% { opacity: 0; } 23.684%, 39.473% { opacity: 1; } 39.474%, 100% { opacity: 0; } }
+#f2 { animation: k2 3.800s linear infinite; }
+@keyframes k3 { 0%, 39.473% { opacity: 0; } 39.474%, 40.788% { opacity: 1; } 40.789%, 100% { opacity: 0; } }
+#f3 { animation: k3 3.800s linear infinite; }
+@keyframes k4 { 0%, 40.788% { opacity: 0; } 40.789%, 42.104% { opacity: 1; } 42.105%, 100% { opacity: 0; } }
+#f4 { animation: k4 3.800s linear infinite; }
+@keyframes k5 { 0%, 42.104% { opacity: 0; } 42.105%, 43.420% { opacity: 1; } 43.421%, 100% { opacity: 0; } }
+#f5 { animation: k5 3.800s linear infinite; }
+@keyframes k6 { 0%, 43.420% { opacity: 0; } 43.421%, 44.736% { opacity: 1; } 44.737%, 100% { opacity: 0; } }
+#f6 { animation: k6 3.800s linear infinite; }
+@keyframes k7 { 0%, 44.736% { opacity: 0; } 44.737%, 46.052% { opacity: 1; } 46.053%, 100% { opacity: 0; } }
+#f7 { animation: k7 3.800s linear infinite; }
+@keyframes k8 { 0%, 46.052% { opacity: 0; } 46.053%, 47.367% { opacity: 1; } 47.368%, 100% { opacity: 0; } }
+#f8 { animation: k8 3.800s linear infinite; }
+@keyframes k9 { 0%, 47.367% { opacity: 0; } 47.368%, 48.683% { opacity: 1; } 48.684%, 100% { opacity: 0; } }
+#f9 { animation: k9 3.800s linear infinite; }
+@keyframes k10 { 0%, 48.683% { opacity: 0; } 48.684%, 52.631% { opacity: 1; } 52.632%, 100% { opacity: 0; } }
+#f10 { animation: k10 3.800s linear infinite; }
+@keyframes k11 { 0%, 52.631% { opacity: 0; } 52.632%, 100% { opacity: 1; } }
+#f11 { animation: k11 3.800s linear infinite; }
+</style>
+<rect x="0.5" y="0.5" width="684" height="384" rx="10" fill="#ffffff" stroke="#eaeaea" stroke-width="1"/>
+<path d="M 1 10.5 Q 1 1 10.5 1 L 674 1 Q 684 1 684 10.5 L 684 38 L 1 38 Z" fill="#fafafa"/>
+<line x1="1" y1="38" x2="684" y2="38" stroke="#eaeaea" stroke-width="1"/>
+<circle cx="20" cy="19" r="4.5" fill="#101216" opacity="0.22"/>
+<circle cx="35" cy="19" r="4.5" fill="#101216" opacity="0.22"/>
+<circle cx="50" cy="19" r="4.5" fill="#101216" opacity="0.22"/>
+<text x="342" y="23" text-anchor="middle" fill="#101216" opacity="0.62" font-size="12">up.data quickstart</text>
+<g id="f0" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ up pkg add up.data</text>
+<rect x="22.0" y="78.7" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f1" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ up pkg add up.data</text>
+<text x="22.0" y="90.7" fill="#101216">  added up.data v0.1.0 to upkg.toml</text>
+<rect x="22.0" y="120.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f2" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ up pkg add up.data</text>
+<text x="22.0" y="90.7" fill="#101216">  added up.data v0.1.0 to upkg.toml</text>
+<text x="22.0" y="132.2" fill="#101216">$ up run -O3 examples/quickstart.up</text>
+<rect x="22.0" y="140.9" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f3" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ up pkg add up.data</text>
+<text x="22.0" y="90.7" fill="#101216">  added up.data v0.1.0 to upkg.toml</text>
+<text x="22.0" y="132.2" fill="#101216">$ up run -O3 examples/quickstart.up</text>
+<text x="22.0" y="152.9" fill="#101216">┌─────────┬───────┬─────────┬───────┐</text>
+<rect x="22.0" y="161.6" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f4" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ up pkg add up.data</text>
+<text x="22.0" y="90.7" fill="#101216">  added up.data v0.1.0 to upkg.toml</text>
+<text x="22.0" y="132.2" fill="#101216">$ up run -O3 examples/quickstart.up</text>
+<text x="22.0" y="152.9" fill="#101216">┌─────────┬───────┬─────────┬───────┐</text>
+<text x="22.0" y="173.6" fill="#101216">│ region  │ count │     sum │  mean │</text>
+<rect x="22.0" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f5" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ up pkg add up.data</text>
+<text x="22.0" y="90.7" fill="#101216">  added up.data v0.1.0 to upkg.toml</text>
+<text x="22.0" y="132.2" fill="#101216">$ up run -O3 examples/quickstart.up</text>
+<text x="22.0" y="152.9" fill="#101216">┌─────────┬───────┬─────────┬───────┐</text>
+<text x="22.0" y="173.6" fill="#101216">│ region  │ count │     sum │  mean │</text>
+<text x="22.0" y="194.3" fill="#101216">│ str     │   i64 │     f64 │   f64 │</text>
+<rect x="22.0" y="203.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f6" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ up pkg add up.data</text>
+<text x="22.0" y="90.7" fill="#101216">  added up.data v0.1.0 to upkg.toml</text>
+<text x="22.0" y="132.2" fill="#101216">$ up run -O3 examples/quickstart.up</text>
+<text x="22.0" y="152.9" fill="#101216">┌─────────┬───────┬─────────┬───────┐</text>
+<text x="22.0" y="173.6" fill="#101216">│ region  │ count │     sum │  mean │</text>
+<text x="22.0" y="194.3" fill="#101216">│ str     │   i64 │     f64 │   f64 │</text>
+<text x="22.0" y="215.0" fill="#101216">├─────────┼───────┼─────────┼───────┤</text>
+<rect x="22.0" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f7" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ up pkg add up.data</text>
+<text x="22.0" y="90.7" fill="#101216">  added up.data v0.1.0 to upkg.toml</text>
+<text x="22.0" y="132.2" fill="#101216">$ up run -O3 examples/quickstart.up</text>
+<text x="22.0" y="152.9" fill="#101216">┌─────────┬───────┬─────────┬───────┐</text>
+<text x="22.0" y="173.6" fill="#101216">│ region  │ count │     sum │  mean │</text>
+<text x="22.0" y="194.3" fill="#101216">│ str     │   i64 │     f64 │   f64 │</text>
+<text x="22.0" y="215.0" fill="#101216">├─────────┼───────┼─────────┼───────┤</text>
+<text x="22.0" y="235.8" fill="#101216">│ west    │  4000 │ 2108421 │ 527.1 │</text>
+<rect x="22.0" y="244.5" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f8" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ up pkg add up.data</text>
+<text x="22.0" y="90.7" fill="#101216">  added up.data v0.1.0 to upkg.toml</text>
+<text x="22.0" y="132.2" fill="#101216">$ up run -O3 examples/quickstart.up</text>
+<text x="22.0" y="152.9" fill="#101216">┌─────────┬───────┬─────────┬───────┐</text>
+<text x="22.0" y="173.6" fill="#101216">│ region  │ count │     sum │  mean │</text>
+<text x="22.0" y="194.3" fill="#101216">│ str     │   i64 │     f64 │   f64 │</text>
+<text x="22.0" y="215.0" fill="#101216">├─────────┼───────┼─────────┼───────┤</text>
+<text x="22.0" y="235.8" fill="#101216">│ west    │  4000 │ 2108421 │ 527.1 │</text>
+<text x="22.0" y="256.5" fill="#101216">│ east    │  4000 │ 2099115 │ 524.8 │</text>
+<rect x="22.0" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f9" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ up pkg add up.data</text>
+<text x="22.0" y="90.7" fill="#101216">  added up.data v0.1.0 to upkg.toml</text>
+<text x="22.0" y="132.2" fill="#101216">$ up run -O3 examples/quickstart.up</text>
+<text x="22.0" y="152.9" fill="#101216">┌─────────┬───────┬─────────┬───────┐</text>
+<text x="22.0" y="173.6" fill="#101216">│ region  │ count │     sum │  mean │</text>
+<text x="22.0" y="194.3" fill="#101216">│ str     │   i64 │     f64 │   f64 │</text>
+<text x="22.0" y="215.0" fill="#101216">├─────────┼───────┼─────────┼───────┤</text>
+<text x="22.0" y="235.8" fill="#101216">│ west    │  4000 │ 2108421 │ 527.1 │</text>
+<text x="22.0" y="256.5" fill="#101216">│ east    │  4000 │ 2099115 │ 524.8 │</text>
+<text x="22.0" y="277.2" fill="#101216">│ north   │  4000 │ 2104890 │ 526.2 │</text>
+<rect x="22.0" y="285.9" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f10" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ up pkg add up.data</text>
+<text x="22.0" y="90.7" fill="#101216">  added up.data v0.1.0 to upkg.toml</text>
+<text x="22.0" y="132.2" fill="#101216">$ up run -O3 examples/quickstart.up</text>
+<text x="22.0" y="152.9" fill="#101216">┌─────────┬───────┬─────────┬───────┐</text>
+<text x="22.0" y="173.6" fill="#101216">│ region  │ count │     sum │  mean │</text>
+<text x="22.0" y="194.3" fill="#101216">│ str     │   i64 │     f64 │   f64 │</text>
+<text x="22.0" y="215.0" fill="#101216">├─────────┼───────┼─────────┼───────┤</text>
+<text x="22.0" y="235.8" fill="#101216">│ west    │  4000 │ 2108421 │ 527.1 │</text>
+<text x="22.0" y="256.5" fill="#101216">│ east    │  4000 │ 2099115 │ 524.8 │</text>
+<text x="22.0" y="277.2" fill="#101216">│ north   │  4000 │ 2104890 │ 526.2 │</text>
+<text x="22.0" y="297.9" fill="#101216">└─────────┴───────┴─────────┴───────┘</text>
+<rect x="22.0" y="306.6" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f11" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ up pkg add up.data</text>
+<text x="22.0" y="90.7" fill="#101216">  added up.data v0.1.0 to upkg.toml</text>
+<text x="22.0" y="132.2" fill="#101216">$ up run -O3 examples/quickstart.up</text>
+<text x="22.0" y="152.9" fill="#101216">┌─────────┬───────┬─────────┬───────┐</text>
+<text x="22.0" y="173.6" fill="#101216">│ region  │ count │     sum │  mean │</text>
+<text x="22.0" y="194.3" fill="#101216">│ str     │   i64 │     f64 │   f64 │</text>
+<text x="22.0" y="215.0" fill="#101216">├─────────┼───────┼─────────┼───────┤</text>
+<text x="22.0" y="235.8" fill="#101216">│ west    │  4000 │ 2108421 │ 527.1 │</text>
+<text x="22.0" y="256.5" fill="#101216">│ east    │  4000 │ 2099115 │ 524.8 │</text>
+<text x="22.0" y="277.2" fill="#101216">│ north   │  4000 │ 2104890 │ 526.2 │</text>
+<text x="22.0" y="297.9" fill="#101216">└─────────┴───────┴─────────┴───────┘</text>
+<text x="22.0" y="318.6" fill="#101216">shape: (3, 4) | 4-thread sum: 10525983.4 (2.94ms)</text>
+<rect x="22.0" y="327.4" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+</svg>

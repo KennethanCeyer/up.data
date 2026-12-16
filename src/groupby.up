@@ -1,0 +1,235 @@
+# up.data: Hash-partitioned GroupBy aggregations (sum, mean, min, max, count, std, median, summary)
+
+import math
+import series
+import dataframe
+
+## Hash-grouped DataFrame partition table supporting single- and multi-metric aggregations.
+class GroupBy {
+    df: DataFrame
+    keyCol: str
+    groupKeys: List<str>
+    groupRows: List<List<int>>
+
+    ## Build a GroupBy partition index over a DataFrame column.
+    ##
+    ## @param df Input DataFrame.
+    ## @param keyCol Grouping key column name.
+    func init(df: DataFrame, keyCol: str) {
+        this.df = df
+        this.keyCol = keyCol
+        this.groupKeys = List<str>()
+        this.groupRows = List<List<int>>()
+        kc = df.col(keyCol)
+        gMap = Map<str, int>()
+        for i in range(kc.len()) {
+            if kc.valid[i] {
+                k = kc.atStr(i)
+                if !gMap.has(k) {
+                    gMap.set(k, len(this.groupKeys))
+                    this.groupKeys.push(k)
+                    rows = [i]
+                    this.groupRows.push(rows)
+                } else {
+                    gid = gMap.get(k)
+                    this.groupRows[gid].push(i)
+                }
+            }
+        }
+    }
+
+    ## Return the number of distinct non-null groups.
+    ##
+    ## @return Group count.
+    func ngroups() -> int {
+        return len(this.groupKeys)
+    }
+
+    ## Aggregate row counts per group.
+    ##
+    ## @return DataFrame with keyCol and "count" columns.
+    func count() -> DataFrame {
+        ng = len(this.groupKeys)
+        cnts = listFill(ng, 0)
+        for g in range(ng) { cnts[g] = len(this.groupRows[g]) }
+        return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesInt("count", cnts)])
+    }
+
+    ## Aggregate sum of a numeric target column per group.
+    ##
+    ## @param valCol Numeric column name to sum.
+    ## @return DataFrame with keyCol and valCol columns.
+    func sum(valCol: str) -> DataFrame {
+        vc = this.df.col(valCol)
+        ng = len(this.groupKeys)
+        out = listFill(ng, 0.0)
+        for g in range(ng) {
+            rows = this.groupRows[g]
+            acc = 0.0
+            for i in range(len(rows)) {
+                r = rows[i]
+                if vc.valid[r] { acc += vc.atFloat(r) }
+            }
+            out[g] = acc
+        }
+        return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesFloat(valCol, out)])
+    }
+
+    ## Aggregate arithmetic mean of a numeric target column per group.
+    ##
+    ## @param valCol Numeric column name to average.
+    ## @return DataFrame with keyCol and valCol columns.
+    func mean(valCol: str) -> DataFrame {
+        vc = this.df.col(valCol)
+        ng = len(this.groupKeys)
+        out = listFill(ng, 0.0)
+        valid = listFill(ng, false)
+        for g in range(ng) {
+            rows = this.groupRows[g]
+            acc = 0.0
+            cnt = 0
+            for i in range(len(rows)) {
+                r = rows[i]
+                if vc.valid[r] {
+                    acc += vc.atFloat(r)
+                    cnt += 1
+                }
+            }
+            if cnt > 0 {
+                out[g] = acc / float(cnt)
+                valid[g] = true
+            }
+        }
+        return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesNullableFloat(valCol, out, valid)])
+    }
+
+    ## Aggregate minimum of a numeric target column per group.
+    ##
+    ## @param valCol Numeric column name.
+    ## @return DataFrame with keyCol and valCol columns.
+    func min(valCol: str) -> DataFrame {
+        vc = this.df.col(valCol)
+        ng = len(this.groupKeys)
+        out = listFill(ng, 0.0)
+        valid = listFill(ng, false)
+        for g in range(ng) {
+            rows = this.groupRows[g]
+            found = false
+            best = 0.0
+            for i in range(len(rows)) {
+                r = rows[i]
+                if vc.valid[r] {
+                    v = vc.atFloat(r)
+                    if !found || v < best { best = v; found = true }
+                }
+            }
+            if found { out[g] = best; valid[g] = true }
+        }
+        return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesNullableFloat(valCol, out, valid)])
+    }
+
+    ## Aggregate maximum of a numeric target column per group.
+    ##
+    ## @param valCol Numeric column name.
+    ## @return DataFrame with keyCol and valCol columns.
+    func max(valCol: str) -> DataFrame {
+        vc = this.df.col(valCol)
+        ng = len(this.groupKeys)
+        out = listFill(ng, 0.0)
+        valid = listFill(ng, false)
+        for g in range(ng) {
+            rows = this.groupRows[g]
+            found = false
+            best = 0.0
+            for i in range(len(rows)) {
+                r = rows[i]
+                if vc.valid[r] {
+                    v = vc.atFloat(r)
+                    if !found || v > best { best = v; found = true }
+                }
+            }
+            if found { out[g] = best; valid[g] = true }
+        }
+        return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesNullableFloat(valCol, out, valid)])
+    }
+
+    ## Aggregate sample standard deviation of a numeric column per group.
+    ##
+    ## @param valCol Numeric column name.
+    ## @return DataFrame with keyCol and valCol columns.
+    func std(valCol: str) -> DataFrame {
+        vc = this.df.col(valCol)
+        ng = len(this.groupKeys)
+        out = listFill(ng, 0.0)
+        for g in range(ng) {
+            sub = vc.take(this.groupRows[g])
+            out[g] = sub.std()
+        }
+        return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesFloat(valCol, out)])
+    }
+
+    ## Aggregate median of a numeric column per group.
+    ##
+    ## @param valCol Numeric column name.
+    ## @return DataFrame with keyCol and valCol columns.
+    func median(valCol: str) -> DataFrame {
+        vc = this.df.col(valCol)
+        ng = len(this.groupKeys)
+        out = listFill(ng, 0.0)
+        valid = listFill(ng, false)
+        for g in range(ng) {
+            sub = vc.take(this.groupRows[g])
+            if sub.len() - sub.nullCount() > 0 {
+                out[g] = sub.median()
+                valid[g] = true
+            }
+        }
+        return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesNullableFloat(valCol, out, valid)])
+    }
+
+    ## Compute multi-metric group summary (count, sum, mean, min, median, max, std) in one call.
+    ##
+    ## @param valCol Numeric column name to summarize.
+    ## @return Summary DataFrame with one row per group.
+    func summary(valCol: str) -> DataFrame {
+        vc = this.df.col(valCol)
+        ng = len(this.groupKeys)
+        cnts = listFill(ng, 0)
+        sums = listFill(ng, 0.0)
+        means = listFill(ng, 0.0)
+        mins = listFill(ng, 0.0)
+        meds = listFill(ng, 0.0)
+        maxs = listFill(ng, 0.0)
+        stds = listFill(ng, 0.0)
+        for g in range(ng) {
+            sub = vc.take(this.groupRows[g])
+            st = sub.describe()
+            cnts[g] = st.count
+            sums[g] = st.sum
+            means[g] = st.mean
+            mins[g] = st.min
+            meds[g] = st.median
+            maxs[g] = st.max
+            stds[g] = st.std
+        }
+        return DataFrame([
+            seriesStr(this.keyCol, this.groupKeys),
+            seriesInt("count", cnts),
+            seriesFloat("sum", sums),
+            seriesFloat("mean", means),
+            seriesFloat("min", mins),
+            seriesFloat("median", meds),
+            seriesFloat("max", maxs),
+            seriesFloat("std", stds)
+        ])
+    }
+}
+
+## Partition a DataFrame into groups by keyCol.
+##
+## @param df Source DataFrame.
+## @param keyCol Grouping key column name.
+## @return GroupBy handle ready for aggregation.
+func dfGroupBy(df: DataFrame, keyCol: str) -> GroupBy {
+    return GroupBy(df, keyCol)
+}
