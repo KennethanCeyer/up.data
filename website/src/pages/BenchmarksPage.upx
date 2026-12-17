@@ -58,7 +58,7 @@ export func BenchmarksPage({ theme }) {
             </section>
 
             <section className="sec">
-                <h2>Verified Latency &amp; Peak RSS Chart</h2>
+                <h2>Verified Latency & Peak RSS Chart</h2>
                 <p className="sec-sub">
                     Generated directly from <code>benchmarks/results.json</code> captured on isolated ephemeral GCP <code>{BENCH_ENV.machineType || "n2-standard-8"}</code> hardware with OS page caches dropped prior to execution.
                 </p>
@@ -116,7 +116,7 @@ export func BenchmarksPage({ theme }) {
             </section>
 
             <section className="sec">
-                <h2>Hardware &amp; Software Provenance</h2>
+                <h2>Hardware & Software Provenance</h2>
                 <p className="sec-sub">Recorded automatically from <code>$BENCH_ENV_JSON</code> during the isolated workflow run.</p>
                 <div className="grid-2">
                     <div className="card">
@@ -130,7 +130,7 @@ export func BenchmarksPage({ theme }) {
                         </p>
                     </div>
                     <div className="card">
-                        <h3>Measured Tool &amp; Peer Versions</h3>
+                        <h3>Measured Tool & Peer Versions</h3>
                         <p>
                             Compiler: <code>{BENCH_VERSIONS.up}</code> (commit <code>{BENCH_ENV.upCommit}</code>)<br />
                             Package: <code>up.data {BENCH_VERSIONS.up_data}</code><br />

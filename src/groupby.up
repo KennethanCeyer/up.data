@@ -1,19 +1,134 @@
-# up.data: Hash-partitioned GroupBy aggregations (sum, mean, min, max, count, std, median, summary)
+# up.data: Hash-partitioned & dictionary-accelerated parallel GroupBy aggregations (count, sum, mean, min, max, std, median, agg, summary)
 
+import c
 import math
 import {
-    DTYPE_STR, Series, seriesFloat, seriesInt, seriesNullableFloat, seriesNullableStr, seriesStr
+    DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series, dataThreadCount,
+    seriesFloat, seriesInt, seriesNullableFloat, seriesNullableStr, seriesStr
 } from series
 import { DataFrame } from dataframe
 
-## Hash-grouped DataFrame partition table supporting single- and multi-metric aggregations.
+## Worker helper computing per-group division-free shifted-origin stats over [start, end) for dictionary-encoded keys.
+##
+## @param pCodes Dictionary codes pointer (u8 or i32).
+## @param codeWidth Code byte width (1 or 4).
+## @param pVals Source numeric values pointer (f64 when isFloat, else i64).
+## @param isFloat True when pVals holds float64, false for int64.
+## @param u Number of dictionary entries.
+## @param pOut Per-thread stats buffer: 6 slots (cnt_i64, sum_f64, mean_f64, m2_f64, min_f64, max_f64) * 8 bytes per group code.
+## @param start Inclusive start row.
+## @param end Exclusive end row.
+## @return Number of rows processed.
+func gbDictStatsWorker(pCodes: Ptr, codeWidth: int, pVals: Ptr, isFloat: bool, u: int, pOut: Ptr, start: int, end: int) -> int {
+    # Shifted-origin accumulation eliminates per-row floating-point division while preserving numerical stability:
+    # slot 0 (base+0): cnt (i64)
+    # slot 1 (base+8): ref (first value seen, f64)
+    # slot 2 (base+16): sumD = sum(v - ref) (f64)
+    # slot 3 (base+24): sumD2 = sum((v - ref)^2) (f64)
+    # slot 4 (base+32): min (f64)
+    # slot 5 (base+40): max (f64)
+    if isFloat && codeWidth == 1 {
+        for i in range(start, end) {
+            cd = pCodes.readU8(i)
+            v = pVals.readF64(i * 8)
+            base = cd * 48
+            cnt = pOut.readI64(base)
+            if cnt == 0 {
+                pOut.writeI64(base, 1)
+                pOut.writeF64(base + 8, v)
+                pOut.writeF64(base + 16, 0.0)
+                pOut.writeF64(base + 24, 0.0)
+                pOut.writeF64(base + 32, v)
+                pOut.writeF64(base + 40, v)
+            } else {
+                pOut.writeI64(base, cnt + 1)
+                d = v - pOut.readF64(base + 8)
+                pOut.writeF64(base + 16, pOut.readF64(base + 16) + d)
+                pOut.writeF64(base + 24, pOut.readF64(base + 24) + d * d)
+                if v < pOut.readF64(base + 32) { pOut.writeF64(base + 32, v) }
+                if v > pOut.readF64(base + 40) { pOut.writeF64(base + 40, v) }
+            }
+        }
+    } else {
+        for i in range(start, end) {
+            cd = 0
+            if codeWidth == 1 { cd = pCodes.readU8(i) } else { cd = pCodes.readI32(i * 4) }
+            v = 0.0
+            if isFloat { v = pVals.readF64(i * 8) } else { v = float(pVals.readI64(i * 8)) }
+            base = cd * 48
+            cnt = pOut.readI64(base)
+            if cnt == 0 {
+                pOut.writeI64(base, 1)
+                pOut.writeF64(base + 8, v)
+                pOut.writeF64(base + 16, 0.0)
+                pOut.writeF64(base + 24, 0.0)
+                pOut.writeF64(base + 32, v)
+                pOut.writeF64(base + 40, v)
+            } else {
+                pOut.writeI64(base, cnt + 1)
+                d = v - pOut.readF64(base + 8)
+                pOut.writeF64(base + 16, pOut.readF64(base + 16) + d)
+                pOut.writeF64(base + 24, pOut.readF64(base + 24) + d * d)
+                if v < pOut.readF64(base + 32) { pOut.writeF64(base + 32, v) }
+                if v > pOut.readF64(base + 40) { pOut.writeF64(base + 40, v) }
+            }
+        }
+    }
+    # Finalize shifted accumulators into canonical (cnt, sum, mean, m2, min, max) once per group
+    for cd in range(u) {
+        base = cd * 48
+        cnt = pOut.readI64(base)
+        if cnt > 0 {
+            nf = float(cnt)
+            ref = pOut.readF64(base + 8)
+            sumD = pOut.readF64(base + 16)
+            sumD2 = pOut.readF64(base + 24)
+            totSum = ref * nf + sumD
+            mean = ref + sumD / nf
+            m2 = sumD2 - (sumD * sumD) / nf
+            if m2 < 0.0 { m2 = 0.0 }
+            pOut.writeF64(base + 8, totSum)
+            pOut.writeF64(base + 16, mean)
+            pOut.writeF64(base + 24, m2)
+        }
+    }
+    return end - start
+}
+
+## Worker helper computing per-group counts over [start, end) for dictionary-encoded keys.
+##
+## @param pCodes Dictionary codes pointer (u8 or i32).
+## @param codeWidth Code byte width (1 or 4).
+## @param pOut Per-thread count array pointer (u * 8 bytes).
+## @param start Inclusive start row.
+## @param end Exclusive end row.
+## @return Number of rows counted.
+func gbDictCountWorker(pCodes: Ptr, codeWidth: int, pOut: Ptr, start: int, end: int) -> int {
+    if codeWidth == 1 {
+        for i in range(start, end) {
+            cd = pCodes.readU8(i)
+            pOut.writeI64(cd * 8, pOut.readI64(cd * 8) + 1)
+        }
+    } else {
+        for i in range(start, end) {
+            cd = pCodes.readI32(i * 4)
+            pOut.writeI64(cd * 8, pOut.readI64(cd * 8) + 1)
+        }
+    }
+    return end - start
+}
+
+## Hash-grouped DataFrame partition table supporting single- and multi-metric parallel aggregations.
 class GroupBy {
     df: DataFrame
     keyCol: str
     groupKeys: List<str>
     groupRows: List<List<int>>
+    useDictFast: bool
+    rowsBuilt: bool
+    dictOrder: List<int>
 
-    ## Build a GroupBy partition index over a DataFrame column.
+    ## Build a GroupBy partition index over a DataFrame column (uses zero-hash fast path for dictionary-encoded keys).
     ##
     ## @param df Input DataFrame.
     ## @param keyCol Grouping key column name.
@@ -22,11 +137,63 @@ class GroupBy {
         this.keyCol = keyCol
         this.groupKeys = List<str>()
         this.groupRows = List<List<int>>()
+        this.useDictFast = false
+        this.rowsBuilt = false
+        this.dictOrder = List<int>()
         kc = df.col(keyCol)
+        n = kc.len()
+        if kc.isDict && kc.allValid && len(kc.dict) > 0 && len(kc.dict) <= 4096 {
+            this.useDictFast = true
+            u = len(kc.dict)
+            if n > 0 {
+                seen = listFill(u, false)
+                pc = c.bytesPtr(kc.codes)
+                found = 0
+                for i in range(n) {
+                    cd = 0
+                    if kc.codeWidth == 1 { cd = pc.readU8(i) } else { cd = pc.readI32(i * 4) }
+                    if !seen[cd] {
+                        seen[cd] = true
+                        this.dictOrder.push(cd)
+                        this.groupKeys.push(kc.dict[cd])
+                        found += 1
+                        if found == u { break }
+                    }
+                }
+            }
+            return
+        }
+        this.buildGeneralRows()
+    }
+
+    ## Materialize per-group row index lists for non-dictionary or order-dependent aggregations.
+    func buildGeneralRows() {
+        if this.rowsBuilt { return }
+        this.rowsBuilt = true
+        kc = this.df.col(this.keyCol)
+        n = kc.len()
+        if this.useDictFast {
+            u = len(kc.dict)
+            codeToGid = listFill(u, -1)
+            for g in range(len(this.dictOrder)) {
+                codeToGid[this.dictOrder[g]] = g
+                this.groupRows.push(List<int>())
+            }
+            if n > 0 {
+                pc = c.bytesPtr(kc.codes)
+                for i in range(n) {
+                    cd = 0
+                    if kc.codeWidth == 1 { cd = pc.readU8(i) } else { cd = pc.readI32(i * 4) }
+                    gid = codeToGid[cd]
+                    if gid >= 0 { this.groupRows[gid].push(i) }
+                }
+            }
+            return
+        }
         gMap = Map<str, int>()
-        isStr = kc.dtype == DTYPE_STR
-        for i in range(kc.len()) {
-            if kc.valid[i] {
+        isStr = kc.dtype == DTYPE_STR && !kc.isDict
+        for i in range(n) {
+            if kc.isValidAt(i) {
                 k = ""
                 if isStr { k = kc.svals[i] } else { k = kc.atStr(i) }
                 if !gMap.has(k) {
@@ -42,11 +209,152 @@ class GroupBy {
         }
     }
 
+    ## Internal helper computing merged parallel Welford stats across all dictionary codes for a dense numeric column.
+    ##
+    ## @param vc Dense numeric Series (DTYPE_FLOAT or DTYPE_INT, allValid == true).
+    ## @return CMem holding 6 * 8 bytes per dictionary code: (cnt, sum, mean, m2, min, max).
+    func computeDictNumericStats(vc: Series) -> CMem {
+        kc = this.df.col(this.keyCol)
+        u = len(kc.dict)
+        n = vc.len()
+        stride = u * 48
+        merged = c.alloc(stride)
+        pM = merged.ptr()
+        pM.fill(0, stride)
+        if n == 0 || u == 0 { return merged }
+        pCodes = c.bytesPtr(kc.codes)
+        isFloat = vc.dtype == DTYPE_FLOAT
+        pVals = c.alloc(8).ptr()
+        if isFloat { pVals = c.listPtr(vc.fvals) } else { pVals = c.listPtr(vc.ivals) }
+
+        w = dataThreadCount()
+        if w > 1 && n >= 65536 {
+            chunk = (n + w - 1) / w
+            workMem = c.alloc(w * stride)
+            pWork = workMem.ptr()
+            pWork.fill(0, w * stride)
+            flows = List<UpFlow<int>>()
+            nw = 0
+            r0 = 0
+            while r0 < n {
+                r1 = r0 + chunk
+                if r1 > n { r1 = n }
+                flows.push(up gbDictStatsWorker(pCodes, kc.codeWidth, pVals, isFloat, u, pWork.offset(nw * stride), r0, r1))
+                nw += 1
+                r0 = r1
+            }
+            for ti in range(len(flows)) { _ = down flows[ti] }
+            # Merge partial stats using Chan's exact parallel variance merge formula
+            for ti in range(nw) {
+                pT = pWork.offset(ti * stride)
+                for cd in range(u) {
+                    base = cd * 48
+                    nB = pT.readI64(base)
+                    if nB == 0 { continue }
+                    nA = pM.readI64(base)
+                    if nA == 0 {
+                        pM.offset(base).copyFrom(pT.offset(base), 48)
+                    } else {
+                        nTot = nA + nB
+                        mA = pM.readF64(base + 16)
+                        mB = pT.readF64(base + 16)
+                        m2A = pM.readF64(base + 24)
+                        m2B = pT.readF64(base + 24)
+                        delta = mB - mA
+                        nfTot = float(nTot)
+                        newMean = mA + delta * (float(nB) / nfTot)
+                        newM2 = m2A + m2B + delta * delta * (float(nA) * float(nB) / nfTot)
+                        pM.writeI64(base, nTot)
+                        pM.writeF64(base + 8, pM.readF64(base + 8) + pT.readF64(base + 8))
+                        pM.writeF64(base + 16, newMean)
+                        pM.writeF64(base + 24, newM2)
+                        minB = pT.readF64(base + 32)
+                        maxB = pT.readF64(base + 40)
+                        if minB < pM.readF64(base + 32) { pM.writeF64(base + 32, minB) }
+                        if maxB > pM.readF64(base + 40) { pM.writeF64(base + 40, maxB) }
+                    }
+                }
+            }
+            return merged
+        }
+        _ = gbDictStatsWorker(pCodes, kc.codeWidth, pVals, isFloat, u, pM, 0, n)
+        return merged
+    }
+
     ## Return the number of distinct non-null groups.
     ##
     ## @return Group count.
     func ngroups() -> int {
         return len(this.groupKeys)
+    }
+
+    ## Compute multiple requested aggregations ("count", "sum", "mean", "min", "max", "std", "median") over valCol in a single parallel pass.
+    ##
+    ## @param valCol Numeric column name to aggregate.
+    ## @param metrics Ordered list of metric names ("count", "sum", "mean", "min", "max", "std", "median").
+    ## @return DataFrame with keyCol followed by one column per requested metric.
+    func agg(valCol: str, metrics: List<str>) -> DataFrame {
+        vc = this.df.col(valCol)
+        ng = len(this.groupKeys)
+        outCols = [seriesStr(this.keyCol, this.groupKeys)]
+        if this.useDictFast && vc.allValid && (vc.dtype == DTYPE_FLOAT || vc.dtype == DTYPE_INT) {
+            statsMem = this.computeDictNumericStats(vc)
+            pS = statsMem.ptr()
+            for mi in range(len(metrics)) {
+                m = metrics[mi]
+                if m == "count" {
+                    cnts = listFill(ng, 0)
+                    for g in range(ng) { cnts[g] = pS.readI64(this.dictOrder[g] * 48) }
+                    outCols.push(seriesInt("count", cnts))
+                } else if m == "sum" {
+                    vals = listFill(ng, 0.0)
+                    for g in range(ng) { vals[g] = pS.readF64(this.dictOrder[g] * 48 + 8) }
+                    outCols.push(seriesFloat("sum", vals))
+                } else if m == "mean" {
+                    vals = listFill(ng, 0.0)
+                    for g in range(ng) { vals[g] = pS.readF64(this.dictOrder[g] * 48 + 16) }
+                    outCols.push(seriesFloat("mean", vals))
+                } else if m == "min" {
+                    vals = listFill(ng, 0.0)
+                    for g in range(ng) { vals[g] = pS.readF64(this.dictOrder[g] * 48 + 32) }
+                    outCols.push(seriesFloat("min", vals))
+                } else if m == "max" {
+                    vals = listFill(ng, 0.0)
+                    for g in range(ng) { vals[g] = pS.readF64(this.dictOrder[g] * 48 + 40) }
+                    outCols.push(seriesFloat("max", vals))
+                } else if m == "std" {
+                    vals = listFill(ng, 0.0)
+                    for g in range(ng) {
+                        base = this.dictOrder[g] * 48
+                        cnt = pS.readI64(base)
+                        if cnt >= 2 {
+                            m2 = pS.readF64(base + 24)
+                            if m2 < 0.0 { m2 = 0.0 }
+                            vals[g] = math.sqrt(m2 / float(cnt - 1))
+                        }
+                    }
+                    outCols.push(seriesFloat("std", vals))
+                } else if m == "median" {
+                    outCols.push(this.median(valCol).col(valCol).rename("median"))
+                } else {
+                    throw Error("Unsupported GroupBy.agg metric: " + m)
+                }
+            }
+            return DataFrame(outCols)
+        }
+        this.buildGeneralRows()
+        for mi in range(len(metrics)) {
+            m = metrics[mi]
+            if m == "count" { outCols.push(this.count().col("count")) }
+            else if m == "sum" { outCols.push(this.sum(valCol).col(valCol).rename("sum")) }
+            else if m == "mean" { outCols.push(this.mean(valCol).col(valCol).rename("mean")) }
+            else if m == "min" { outCols.push(this.min(valCol).col(valCol).rename("min")) }
+            else if m == "max" { outCols.push(this.max(valCol).col(valCol).rename("max")) }
+            else if m == "std" { outCols.push(this.std(valCol).col(valCol).rename("std")) }
+            else if m == "median" { outCols.push(this.median(valCol).col(valCol).rename("median")) }
+            else { throw Error("Unsupported GroupBy.agg metric: " + m) }
+        }
+        return DataFrame(outCols)
     }
 
     ## Aggregate row counts per group.
@@ -55,6 +363,45 @@ class GroupBy {
     func count() -> DataFrame {
         ng = len(this.groupKeys)
         cnts = listFill(ng, 0)
+        if this.useDictFast {
+            kc = this.df.col(this.keyCol)
+            u = len(kc.dict)
+            n = kc.len()
+            if n > 0 {
+                pCodes = c.bytesPtr(kc.codes)
+                w = dataThreadCount()
+                totMem = c.alloc(u * 8)
+                pTot = totMem.ptr()
+                pTot.fill(0, u * 8)
+                if w > 1 && n >= 65536 {
+                    chunk = (n + w - 1) / w
+                    tMem = c.alloc(w * u * 8)
+                    pT = tMem.ptr()
+                    pT.fill(0, w * u * 8)
+                    flows = List<UpFlow<int>>()
+                    nw = 0
+                    r0 = 0
+                    while r0 < n {
+                        r1 = r0 + chunk
+                        if r1 > n { r1 = n }
+                        flows.push(up gbDictCountWorker(pCodes, kc.codeWidth, pT.offset(nw * u * 8), r0, r1))
+                        nw += 1
+                        r0 = r1
+                    }
+                    for ti in range(len(flows)) { _ = down flows[ti] }
+                    for ti in range(nw) {
+                        for cd in range(u) {
+                            pTot.writeI64(cd * 8, pTot.readI64(cd * 8) + pT.readI64((ti * u + cd) * 8))
+                        }
+                    }
+                } else {
+                    _ = gbDictCountWorker(pCodes, kc.codeWidth, pTot, 0, n)
+                }
+                for g in range(ng) { cnts[g] = pTot.readI64(this.dictOrder[g] * 8) }
+            }
+            return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesInt("count", cnts)])
+        }
+        this.buildGeneralRows()
         for g in range(ng) { cnts[g] = len(this.groupRows[g]) }
         return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesInt("count", cnts)])
     }
@@ -66,13 +413,21 @@ class GroupBy {
     func sum(valCol: str) -> DataFrame {
         vc = this.df.col(valCol)
         ng = len(this.groupKeys)
+        if this.useDictFast && vc.allValid && (vc.dtype == DTYPE_FLOAT || vc.dtype == DTYPE_INT) {
+            statsMem = this.computeDictNumericStats(vc)
+            pS = statsMem.ptr()
+            out = listFill(ng, 0.0)
+            for g in range(ng) { out[g] = pS.readF64(this.dictOrder[g] * 48 + 8) }
+            return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesFloat(valCol, out)])
+        }
+        this.buildGeneralRows()
         out = listFill(ng, 0.0)
         for g in range(ng) {
             rows = this.groupRows[g]
             acc = 0.0
             for i in range(len(rows)) {
                 r = rows[i]
-                if vc.valid[r] { acc += vc.atFloat(r) }
+                if vc.isValidAt(r) { acc += vc.atFloat(r) }
             }
             out[g] = acc
         }
@@ -86,6 +441,14 @@ class GroupBy {
     func mean(valCol: str) -> DataFrame {
         vc = this.df.col(valCol)
         ng = len(this.groupKeys)
+        if this.useDictFast && vc.allValid && (vc.dtype == DTYPE_FLOAT || vc.dtype == DTYPE_INT) {
+            statsMem = this.computeDictNumericStats(vc)
+            pS = statsMem.ptr()
+            out = listFill(ng, 0.0)
+            for g in range(ng) { out[g] = pS.readF64(this.dictOrder[g] * 48 + 16) }
+            return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesFloat(valCol, out)])
+        }
+        this.buildGeneralRows()
         out = listFill(ng, 0.0)
         valid = listFill(ng, false)
         for g in range(ng) {
@@ -94,7 +457,7 @@ class GroupBy {
             cnt = 0
             for i in range(len(rows)) {
                 r = rows[i]
-                if vc.valid[r] {
+                if vc.isValidAt(r) {
                     acc += vc.atFloat(r)
                     cnt += 1
                 }
@@ -114,6 +477,14 @@ class GroupBy {
     func min(valCol: str) -> DataFrame {
         vc = this.df.col(valCol)
         ng = len(this.groupKeys)
+        if this.useDictFast && vc.allValid && (vc.dtype == DTYPE_FLOAT || vc.dtype == DTYPE_INT) {
+            statsMem = this.computeDictNumericStats(vc)
+            pS = statsMem.ptr()
+            out = listFill(ng, 0.0)
+            for g in range(ng) { out[g] = pS.readF64(this.dictOrder[g] * 48 + 32) }
+            return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesFloat(valCol, out)])
+        }
+        this.buildGeneralRows()
         out = listFill(ng, 0.0)
         valid = listFill(ng, false)
         for g in range(ng) {
@@ -122,7 +493,7 @@ class GroupBy {
             best = 0.0
             for i in range(len(rows)) {
                 r = rows[i]
-                if vc.valid[r] {
+                if vc.isValidAt(r) {
                     v = vc.atFloat(r)
                     if !found || v < best { best = v; found = true }
                 }
@@ -139,6 +510,14 @@ class GroupBy {
     func max(valCol: str) -> DataFrame {
         vc = this.df.col(valCol)
         ng = len(this.groupKeys)
+        if this.useDictFast && vc.allValid && (vc.dtype == DTYPE_FLOAT || vc.dtype == DTYPE_INT) {
+            statsMem = this.computeDictNumericStats(vc)
+            pS = statsMem.ptr()
+            out = listFill(ng, 0.0)
+            for g in range(ng) { out[g] = pS.readF64(this.dictOrder[g] * 48 + 40) }
+            return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesFloat(valCol, out)])
+        }
+        this.buildGeneralRows()
         out = listFill(ng, 0.0)
         valid = listFill(ng, false)
         for g in range(ng) {
@@ -147,7 +526,7 @@ class GroupBy {
             best = 0.0
             for i in range(len(rows)) {
                 r = rows[i]
-                if vc.valid[r] {
+                if vc.isValidAt(r) {
                     v = vc.atFloat(r)
                     if !found || v > best { best = v; found = true }
                 }
@@ -164,6 +543,22 @@ class GroupBy {
     func std(valCol: str) -> DataFrame {
         vc = this.df.col(valCol)
         ng = len(this.groupKeys)
+        if this.useDictFast && vc.allValid && (vc.dtype == DTYPE_FLOAT || vc.dtype == DTYPE_INT) {
+            statsMem = this.computeDictNumericStats(vc)
+            pS = statsMem.ptr()
+            out = listFill(ng, 0.0)
+            for g in range(ng) {
+                base = this.dictOrder[g] * 48
+                cnt = pS.readI64(base)
+                if cnt >= 2 {
+                    m2 = pS.readF64(base + 24)
+                    if m2 < 0.0 { m2 = 0.0 }
+                    out[g] = math.sqrt(m2 / float(cnt - 1))
+                }
+            }
+            return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesFloat(valCol, out)])
+        }
+        this.buildGeneralRows()
         out = listFill(ng, 0.0)
         for g in range(ng) {
             rows = this.groupRows[g]
@@ -171,7 +566,7 @@ class GroupBy {
             cnt = 0
             for i in range(len(rows)) {
                 r = rows[i]
-                if vc.valid[r] {
+                if vc.isValidAt(r) {
                     acc += vc.atFloat(r)
                     cnt += 1
                 }
@@ -181,7 +576,7 @@ class GroupBy {
                 sq = 0.0
                 for i in range(len(rows)) {
                     r = rows[i]
-                    if vc.valid[r] {
+                    if vc.isValidAt(r) {
                         d = vc.atFloat(r) - mean
                         sq += d * d
                     }
@@ -197,6 +592,7 @@ class GroupBy {
     ## @param valCol Numeric column name.
     ## @return DataFrame with keyCol and valCol columns.
     func median(valCol: str) -> DataFrame {
+        this.buildGeneralRows()
         vc = this.df.col(valCol)
         ng = len(this.groupKeys)
         out = listFill(ng, 0.0)
@@ -216,36 +612,7 @@ class GroupBy {
     ## @param valCol Numeric column name to summarize.
     ## @return Summary DataFrame with one row per group.
     func summary(valCol: str) -> DataFrame {
-        vc = this.df.col(valCol)
-        ng = len(this.groupKeys)
-        cnts = listFill(ng, 0)
-        sums = listFill(ng, 0.0)
-        means = listFill(ng, 0.0)
-        mins = listFill(ng, 0.0)
-        meds = listFill(ng, 0.0)
-        maxs = listFill(ng, 0.0)
-        stds = listFill(ng, 0.0)
-        for g in range(ng) {
-            sub = vc.take(this.groupRows[g])
-            st = sub.describe()
-            cnts[g] = st.count
-            sums[g] = st.sum
-            means[g] = st.mean
-            mins[g] = st.min
-            meds[g] = st.median
-            maxs[g] = st.max
-            stds[g] = st.std
-        }
-        return DataFrame([
-            seriesStr(this.keyCol, this.groupKeys),
-            seriesInt("count", cnts),
-            seriesFloat("sum", sums),
-            seriesFloat("mean", means),
-            seriesFloat("min", mins),
-            seriesFloat("median", meds),
-            seriesFloat("max", maxs),
-            seriesFloat("std", stds)
-        ])
+        return this.agg(valCol, ["count", "sum", "mean", "min", "median", "max", "std"])
     }
 
     ## Aggregate the first non-null numeric value per group.
@@ -253,6 +620,7 @@ class GroupBy {
     ## @param valCol Numeric column name.
     ## @return DataFrame with keyCol and valCol columns.
     func first(valCol: str) -> DataFrame {
+        this.buildGeneralRows()
         vc = this.df.col(valCol)
         ng = len(this.groupKeys)
         out = listFill(ng, 0.0)
@@ -261,7 +629,7 @@ class GroupBy {
             rows = this.groupRows[g]
             for i in range(len(rows)) {
                 r = rows[i]
-                if vc.valid[r] {
+                if vc.isValidAt(r) {
                     out[g] = vc.atFloat(r)
                     valid[g] = true
                     break
@@ -276,6 +644,7 @@ class GroupBy {
     ## @param valCol Numeric column name.
     ## @return DataFrame with keyCol and valCol columns.
     func last(valCol: str) -> DataFrame {
+        this.buildGeneralRows()
         vc = this.df.col(valCol)
         ng = len(this.groupKeys)
         out = listFill(ng, 0.0)
@@ -285,7 +654,7 @@ class GroupBy {
             i = len(rows) - 1
             while i >= 0 {
                 r = rows[i]
-                if vc.valid[r] {
+                if vc.isValidAt(r) {
                     out[g] = vc.atFloat(r)
                     valid[g] = true
                     break
@@ -301,6 +670,7 @@ class GroupBy {
     ## @param valCol Target column name.
     ## @return DataFrame with keyCol and valCol unique count columns.
     func nunique(valCol: str) -> DataFrame {
+        this.buildGeneralRows()
         vc = this.df.col(valCol)
         ng = len(this.groupKeys)
         out = listFill(ng, 0)
@@ -316,6 +686,7 @@ class GroupBy {
     ## @param q Quantile level in [0, 1].
     ## @return DataFrame with keyCol and valCol quantile columns.
     func quantile(valCol: str, q: float) -> DataFrame {
+        this.buildGeneralRows()
         vc = this.df.col(valCol)
         ng = len(this.groupKeys)
         out = listFill(ng, 0.0)
@@ -360,7 +731,7 @@ func dfGroupByMulti(df: DataFrame, keyCols: List<str>, sep: str) -> GroupBy {
         sb = StrBuf()
         ok = true
         for k in range(len(cols)) {
-            if !cols[k].valid[i] { ok = false; break }
+            if !cols[k].isValidAt(i) { ok = false; break }
             if k > 0 { sb.append(sep) }
             sb.append(cols[k].atStr(i))
         }

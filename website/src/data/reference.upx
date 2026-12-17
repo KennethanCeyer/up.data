@@ -2,8 +2,8 @@
 
 export const REFERENCE_STATS = {
     "moduleCount": 8,
-    "totalSymbols": 254,
-    "documentedSymbols": 254,
+    "totalSymbols": 314,
+    "documentedSymbols": 314,
     "coveragePct": 100
 }
 
@@ -20,42 +20,42 @@ export const REFERENCE_MODULES = [
         "file": "src/series.up",
         "title": "Typed Series",
         "summary": "Columnar vectors with null masks, arithmetic, statistics, string ops, rolling windows, and sorting.",
-        "count": 102
+        "count": 120
     },
     {
         "id": "dataframe",
         "file": "src/dataframe.up",
         "title": "DataFrame",
         "summary": "Tabular container supporting selection, filtering, sorting, melting, pivoting, correlation, and parallel upflow reductions.",
-        "count": 55
+        "count": 65
     },
     {
         "id": "groupby",
         "file": "src/groupby.up",
         "title": "GroupBy Aggregations",
         "summary": "Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, and multi-metric summary).",
-        "count": 17
+        "count": 22
     },
     {
         "id": "join",
         "file": "src/join.up",
         "title": "Relational Hash Joins",
         "summary": "Inner, left, right, outer, semi, anti, and cross joins with automatic column collision suffixes.",
-        "count": 3
+        "count": 6
     },
     {
         "id": "codec",
         "file": "src/codec.up",
         "title": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "summary": "RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files.",
-        "count": 30
+        "count": 47
     },
     {
         "id": "lazy",
         "file": "src/lazy.up",
         "title": "Lazy Query Planner and Partitioned Frames",
         "summary": "Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame parallel reductions via upflow.",
-        "count": 42
+        "count": 49
     },
     {
         "id": "terminal",
@@ -87,7 +87,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 6,
+        "line": 9,
         "kind": "const",
         "name": "DTYPE_FLOAT",
         "signature": "const DTYPE_FLOAT: int = 0",
@@ -102,7 +102,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 9,
+        "line": 12,
         "kind": "const",
         "name": "DTYPE_INT",
         "signature": "const DTYPE_INT: int = 1",
@@ -117,7 +117,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 12,
+        "line": 15,
         "kind": "const",
         "name": "DTYPE_STR",
         "signature": "const DTYPE_STR: int = 2",
@@ -132,7 +132,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 15,
+        "line": 18,
         "kind": "const",
         "name": "DTYPE_BOOL",
         "signature": "const DTYPE_BOOL: int = 3",
@@ -143,11 +143,26 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "series-datathreadcount",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 23,
+        "kind": "func",
+        "name": "dataThreadCount",
+        "signature": "func dataThreadCount() -> int",
+        "summary": "Return the configured worker thread count for parallel columnar kernels (UPDATA_THREADS or default 8).",
+        "params": [],
+        "returns": "Number of worker threads (>= 1, capped at 16).",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "series-dtypename",
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 21,
+        "line": 38,
         "kind": "func",
         "name": "dtypeName",
         "signature": "func dtypeName(dtype: int) -> str",
@@ -167,7 +182,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 34,
+        "line": 51,
         "kind": "func",
         "name": "dataFormatFloat",
         "signature": "func dataFormatFloat(v: float, decimals: int) -> str",
@@ -187,15 +202,259 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "series-datafloatbitstosortkey",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 78,
+        "kind": "func",
+        "name": "dataFloatBitsToSortKey",
+        "signature": "func dataFloatBitsToSortKey(bits: int, ascending: bool) -> int",
+        "summary": "Convert raw IEEE-754 float64 bit pattern into a total-order signed int64 sort key.",
+        "params": [
+            {
+                "name": "bits",
+                "desc": "Raw 64-bit IEEE-754 representation read as signed int64."
+            },
+            {
+                "name": "ascending",
+                "desc": "Sort ascending when true, descending when false."
+            }
+        ],
+        "returns": "Order-preserving signed int64 key.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "series-dataradixsortpairsptr",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 91,
+        "kind": "func",
+        "name": "dataRadixSortPairsPtr",
+        "signature": "func dataRadixSortPairsPtr(kSrc: Ptr, iSrc: Ptr, n: int, outIdx: Ptr) -> nil",
+        "summary": "Stably sort n (key, index) pairs in place via 8-bit LSD radix sort with xor-diff constant-byte skip optimization.",
+        "params": [
+            {
+                "name": "kSrc",
+                "desc": "Input signed int64 keys pointer (n * 8 bytes)."
+            },
+            {
+                "name": "iSrc",
+                "desc": "Input int64 row indices pointer (n * 8 bytes)."
+            },
+            {
+                "name": "n",
+                "desc": "Number of elements to sort."
+            },
+            {
+                "name": "outIdx",
+                "desc": "Output int64 row indices pointer (n * 8 bytes)."
+            }
+        ],
+        "returns": "",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "series-seriesgatherf64worker",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 200,
+        "kind": "func",
+        "name": "seriesGatherF64Worker",
+        "signature": "func seriesGatherF64Worker(pSrc: Ptr, pIdx: Ptr, pDst: Ptr, start: int, end: int) -> int",
+        "summary": "Worker helper gathering f64 values over [start, end) into an output buffer.",
+        "params": [
+            {
+                "name": "pSrc",
+                "desc": "Source f64 array pointer."
+            },
+            {
+                "name": "pIdx",
+                "desc": "Row index array pointer (i64)."
+            },
+            {
+                "name": "pDst",
+                "desc": "Destination f64 array pointer."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start index."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end index."
+            }
+        ],
+        "returns": "Number of elements gathered.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "series-seriesgatheri64worker",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 215,
+        "kind": "func",
+        "name": "seriesGatherI64Worker",
+        "signature": "func seriesGatherI64Worker(pSrc: Ptr, pIdx: Ptr, pDst: Ptr, start: int, end: int) -> int",
+        "summary": "Worker helper gathering i64 values over [start, end) into an output buffer.",
+        "params": [
+            {
+                "name": "pSrc",
+                "desc": "Source i64 array pointer."
+            },
+            {
+                "name": "pIdx",
+                "desc": "Row index array pointer (i64)."
+            },
+            {
+                "name": "pDst",
+                "desc": "Destination i64 array pointer."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start index."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end index."
+            }
+        ],
+        "returns": "Number of elements gathered.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "series-seriesgatheru8worker",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 230,
+        "kind": "func",
+        "name": "seriesGatherU8Worker",
+        "signature": "func seriesGatherU8Worker(pSrc: Ptr, pIdx: Ptr, pDst: Ptr, start: int, end: int) -> int",
+        "summary": "Worker helper gathering u8 dictionary codes over [start, end) into an output Bytes buffer.",
+        "params": [
+            {
+                "name": "pSrc",
+                "desc": "Source u8 codes pointer."
+            },
+            {
+                "name": "pIdx",
+                "desc": "Row index array pointer (i64)."
+            },
+            {
+                "name": "pDst",
+                "desc": "Destination u8 codes pointer."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start index."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end index."
+            }
+        ],
+        "returns": "Number of codes gathered.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "series-seriesgatheri32worker",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 245,
+        "kind": "func",
+        "name": "seriesGatherI32Worker",
+        "signature": "func seriesGatherI32Worker(pSrc: Ptr, pIdx: Ptr, pDst: Ptr, start: int, end: int) -> int",
+        "summary": "Worker helper gathering i32 dictionary codes over [start, end) into an output Bytes buffer.",
+        "params": [
+            {
+                "name": "pSrc",
+                "desc": "Source i32 codes pointer."
+            },
+            {
+                "name": "pIdx",
+                "desc": "Row index array pointer (i64)."
+            },
+            {
+                "name": "pDst",
+                "desc": "Destination i32 codes pointer."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start index."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end index."
+            }
+        ],
+        "returns": "Number of codes gathered.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "series-seriesrollingf64worker",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 262,
+        "kind": "func",
+        "name": "seriesRollingF64Worker",
+        "signature": "func seriesRollingF64Worker(pSrc: Ptr, pDst: Ptr, pValid: Ptr, start: int, end: int, window: int, scale: float) -> int",
+        "summary": "Worker helper computing exact trailing rolling sum or mean over [start, end) for non-null f64 input.",
+        "params": [
+            {
+                "name": "pSrc",
+                "desc": "Source f64 pointer."
+            },
+            {
+                "name": "pDst",
+                "desc": "Destination f64 pointer."
+            },
+            {
+                "name": "pValid",
+                "desc": "Destination valid bitmap pointer (List<bool> i64 slots)."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start row (>= window - 1)."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end row."
+            },
+            {
+                "name": "window",
+                "desc": "Window width (>= 1)."
+            },
+            {
+                "name": "scale",
+                "desc": "Multiplier applied to window sum (1.0 for sum, 1.0 / window for mean)."
+            }
+        ],
+        "returns": "Number of rows written.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "series-dataargsortfloat",
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 62,
+        "line": 286,
         "kind": "func",
         "name": "dataArgsortFloat",
         "signature": "func dataArgsortFloat(vals: List<float>, valid: List<bool>, ascending: bool) -> List<int>",
-        "summary": "In-place mergesort of row indices using float64 keys and null-last ordering.",
+        "summary": "Stable O(n) radix argsort of row indices using float64 keys and null-last ordering.",
         "params": [
             {
                 "name": "vals",
@@ -203,7 +462,7 @@ export const REFERENCE_ITEMS = [
             },
             {
                 "name": "valid",
-                "desc": "Validity mask aligned with vals."
+                "desc": "Validity mask aligned with vals (empty means all valid)."
             },
             {
                 "name": "ascending",
@@ -219,7 +478,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 130,
+        "line": 344,
         "kind": "func",
         "name": "dataStrCmp",
         "signature": "func dataStrCmp(a: str, b: str) -> int",
@@ -243,11 +502,11 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 149,
+        "line": 363,
         "kind": "func",
         "name": "dataArgsortInt",
         "signature": "func dataArgsortInt(vals: List<int>, valid: List<bool>, ascending: bool) -> List<int>",
-        "summary": "In-place mergesort of row indices using integer keys and null-last ordering.",
+        "summary": "Stable O(n) radix argsort of row indices using integer keys and null-last ordering.",
         "params": [
             {
                 "name": "vals",
@@ -255,7 +514,7 @@ export const REFERENCE_ITEMS = [
             },
             {
                 "name": "valid",
-                "desc": "Validity mask aligned with vals."
+                "desc": "Validity mask aligned with vals (empty means all valid)."
             },
             {
                 "name": "ascending",
@@ -271,7 +530,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 218,
+        "line": 428,
         "kind": "func",
         "name": "dataArgsortStrDirect",
         "signature": "func dataArgsortStrDirect(vals: List<str>, valid: List<bool>, ascending: bool) -> List<int>",
@@ -295,15 +554,83 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "series-datadictranks",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 498,
+        "kind": "func",
+        "name": "dataDictRanks",
+        "signature": "func dataDictRanks(dict: List<str>, ascending: bool) -> List<int>",
+        "summary": "Compute sorted rank mapping for a string dictionary (code -> ascending or descending rank).",
+        "params": [
+            {
+                "name": "dict",
+                "desc": "Dictionary of distinct strings."
+            },
+            {
+                "name": "ascending",
+                "desc": "True for ascending lexicographic rank, false for descending."
+            }
+        ],
+        "returns": "List of integer ranks aligned with dict indices.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "series-dataargsortdict",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 517,
+        "kind": "func",
+        "name": "dataArgsortDict",
+        "signature": "func dataArgsortDict(dict: List<str>, codes: Bytes, codeWidth: int, n: int, allValid: bool, valid: List<bool>, ascending: bool) -> List<int>",
+        "summary": "O(n) counting sort argsort for dictionary-encoded string Series (nulls placed last).",
+        "params": [
+            {
+                "name": "dict",
+                "desc": "String dictionary."
+            },
+            {
+                "name": "codes",
+                "desc": "Packed u8 or i32 dictionary codes."
+            },
+            {
+                "name": "codeWidth",
+                "desc": "Code width in bytes (1 or 4)."
+            },
+            {
+                "name": "n",
+                "desc": "Row count."
+            },
+            {
+                "name": "allValid",
+                "desc": "True when column has no nulls."
+            },
+            {
+                "name": "valid",
+                "desc": "Validity mask when allValid is false."
+            },
+            {
+                "name": "ascending",
+                "desc": "Sort ascending when true, descending when false."
+            }
+        ],
+        "returns": "Permutation list of row indices.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "series-dataargsortstr",
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 288,
+        "line": 602,
         "kind": "func",
         "name": "dataArgsortStr",
         "signature": "func dataArgsortStr(vals: List<str>, valid: List<bool>, ascending: bool) -> List<int>",
-        "summary": "In-place mergesort of row indices using string keys and null-last ordering (uses dictionary rank acceleration for low-cardinality columns).",
+        "summary": "In-place argsort of row indices using string keys and null-last ordering (uses dictionary rank acceleration for low-cardinality columns).",
         "params": [
             {
                 "name": "vals",
@@ -311,7 +638,7 @@ export const REFERENCE_ITEMS = [
             },
             {
                 "name": "valid",
-                "desc": "Validity mask aligned with vals."
+                "desc": "Validity mask aligned with vals (empty means all valid)."
             },
             {
                 "name": "ascending",
@@ -327,7 +654,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 333,
+        "line": 647,
         "kind": "class",
         "name": "SeriesStats",
         "signature": "class SeriesStats",
@@ -383,7 +710,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 357,
+        "line": 671,
         "kind": "method",
         "name": "SeriesStats.init",
         "signature": "func SeriesStats.init(count: int, nulls: int, mean: float, std: float, min: float, q25: float, median: float, q75: float, max: float, sum: float) -> SeriesStats",
@@ -439,7 +766,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 372,
+        "line": 686,
         "kind": "class",
         "name": "ValueCount",
         "signature": "class ValueCount",
@@ -463,7 +790,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 380,
+        "line": 694,
         "kind": "method",
         "name": "ValueCount.init",
         "signature": "func ValueCount.init(value: str, count: int) -> ValueCount",
@@ -487,11 +814,11 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 387,
+        "line": 701,
         "kind": "class",
         "name": "Series",
         "signature": "class Series",
-        "summary": "Typed columnar vector with null validity bitmap, arithmetic ops, string ops, and rolling windows.",
+        "summary": "Typed columnar vector with null validity bitmap, optional dictionary string encoding, arithmetic ops, string ops, and window functions.",
         "params": [],
         "returns": "",
         "example": "",
@@ -523,6 +850,30 @@ export const REFERENCE_ITEMS = [
             {
                 "name": "valid",
                 "type": "List<bool>"
+            },
+            {
+                "name": "nrows",
+                "type": "int"
+            },
+            {
+                "name": "allValid",
+                "type": "bool"
+            },
+            {
+                "name": "isDict",
+                "type": "bool"
+            },
+            {
+                "name": "dict",
+                "type": "List<str>"
+            },
+            {
+                "name": "codes",
+                "type": "Bytes"
+            },
+            {
+                "name": "codeWidth",
+                "type": "int"
             }
         ]
     },
@@ -531,7 +882,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 405,
+        "line": 725,
         "kind": "method",
         "name": "Series.init",
         "signature": "func Series.init(name: str, dtype: int, fvals: List<float>, ivals: List<int>, svals: List<str>, bvals: List<bool>, valid: List<bool>) -> Series",
@@ -575,7 +926,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 418,
+        "line": 754,
         "kind": "method",
         "name": "Series.len",
         "signature": "func Series.len() -> int",
@@ -586,11 +937,51 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "series-series-isvalidat",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 762,
+        "kind": "method",
+        "name": "Series.isValidAt",
+        "signature": "func Series.isValidAt(i: int) -> bool",
+        "summary": "Check whether element i is non-null (fast path avoids validity bitmap when allValid is true).",
+        "params": [
+            {
+                "name": "i",
+                "desc": "Zero-based element index."
+            }
+        ],
+        "returns": "True if valid (non-null).",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "series-series-dictcodeat",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 771,
+        "kind": "method",
+        "name": "Series.dictCodeAt",
+        "signature": "func Series.dictCodeAt(i: int) -> int",
+        "summary": "Read dictionary code for row i when isDict is true.",
+        "params": [
+            {
+                "name": "i",
+                "desc": "Zero-based element index."
+            }
+        ],
+        "returns": "Dictionary code index.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "series-series-isnull",
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 426,
+        "line": 780,
         "kind": "method",
         "name": "Series.isNull",
         "signature": "func Series.isNull(i: int) -> bool",
@@ -610,7 +1001,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 434,
+        "line": 789,
         "kind": "method",
         "name": "Series.nullCount",
         "signature": "func Series.nullCount() -> int",
@@ -625,7 +1016,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 446,
+        "line": 803,
         "kind": "method",
         "name": "Series.rename",
         "signature": "func Series.rename(newName: str) -> Series",
@@ -636,7 +1027,7 @@ export const REFERENCE_ITEMS = [
                 "desc": "Replacement Series name."
             }
         ],
-        "returns": "Renamed Series sharing values cleanly.",
+        "returns": "Renamed Series sharing buffers in O(1).",
         "example": "",
         "fields": []
     },
@@ -645,7 +1036,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 454,
+        "line": 818,
         "kind": "method",
         "name": "Series.atFloat",
         "signature": "func Series.atFloat(i: int) -> float",
@@ -665,7 +1056,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 470,
+        "line": 835,
         "kind": "method",
         "name": "Series.atInt",
         "signature": "func Series.atInt(i: int) -> int",
@@ -685,7 +1076,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 486,
+        "line": 852,
         "kind": "method",
         "name": "Series.atStr",
         "signature": "func Series.atStr(i: int) -> str",
@@ -705,7 +1096,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 500,
+        "line": 869,
         "kind": "method",
         "name": "Series.atBool",
         "signature": "func Series.atBool(i: int) -> bool",
@@ -725,7 +1116,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 513,
+        "line": 884,
         "kind": "method",
         "name": "Series.toFloatList",
         "signature": "func Series.toFloatList() -> List<float>",
@@ -740,7 +1131,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 525,
+        "line": 901,
         "kind": "method",
         "name": "Series.toStrList",
         "signature": "func Series.toStrList() -> List<str>",
@@ -751,11 +1142,39 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "series-series-takeptr",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 914,
+        "kind": "method",
+        "name": "Series.takePtr",
+        "signature": "func Series.takePtr(pIdx: Ptr, n: int, allNonNeg: bool) -> Series",
+        "summary": "Gather elements using a raw int64 row index pointer (supports parallel fast paths for dense non-null columns).",
+        "params": [
+            {
+                "name": "pIdx",
+                "desc": "Raw pointer to n int64 row indices."
+            },
+            {
+                "name": "n",
+                "desc": "Number of rows to gather."
+            },
+            {
+                "name": "allNonNeg",
+                "desc": "True when caller guarantees every index in pIdx is in [0, this.nrows)."
+            }
+        ],
+        "returns": "Gathered Series preserving name, dtype, and dictionary encoding.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "series-series-take",
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 536,
+        "line": 1131,
         "kind": "method",
         "name": "Series.take",
         "signature": "func Series.take(indices: List<int>) -> Series",
@@ -775,7 +1194,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 588,
+        "line": 1155,
         "kind": "method",
         "name": "Series.slice",
         "signature": "func Series.slice(start: int, end: int) -> Series",
@@ -799,7 +1218,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 604,
+        "line": 1191,
         "kind": "method",
         "name": "Series.head",
         "signature": "func Series.head(k: int) -> Series",
@@ -819,7 +1238,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 612,
+        "line": 1199,
         "kind": "method",
         "name": "Series.tail",
         "signature": "func Series.tail(k: int) -> Series",
@@ -839,7 +1258,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 623,
+        "line": 1210,
         "kind": "method",
         "name": "Series.filterMask",
         "signature": "func Series.filterMask(mask: List<bool>) -> Series",
@@ -859,7 +1278,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 635,
+        "line": 1230,
         "kind": "method",
         "name": "Series.dropna",
         "signature": "func Series.dropna() -> Series",
@@ -874,7 +1293,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 643,
+        "line": 1239,
         "kind": "method",
         "name": "Series.fillnaFloat",
         "signature": "func Series.fillnaFloat(fill: float) -> Series",
@@ -894,7 +1313,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 657,
+        "line": 1252,
         "kind": "method",
         "name": "Series.fillnaStr",
         "signature": "func Series.fillnaStr(fill: str) -> Series",
@@ -914,7 +1333,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 670,
+        "line": 1264,
         "kind": "method",
         "name": "Series.astypeFloat",
         "signature": "func Series.astypeFloat() -> Series",
@@ -929,7 +1348,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 686,
+        "line": 1284,
         "kind": "method",
         "name": "Series.astypeStr",
         "signature": "func Series.astypeStr() -> Series",
@@ -944,7 +1363,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 702,
+        "line": 1304,
         "kind": "method",
         "name": "Series.sum",
         "signature": "func Series.sum() -> float",
@@ -959,7 +1378,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 713,
+        "line": 1342,
         "kind": "method",
         "name": "Series.mean",
         "signature": "func Series.mean() -> float",
@@ -974,7 +1393,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 729,
+        "line": 1363,
         "kind": "method",
         "name": "Series.min",
         "signature": "func Series.min() -> float",
@@ -989,7 +1408,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 748,
+        "line": 1393,
         "kind": "method",
         "name": "Series.max",
         "signature": "func Series.max() -> float",
@@ -1004,7 +1423,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 767,
+        "line": 1423,
         "kind": "method",
         "name": "Series.variance",
         "signature": "func Series.variance() -> float",
@@ -1019,7 +1438,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 785,
+        "line": 1452,
         "kind": "method",
         "name": "Series.std",
         "signature": "func Series.std() -> float",
@@ -1034,7 +1453,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 793,
+        "line": 1460,
         "kind": "method",
         "name": "Series.quantile",
         "signature": "func Series.quantile(q: float) -> float",
@@ -1054,7 +1473,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 818,
+        "line": 1483,
         "kind": "method",
         "name": "Series.median",
         "signature": "func Series.median() -> float",
@@ -1069,7 +1488,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 825,
+        "line": 1490,
         "kind": "method",
         "name": "Series.describe",
         "signature": "func Series.describe() -> SeriesStats",
@@ -1084,7 +1503,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 847,
+        "line": 1512,
         "kind": "method",
         "name": "Series.clip",
         "signature": "func Series.clip(lo: float, hi: float) -> Series",
@@ -1108,7 +1527,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 866,
+        "line": 1531,
         "kind": "method",
         "name": "Series.abs",
         "signature": "func Series.abs() -> Series",
@@ -1123,7 +1542,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 886,
+        "line": 1551,
         "kind": "method",
         "name": "Series.scale",
         "signature": "func Series.scale(factor: float, offset: float) -> Series",
@@ -1147,7 +1566,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 903,
+        "line": 1574,
         "kind": "method",
         "name": "Series.shift",
         "signature": "func Series.shift(periods: int) -> Series",
@@ -1167,7 +1586,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 917,
+        "line": 1588,
         "kind": "method",
         "name": "Series.diff",
         "signature": "func Series.diff(periods: int) -> Series",
@@ -1187,7 +1606,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 935,
+        "line": 1606,
         "kind": "method",
         "name": "Series.pctChange",
         "signature": "func Series.pctChange(periods: int) -> Series",
@@ -1207,7 +1626,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 955,
+        "line": 1626,
         "kind": "method",
         "name": "Series.cumsum",
         "signature": "func Series.cumsum() -> Series",
@@ -1218,20 +1637,46 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "series-series-expandingsum",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 1654,
+        "kind": "method",
+        "name": "Series.expandingSum",
+        "signature": "func Series.expandingSum() -> Series",
+        "summary": "Compute expanding (prefix) sum over all observations up to each index i.",
+        "params": [],
+        "returns": "Float64 expanding sum Series.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "series-series-expandingmean",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 1661,
+        "kind": "method",
+        "name": "Series.expandingMean",
+        "signature": "func Series.expandingMean() -> Series",
+        "summary": "Compute expanding (prefix) arithmetic mean over all valid observations up to each index i.",
+        "params": [],
+        "returns": "Float64 expanding mean Series.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "series-series-rollingmean",
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 978,
+        "line": 1682,
         "kind": "method",
         "name": "Series.rollingMean",
         "signature": "func Series.rollingMean(window: int) -> Series",
-        "summary": "Compute trailing moving average over a fixed window size. Compute trailing rolling arithmetic mean over a fixed window size in O(n) time.",
+        "summary": "Compute trailing rolling arithmetic mean over a fixed window size in O(n) time (parallelized for large vectors).",
         "params": [
-            {
-                "name": "window",
-                "desc": "Window width (>= 1)."
-            },
             {
                 "name": "window",
                 "desc": "Window width (>= 1)."
@@ -1246,11 +1691,11 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1009,
+        "line": 1743,
         "kind": "method",
         "name": "Series.rollingSum",
         "signature": "func Series.rollingSum(window: int) -> Series",
-        "summary": "Compute trailing rolling sum over a fixed window size in O(n) time.",
+        "summary": "Compute trailing rolling sum over a fixed window size in O(n) time (parallelized for large vectors).",
         "params": [
             {
                 "name": "window",
@@ -1266,11 +1711,11 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1040,
+        "line": 1803,
         "kind": "method",
         "name": "Series.rollingStd",
         "signature": "func Series.rollingStd(window: int) -> Series",
-        "summary": "Compute trailing rolling sample standard deviation over a fixed window size.",
+        "summary": "Compute trailing rolling sample standard deviation over a fixed window size in O(n) time.",
         "params": [
             {
                 "name": "window",
@@ -1286,7 +1731,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1076,
+        "line": 1842,
         "kind": "method",
         "name": "Series.ewmMean",
         "signature": "func Series.ewmMean(alpha: float) -> Series",
@@ -1306,7 +1751,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1102,
+        "line": 1868,
         "kind": "method",
         "name": "Series.strLower",
         "signature": "func Series.strLower() -> Series",
@@ -1321,7 +1766,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1118,
+        "line": 1884,
         "kind": "method",
         "name": "Series.strUpper",
         "signature": "func Series.strUpper() -> Series",
@@ -1336,7 +1781,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1134,
+        "line": 1900,
         "kind": "method",
         "name": "Series.strTrim",
         "signature": "func Series.strTrim() -> Series",
@@ -1351,7 +1796,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1151,
+        "line": 1917,
         "kind": "method",
         "name": "Series.strContains",
         "signature": "func Series.strContains(needle: str) -> List<bool>",
@@ -1371,7 +1816,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1163,
+        "line": 1929,
         "kind": "method",
         "name": "Series.unique",
         "signature": "func Series.unique() -> List<str>",
@@ -1386,7 +1831,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1181,
+        "line": 1963,
         "kind": "method",
         "name": "Series.nunique",
         "signature": "func Series.nunique() -> int",
@@ -1401,7 +1846,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1188,
+        "line": 1970,
         "kind": "method",
         "name": "Series.valueCounts",
         "signature": "func Series.valueCounts() -> List<ValueCount>",
@@ -1416,7 +1861,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1219,
+        "line": 2000,
         "kind": "method",
         "name": "Series.argsort",
         "signature": "func Series.argsort(ascending: bool) -> List<int>",
@@ -1436,7 +1881,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1237,
+        "line": 2024,
         "kind": "method",
         "name": "Series.sortValues",
         "signature": "func Series.sortValues(ascending: bool) -> Series",
@@ -1456,7 +1901,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1244,
+        "line": 2031,
         "kind": "method",
         "name": "Series.isna",
         "signature": "func Series.isna() -> List<bool>",
@@ -1471,7 +1916,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1254,
+        "line": 2042,
         "kind": "method",
         "name": "Series.notna",
         "signature": "func Series.notna() -> List<bool>",
@@ -1486,7 +1931,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1264,
+        "line": 2053,
         "kind": "method",
         "name": "Series.ffill",
         "signature": "func Series.ffill() -> Series",
@@ -1501,7 +1946,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1305,
+        "line": 2094,
         "kind": "method",
         "name": "Series.bfill",
         "signature": "func Series.bfill() -> Series",
@@ -1516,7 +1961,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1350,
+        "line": 2139,
         "kind": "method",
         "name": "Series.interpolate",
         "signature": "func Series.interpolate() -> Series",
@@ -1531,7 +1976,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1397,
+        "line": 2186,
         "kind": "method",
         "name": "Series.cummax",
         "signature": "func Series.cummax() -> Series",
@@ -1546,7 +1991,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1417,
+        "line": 2206,
         "kind": "method",
         "name": "Series.cummin",
         "signature": "func Series.cummin() -> Series",
@@ -1561,7 +2006,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1437,
+        "line": 2226,
         "kind": "method",
         "name": "Series.cumprod",
         "signature": "func Series.cumprod() -> Series",
@@ -1576,11 +2021,11 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1456,
+        "line": 2245,
         "kind": "method",
         "name": "Series.rollingMin",
         "signature": "func Series.rollingMin(window: int) -> Series",
-        "summary": "Compute rolling window minimum over a trailing window of size window.",
+        "summary": "Compute rolling window minimum over a trailing window of size window in O(n) time via monotonic deque.",
         "params": [
             {
                 "name": "window",
@@ -1596,11 +2041,11 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1480,
+        "line": 2279,
         "kind": "method",
         "name": "Series.rollingMax",
         "signature": "func Series.rollingMax(window: int) -> Series",
-        "summary": "Compute rolling window maximum over a trailing window of size window.",
+        "summary": "Compute rolling window maximum over a trailing window of size window in O(n) time via monotonic deque.",
         "params": [
             {
                 "name": "window",
@@ -1616,7 +2061,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1504,
+        "line": 2313,
         "kind": "method",
         "name": "Series.ewmStd",
         "signature": "func Series.ewmStd(alpha: float) -> Series",
@@ -1636,7 +2081,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1538,
+        "line": 2347,
         "kind": "method",
         "name": "Series.rank",
         "signature": "func Series.rank(ascending: bool, dense: bool) -> Series",
@@ -1656,11 +2101,31 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "series-series-pctrank",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 2379,
+        "kind": "method",
+        "name": "Series.pctRank",
+        "signature": "func Series.pctRank(ascending: bool) -> Series",
+        "summary": "Compute fractional percentile ranks in (0, 1] for non-null entries.",
+        "params": [
+            {
+                "name": "ascending",
+                "desc": "Rank smallest first when true, largest first when false."
+            }
+        ],
+        "returns": "Float64 Series of percentile ranks.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "series-series-zscore",
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1569,
+        "line": 2389,
         "kind": "method",
         "name": "Series.zscore",
         "signature": "func Series.zscore() -> Series",
@@ -1675,7 +2140,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1590,
+        "line": 2410,
         "kind": "method",
         "name": "Series.minMaxScale",
         "signature": "func Series.minMaxScale() -> Series",
@@ -1690,7 +2155,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1612,
+        "line": 2432,
         "kind": "method",
         "name": "Series.skew",
         "signature": "func Series.skew() -> float",
@@ -1705,7 +2170,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1629,
+        "line": 2449,
         "kind": "method",
         "name": "Series.kurtosis",
         "signature": "func Series.kurtosis() -> float",
@@ -1720,7 +2185,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1651,
+        "line": 2471,
         "kind": "method",
         "name": "Series.cut",
         "signature": "func Series.cut(edges: List<float>, labels: List<str>) -> Series",
@@ -1744,7 +2209,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1690,
+        "line": 2510,
         "kind": "method",
         "name": "Series.qcut",
         "signature": "func Series.qcut(q: int, labels: List<str>) -> Series",
@@ -1768,7 +2233,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1709,
+        "line": 2529,
         "kind": "method",
         "name": "Series.isin",
         "signature": "func Series.isin(targets: List<str>) -> List<bool>",
@@ -1788,7 +2253,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1725,
+        "line": 2562,
         "kind": "method",
         "name": "Series.strReplace",
         "signature": "func Series.strReplace(oldSub: str, newSub: str) -> Series",
@@ -1812,7 +2277,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1742,
+        "line": 2579,
         "kind": "method",
         "name": "Series.strStartsWith",
         "signature": "func Series.strStartsWith(prefix: str) -> List<bool>",
@@ -1832,7 +2297,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1755,
+        "line": 2592,
         "kind": "method",
         "name": "Series.strEndsWith",
         "signature": "func Series.strEndsWith(suffix: str) -> List<bool>",
@@ -1852,7 +2317,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1767,
+        "line": 2604,
         "kind": "method",
         "name": "Series.strLen",
         "signature": "func Series.strLen() -> Series",
@@ -1867,7 +2332,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1785,
+        "line": 2622,
         "kind": "method",
         "name": "Series.strSlice",
         "signature": "func Series.strSlice(start: int, count: int) -> Series",
@@ -1891,11 +2356,11 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1815,
+        "line": 2652,
         "kind": "func",
         "name": "seriesFloat",
         "signature": "func seriesFloat(name: str, vals: List<float>) -> Series",
-        "summary": "Create a non-null float64 Series.",
+        "summary": "Create a non-null float64 Series (zero-overhead omitted validity bitmap).",
         "params": [
             {
                 "name": "name",
@@ -1915,7 +2380,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1825,
+        "line": 2665,
         "kind": "func",
         "name": "seriesNullableFloat",
         "signature": "func seriesNullableFloat(name: str, vals: List<float>, valid: List<bool>) -> Series",
@@ -1943,11 +2408,11 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1835,
+        "line": 2675,
         "kind": "func",
         "name": "seriesInt",
         "signature": "func seriesInt(name: str, vals: List<int>) -> Series",
-        "summary": "Create a non-null int64 Series.",
+        "summary": "Create a non-null int64 Series (zero-overhead omitted validity bitmap).",
         "params": [
             {
                 "name": "name",
@@ -1967,11 +2432,11 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1844,
+        "line": 2687,
         "kind": "func",
         "name": "seriesStr",
         "signature": "func seriesStr(name: str, vals: List<str>) -> Series",
-        "summary": "Create a non-null string Series.",
+        "summary": "Create a non-null string Series (zero-overhead omitted validity bitmap).",
         "params": [
             {
                 "name": "name",
@@ -1987,11 +2452,83 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "series-seriesdictstr",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 2702,
+        "kind": "func",
+        "name": "seriesDictStr",
+        "signature": "func seriesDictStr(name: str, dict: List<str>, codes: Bytes, codeWidth: int, nrows: int) -> Series",
+        "summary": "Create a non-null dictionary-encoded string Series backed by packed u8 or i32 codes.",
+        "params": [
+            {
+                "name": "name",
+                "desc": "Column name."
+            },
+            {
+                "name": "dict",
+                "desc": "Unique string dictionary."
+            },
+            {
+                "name": "codes",
+                "desc": "Packed code bytes (u8 when codeWidth == 1, i32 when codeWidth == 4)."
+            },
+            {
+                "name": "codeWidth",
+                "desc": "Byte width per code (1 or 4)."
+            },
+            {
+                "name": "nrows",
+                "desc": "Number of rows."
+            }
+        ],
+        "returns": "Dictionary-encoded string Series.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "series-seriesnullabledictstr",
+        "module": "series",
+        "moduleTitle": "Typed Series",
+        "file": "src/series.up",
+        "line": 2721,
+        "kind": "func",
+        "name": "seriesNullableDictStr",
+        "signature": "func seriesNullableDictStr(name: str, dict: List<str>, codes: Bytes, codeWidth: int, valid: List<bool>) -> Series",
+        "summary": "Create a nullable dictionary-encoded string Series backed by packed codes and explicit validity mask.",
+        "params": [
+            {
+                "name": "name",
+                "desc": "Column name."
+            },
+            {
+                "name": "dict",
+                "desc": "Unique string dictionary."
+            },
+            {
+                "name": "codes",
+                "desc": "Packed code bytes (u8 when codeWidth == 1, i32 when codeWidth == 4)."
+            },
+            {
+                "name": "codeWidth",
+                "desc": "Byte width per code (1 or 4)."
+            },
+            {
+                "name": "valid",
+                "desc": "Validity mask aligned with nrows."
+            }
+        ],
+        "returns": "Nullable dictionary-encoded string Series.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "series-seriesnullablestr",
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1854,
+        "line": 2736,
         "kind": "func",
         "name": "seriesNullableStr",
         "signature": "func seriesNullableStr(name: str, vals: List<str>, valid: List<bool>) -> Series",
@@ -2019,11 +2556,11 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1864,
+        "line": 2746,
         "kind": "func",
         "name": "seriesBool",
         "signature": "func seriesBool(name: str, vals: List<bool>) -> Series",
-        "summary": "Create a non-null boolean Series.",
+        "summary": "Create a non-null boolean Series (zero-overhead omitted validity bitmap).",
         "params": [
             {
                 "name": "name",
@@ -2043,7 +2580,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1875,
+        "line": 2760,
         "kind": "func",
         "name": "seriesLinspace",
         "signature": "func seriesLinspace(name: str, start: float, stop: float, count: int) -> Series",
@@ -2075,7 +2612,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1891,
+        "line": 2776,
         "kind": "func",
         "name": "seriesAdd",
         "signature": "func seriesAdd(a: Series, b: Series, outName: str) -> Series",
@@ -2103,7 +2640,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1911,
+        "line": 2803,
         "kind": "func",
         "name": "seriesSub",
         "signature": "func seriesSub(a: Series, b: Series, outName: str) -> Series",
@@ -2131,7 +2668,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1931,
+        "line": 2830,
         "kind": "func",
         "name": "seriesMul",
         "signature": "func seriesMul(a: Series, b: Series, outName: str) -> Series",
@@ -2159,7 +2696,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1951,
+        "line": 2857,
         "kind": "func",
         "name": "seriesDiv",
         "signature": "func seriesDiv(a: Series, b: Series, outName: str) -> Series",
@@ -2187,7 +2724,7 @@ export const REFERENCE_ITEMS = [
         "module": "series",
         "moduleTitle": "Typed Series",
         "file": "src/series.up",
-        "line": 1973,
+        "line": 2879,
         "kind": "func",
         "name": "seriesCorr",
         "signature": "func seriesCorr(a: Series, b: Series) -> float",
@@ -2207,11 +2744,75 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "dataframe-dfslicecol",
+        "module": "dataframe",
+        "moduleTitle": "DataFrame",
+        "file": "src/dataframe.up",
+        "line": 18,
+        "kind": "func",
+        "name": "dfSliceCol",
+        "signature": "func dfSliceCol(col: Series, start: int, end: int) -> Series",
+        "summary": "Slice a single Series column over [start, end).",
+        "params": [
+            {
+                "name": "col",
+                "desc": "Input Series."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start row."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end row."
+            }
+        ],
+        "returns": "Sliced Series.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "dataframe-dfgathermultiworker",
+        "module": "dataframe",
+        "moduleTitle": "DataFrame",
+        "file": "src/dataframe.up",
+        "line": 30,
+        "kind": "func",
+        "name": "dfGatherMultiWorker",
+        "signature": "func dfGatherMultiWorker(pDesc: Ptr, nc: int, pIdx: Ptr, start: int, end: int) -> int",
+        "summary": "Worker helper gathering multiple dense columns over [start, end) in a single thread launch.",
+        "params": [
+            {
+                "name": "pDesc",
+                "desc": "Column descriptor table (nc * 24 bytes: [kind:i64, pSrc:Ptr, pDst:Ptr], kind 0=8B, 1=u8, 2=i32)."
+            },
+            {
+                "name": "nc",
+                "desc": "Number of columns."
+            },
+            {
+                "name": "pIdx",
+                "desc": "Row index array pointer (i64)."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start output row."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end output row."
+            }
+        ],
+        "returns": "Number of rows gathered.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "dataframe-dfchunksumptr",
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 16,
+        "line": 59,
         "kind": "func",
         "name": "dfChunkSumPtr",
         "signature": "func dfChunkSumPtr(pv: Ptr, start: int, end: int) -> float",
@@ -2235,11 +2836,247 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "dataframe-dffilterfloatcountworker",
+        "module": "dataframe",
+        "moduleTitle": "DataFrame",
+        "file": "src/dataframe.up",
+        "line": 75,
+        "kind": "func",
+        "name": "dfFilterFloatCountWorker",
+        "signature": "func dfFilterFloatCountWorker(pf: Ptr, start: int, end: int, op: int, threshold: float) -> int",
+        "summary": "Worker helper counting rows matching a float comparison over [start, end).",
+        "params": [
+            {
+                "name": "pf",
+                "desc": "Source float64 pointer."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start row."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end row."
+            },
+            {
+                "name": "op",
+                "desc": "Comparison mode: 1 for >, 2 for >=, 3 for <."
+            },
+            {
+                "name": "threshold",
+                "desc": "Threshold value."
+            }
+        ],
+        "returns": "Number of matching rows in [start, end).",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "dataframe-dffilterfloatscatterworker",
+        "module": "dataframe",
+        "moduleTitle": "DataFrame",
+        "file": "src/dataframe.up",
+        "line": 103,
+        "kind": "func",
+        "name": "dfFilterFloatScatterWorker",
+        "signature": "func dfFilterFloatScatterWorker(pf: Ptr, pOut: Ptr, outOff: int, start: int, end: int, op: int, threshold: float) -> int",
+        "summary": "Worker helper scattering matching row indices for a float comparison over [start, end).",
+        "params": [
+            {
+                "name": "pf",
+                "desc": "Source float64 pointer."
+            },
+            {
+                "name": "pOut",
+                "desc": "Destination int64 row index pointer."
+            },
+            {
+                "name": "outOff",
+                "desc": "Starting write offset in pOut (element index)."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start row."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end row."
+            },
+            {
+                "name": "op",
+                "desc": "Comparison mode: 1 for >, 2 for >=, 3 for <."
+            },
+            {
+                "name": "threshold",
+                "desc": "Threshold value."
+            }
+        ],
+        "returns": "Number of indices written.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "dataframe-dfsortbucketfloatworker",
+        "module": "dataframe",
+        "moduleTitle": "DataFrame",
+        "file": "src/dataframe.up",
+        "line": 138,
+        "kind": "func",
+        "name": "dfSortBucketFloatWorker",
+        "signature": "func dfSortBucketFloatWorker(pPerm: Ptr, pFvals: Ptr, start: int, end: int, ascending: bool) -> int",
+        "summary": "Worker helper radix-sorting a single bucket of row indices by a float64 secondary key.",
+        "params": [
+            {
+                "name": "pPerm",
+                "desc": "Row index array pointer (sorted in place over [start, end))."
+            },
+            {
+                "name": "pFvals",
+                "desc": "Source float64 column pointer."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive bucket start offset."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive bucket end offset."
+            },
+            {
+                "name": "ascending",
+                "desc": "Sort ascending when true, descending when false."
+            }
+        ],
+        "returns": "Number of rows sorted.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "dataframe-dfsortbucketintworker",
+        "module": "dataframe",
+        "moduleTitle": "DataFrame",
+        "file": "src/dataframe.up",
+        "line": 163,
+        "kind": "func",
+        "name": "dfSortBucketIntWorker",
+        "signature": "func dfSortBucketIntWorker(pPerm: Ptr, pIvals: Ptr, start: int, end: int, ascending: bool) -> int",
+        "summary": "Worker helper radix-sorting a single bucket of row indices by an int64 secondary key.",
+        "params": [
+            {
+                "name": "pPerm",
+                "desc": "Row index array pointer (sorted in place over [start, end))."
+            },
+            {
+                "name": "pIvals",
+                "desc": "Source int64 column pointer."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive bucket start offset."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive bucket end offset."
+            },
+            {
+                "name": "ascending",
+                "desc": "Sort ascending when true, descending when false."
+            }
+        ],
+        "returns": "Number of rows sorted.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "dataframe-dfcountranksworker",
+        "module": "dataframe",
+        "moduleTitle": "DataFrame",
+        "file": "src/dataframe.up",
+        "line": 197,
+        "kind": "func",
+        "name": "dfCountRanksWorker",
+        "signature": "func dfCountRanksWorker(pCodes: Ptr, codeWidth: int, pRank: Ptr, pOutCnt: Ptr, start: int, end: int) -> int",
+        "summary": "Worker helper counting dictionary ranks over [start, end) for parallel bucket partitioning.",
+        "params": [
+            {
+                "name": "pCodes",
+                "desc": "Source dictionary codes pointer."
+            },
+            {
+                "name": "codeWidth",
+                "desc": "Byte width of codes (1 or 4)."
+            },
+            {
+                "name": "pRank",
+                "desc": "Rank lookup pointer (code -> sorted rank)."
+            },
+            {
+                "name": "pOutCnt",
+                "desc": "Destination per-thread rank count pointer (u * 8 bytes)."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start row."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end row."
+            }
+        ],
+        "returns": "Rows counted.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "dataframe-dfscatterranksworker",
+        "module": "dataframe",
+        "moduleTitle": "DataFrame",
+        "file": "src/dataframe.up",
+        "line": 222,
+        "kind": "func",
+        "name": "dfScatterRanksWorker",
+        "signature": "func dfScatterRanksWorker(pCodes: Ptr, codeWidth: int, pRank: Ptr, pCurOff: Ptr, pPerm: Ptr, start: int, end: int) -> int",
+        "summary": "Worker helper scattering row indices into rank buckets over [start, end).",
+        "params": [
+            {
+                "name": "pCodes",
+                "desc": "Source dictionary codes pointer."
+            },
+            {
+                "name": "codeWidth",
+                "desc": "Byte width of codes (1 or 4)."
+            },
+            {
+                "name": "pRank",
+                "desc": "Rank lookup pointer (code -> sorted rank)."
+            },
+            {
+                "name": "pCurOff",
+                "desc": "Mutable per-thread write cursor array (u * 8 bytes)."
+            },
+            {
+                "name": "pPerm",
+                "desc": "Destination row permutation array pointer."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start row."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end row."
+            }
+        ],
+        "returns": "Rows scattered.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "dataframe-dataframe",
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 25,
+        "line": 242,
         "kind": "class",
         "name": "DataFrame",
         "signature": "class DataFrame",
@@ -2263,7 +3100,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 32,
+        "line": 249,
         "kind": "method",
         "name": "DataFrame.init",
         "signature": "func DataFrame.init(cols: List<Series>) -> DataFrame",
@@ -2283,7 +3120,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 53,
+        "line": 270,
         "kind": "method",
         "name": "DataFrame.nrows",
         "signature": "func DataFrame.nrows() -> int",
@@ -2298,7 +3135,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 61,
+        "line": 278,
         "kind": "method",
         "name": "DataFrame.ncols",
         "signature": "func DataFrame.ncols() -> int",
@@ -2313,7 +3150,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 68,
+        "line": 285,
         "kind": "method",
         "name": "DataFrame.columns",
         "signature": "func DataFrame.columns() -> List<str>",
@@ -2328,7 +3165,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 77,
+        "line": 294,
         "kind": "method",
         "name": "DataFrame.dtypes",
         "signature": "func DataFrame.dtypes() -> List<str>",
@@ -2343,7 +3180,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 87,
+        "line": 304,
         "kind": "method",
         "name": "DataFrame.hasCol",
         "signature": "func DataFrame.hasCol(name: str) -> bool",
@@ -2363,7 +3200,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 95,
+        "line": 312,
         "kind": "method",
         "name": "DataFrame.colIndex",
         "signature": "func DataFrame.colIndex(name: str) -> int",
@@ -2383,7 +3220,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 104,
+        "line": 321,
         "kind": "method",
         "name": "DataFrame.col",
         "signature": "func DataFrame.col(name: str) -> Series",
@@ -2403,7 +3240,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 112,
+        "line": 329,
         "kind": "method",
         "name": "DataFrame.info",
         "signature": "func DataFrame.info() -> str",
@@ -2418,7 +3255,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 127,
+        "line": 344,
         "kind": "method",
         "name": "DataFrame.select",
         "signature": "func DataFrame.select(names: List<str>) -> DataFrame",
@@ -2438,7 +3275,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 139,
+        "line": 356,
         "kind": "method",
         "name": "DataFrame.dropCols",
         "signature": "func DataFrame.dropCols(names: List<str>) -> DataFrame",
@@ -2458,7 +3295,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 154,
+        "line": 371,
         "kind": "method",
         "name": "DataFrame.rename",
         "signature": "func DataFrame.rename(oldName: str, newName: str) -> DataFrame",
@@ -2482,7 +3319,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 172,
+        "line": 389,
         "kind": "method",
         "name": "DataFrame.withCol",
         "signature": "func DataFrame.withCol(s: Series) -> DataFrame",
@@ -2498,11 +3335,39 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "dataframe-dataframe-takeptr",
+        "module": "dataframe",
+        "moduleTitle": "DataFrame",
+        "file": "src/dataframe.up",
+        "line": 413,
+        "kind": "method",
+        "name": "DataFrame.takePtr",
+        "signature": "func DataFrame.takePtr(pIdx: Ptr, n: int, allNonNeg: bool) -> DataFrame",
+        "summary": "Gather rows using a raw int64 row index pointer (uses single-spawn multi-column parallel gather for dense tables).",
+        "params": [
+            {
+                "name": "pIdx",
+                "desc": "Raw pointer to n int64 row indices."
+            },
+            {
+                "name": "n",
+                "desc": "Number of rows to gather."
+            },
+            {
+                "name": "allNonNeg",
+                "desc": "True when caller guarantees every index in pIdx is in [0, nrows)."
+            }
+        ],
+        "returns": "Gathered DataFrame.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "dataframe-dataframe-take",
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 194,
+        "line": 508,
         "kind": "method",
         "name": "DataFrame.take",
         "signature": "func DataFrame.take(indices: List<int>) -> DataFrame",
@@ -2522,7 +3387,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 207,
+        "line": 528,
         "kind": "method",
         "name": "DataFrame.slice",
         "signature": "func DataFrame.slice(start: int, end: int) -> DataFrame",
@@ -2546,7 +3411,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 223,
+        "line": 540,
         "kind": "method",
         "name": "DataFrame.head",
         "signature": "func DataFrame.head(k: int) -> DataFrame",
@@ -2566,7 +3431,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 231,
+        "line": 548,
         "kind": "method",
         "name": "DataFrame.tail",
         "signature": "func DataFrame.tail(k: int) -> DataFrame",
@@ -2586,7 +3451,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 242,
+        "line": 559,
         "kind": "method",
         "name": "DataFrame.filterMask",
         "signature": "func DataFrame.filterMask(mask: List<bool>) -> DataFrame",
@@ -2602,11 +3467,39 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "dataframe-dataframe-filterfloatop",
+        "module": "dataframe",
+        "moduleTitle": "DataFrame",
+        "file": "src/dataframe.up",
+        "line": 582,
+        "kind": "method",
+        "name": "DataFrame.filterFloatOp",
+        "signature": "func DataFrame.filterFloatOp(colName: str, op: int, threshold: float) -> DataFrame",
+        "summary": "Internal helper executing parallel float comparisons (1: >, 2: >=, 3: <).",
+        "params": [
+            {
+                "name": "colName",
+                "desc": "Target numeric column name."
+            },
+            {
+                "name": "op",
+                "desc": "Comparison mode (1: >, 2: >=, 3: <)."
+            },
+            {
+                "name": "threshold",
+                "desc": "Bound value."
+            }
+        ],
+        "returns": "Filtered DataFrame.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "dataframe-dataframe-filtergt",
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 256,
+        "line": 649,
         "kind": "method",
         "name": "DataFrame.filterGt",
         "signature": "func DataFrame.filterGt(colName: str, threshold: float) -> DataFrame",
@@ -2630,7 +3523,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 277,
+        "line": 658,
         "kind": "method",
         "name": "DataFrame.filterGe",
         "signature": "func DataFrame.filterGe(colName: str, threshold: float) -> DataFrame",
@@ -2654,7 +3547,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 298,
+        "line": 667,
         "kind": "method",
         "name": "DataFrame.filterLt",
         "signature": "func DataFrame.filterLt(colName: str, threshold: float) -> DataFrame",
@@ -2678,7 +3571,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 319,
+        "line": 676,
         "kind": "method",
         "name": "DataFrame.filterEqStr",
         "signature": "func DataFrame.filterEqStr(colName: str, value: str) -> DataFrame",
@@ -2702,7 +3595,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 340,
+        "line": 734,
         "kind": "method",
         "name": "DataFrame.filterNeStr",
         "signature": "func DataFrame.filterNeStr(colName: str, value: str) -> DataFrame",
@@ -2726,7 +3619,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 356,
+        "line": 750,
         "kind": "method",
         "name": "DataFrame.filterBetween",
         "signature": "func DataFrame.filterBetween(colName: str, lo: float, hi: float) -> DataFrame",
@@ -2754,7 +3647,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 374,
+        "line": 779,
         "kind": "method",
         "name": "DataFrame.filterIsIn",
         "signature": "func DataFrame.filterIsIn(colName: str, values: List<str>) -> DataFrame",
@@ -2778,7 +3671,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 382,
+        "line": 787,
         "kind": "method",
         "name": "DataFrame.filterNull",
         "signature": "func DataFrame.filterNull(colName: str) -> DataFrame",
@@ -2798,7 +3691,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 390,
+        "line": 795,
         "kind": "method",
         "name": "DataFrame.filterNotNull",
         "signature": "func DataFrame.filterNotNull(colName: str) -> DataFrame",
@@ -2818,11 +3711,11 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 399,
+        "line": 804,
         "kind": "method",
         "name": "DataFrame.sortByMulti",
         "signature": "func DataFrame.sortByMulti(colNames: List<str>, ascendingList: List<bool>) -> DataFrame",
-        "summary": "Sort rows by multiple columns in priority order (leftmost column has highest precedence).",
+        "summary": "Sort rows by multiple columns in priority order (parallel bucket + radix sort for dictionary/numeric keys).",
         "params": [
             {
                 "name": "colNames",
@@ -2842,7 +3735,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 430,
+        "line": 957,
         "kind": "method",
         "name": "DataFrame.sample",
         "signature": "func DataFrame.sample(k: int, seed: int) -> DataFrame",
@@ -2866,7 +3759,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 459,
+        "line": 986,
         "kind": "method",
         "name": "DataFrame.fillnaFloat",
         "signature": "func DataFrame.fillnaFloat(colName: str, val: float) -> DataFrame",
@@ -2890,7 +3783,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 467,
+        "line": 994,
         "kind": "method",
         "name": "DataFrame.ffill",
         "signature": "func DataFrame.ffill(colName: str) -> DataFrame",
@@ -2910,7 +3803,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 475,
+        "line": 1002,
         "kind": "method",
         "name": "DataFrame.bfill",
         "signature": "func DataFrame.bfill(colName: str) -> DataFrame",
@@ -2930,7 +3823,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 483,
+        "line": 1010,
         "kind": "method",
         "name": "DataFrame.interpolate",
         "signature": "func DataFrame.interpolate(colName: str) -> DataFrame",
@@ -2950,7 +3843,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 491,
+        "line": 1018,
         "kind": "method",
         "name": "DataFrame.valueCounts",
         "signature": "func DataFrame.valueCounts(colName: str) -> DataFrame",
@@ -2970,7 +3863,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 512,
+        "line": 1039,
         "kind": "method",
         "name": "DataFrame.explode",
         "signature": "func DataFrame.explode(colName: str, sep: str) -> DataFrame",
@@ -2994,7 +3887,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 538,
+        "line": 1065,
         "kind": "method",
         "name": "DataFrame.dropna",
         "signature": "func DataFrame.dropna() -> DataFrame",
@@ -3009,7 +3902,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 554,
+        "line": 1083,
         "kind": "method",
         "name": "DataFrame.dropDuplicates",
         "signature": "func DataFrame.dropDuplicates(subset: List<str>) -> DataFrame",
@@ -3029,7 +3922,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 586,
+        "line": 1115,
         "kind": "method",
         "name": "DataFrame.sortBy",
         "signature": "func DataFrame.sortBy(colName: str, ascending: bool) -> DataFrame",
@@ -3053,7 +3946,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 596,
+        "line": 1126,
         "kind": "method",
         "name": "DataFrame.nlargest",
         "signature": "func DataFrame.nlargest(k: int, colName: str) -> DataFrame",
@@ -3077,7 +3970,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 605,
+        "line": 1135,
         "kind": "method",
         "name": "DataFrame.nsmallest",
         "signature": "func DataFrame.nsmallest(k: int, colName: str) -> DataFrame",
@@ -3101,7 +3994,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 612,
+        "line": 1142,
         "kind": "method",
         "name": "DataFrame.describe",
         "signature": "func DataFrame.describe() -> DataFrame",
@@ -3116,7 +4009,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 628,
+        "line": 1158,
         "kind": "method",
         "name": "DataFrame.corrMatrix",
         "signature": "func DataFrame.corrMatrix() -> DataFrame",
@@ -3131,7 +4024,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 659,
+        "line": 1189,
         "kind": "method",
         "name": "DataFrame.sumPar",
         "signature": "func DataFrame.sumPar(colName: str, workers: int) -> float",
@@ -3155,7 +4048,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 694,
+        "line": 1239,
         "kind": "method",
         "name": "DataFrame.toMarkdown",
         "signature": "func DataFrame.toMarkdown() -> str",
@@ -3170,7 +4063,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 724,
+        "line": 1269,
         "kind": "method",
         "name": "DataFrame.toHtml",
         "signature": "func DataFrame.toHtml() -> str",
@@ -3185,7 +4078,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 746,
+        "line": 1291,
         "kind": "func",
         "name": "dfEmpty",
         "signature": "func dfEmpty() -> DataFrame",
@@ -3200,7 +4093,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 754,
+        "line": 1299,
         "kind": "func",
         "name": "dfFromSeries",
         "signature": "func dfFromSeries(cols: List<Series>) -> DataFrame",
@@ -3220,7 +4113,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 763,
+        "line": 1308,
         "kind": "func",
         "name": "dfConcatRows",
         "signature": "func dfConcatRows(a: DataFrame, b: DataFrame) -> DataFrame",
@@ -3244,7 +4137,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 821,
+        "line": 1394,
         "kind": "func",
         "name": "dfConcatCols",
         "signature": "func dfConcatCols(a: DataFrame, b: DataFrame) -> DataFrame",
@@ -3268,7 +4161,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 845,
+        "line": 1418,
         "kind": "func",
         "name": "dfCrosstab",
         "signature": "func dfCrosstab(df: DataFrame, rowCol: str, colCol: str) -> DataFrame",
@@ -3296,7 +4189,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 882,
+        "line": 1455,
         "kind": "func",
         "name": "dfPivotAgg",
         "signature": "func dfPivotAgg(df: DataFrame, indexCol: str, pivotCol: str, valueCol: str, agg: str) -> DataFrame",
@@ -3332,7 +4225,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 948,
+        "line": 1521,
         "kind": "func",
         "name": "dfMelt",
         "signature": "func dfMelt(df: DataFrame, idCols: List<str>, valueCols: List<str>) -> DataFrame",
@@ -3360,7 +4253,7 @@ export const REFERENCE_ITEMS = [
         "module": "dataframe",
         "moduleTitle": "DataFrame",
         "file": "src/dataframe.up",
-        "line": 992,
+        "line": 1565,
         "kind": "func",
         "name": "dfPivot",
         "signature": "func dfPivot(df: DataFrame, indexCol: str, pivotCol: str, valueCol: str) -> DataFrame",
@@ -3388,15 +4281,99 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "groupby-gbdictstatsworker",
+        "module": "groupby",
+        "moduleTitle": "GroupBy Aggregations",
+        "file": "src/groupby.up",
+        "line": 22,
+        "kind": "func",
+        "name": "gbDictStatsWorker",
+        "signature": "func gbDictStatsWorker(pCodes: Ptr, codeWidth: int, pVals: Ptr, isFloat: bool, u: int, pOut: Ptr, start: int, end: int) -> int",
+        "summary": "Worker helper computing per-group division-free shifted-origin stats over [start, end) for dictionary-encoded keys.",
+        "params": [
+            {
+                "name": "pCodes",
+                "desc": "Dictionary codes pointer (u8 or i32)."
+            },
+            {
+                "name": "codeWidth",
+                "desc": "Code byte width (1 or 4)."
+            },
+            {
+                "name": "pVals",
+                "desc": "Source numeric values pointer (f64 when isFloat, else i64)."
+            },
+            {
+                "name": "isFloat",
+                "desc": "True when pVals holds float64, false for int64."
+            },
+            {
+                "name": "u",
+                "desc": "Number of dictionary entries."
+            },
+            {
+                "name": "pOut",
+                "desc": "Per-thread stats buffer: 6 slots (cnt_i64, sum_f64, mean_f64, m2_f64, min_f64, max_f64) * 8 bytes per group code."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start row."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end row."
+            }
+        ],
+        "returns": "Number of rows processed.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "groupby-gbdictcountworker",
+        "module": "groupby",
+        "moduleTitle": "GroupBy Aggregations",
+        "file": "src/groupby.up",
+        "line": 106,
+        "kind": "func",
+        "name": "gbDictCountWorker",
+        "signature": "func gbDictCountWorker(pCodes: Ptr, codeWidth: int, pOut: Ptr, start: int, end: int) -> int",
+        "summary": "Worker helper computing per-group counts over [start, end) for dictionary-encoded keys.",
+        "params": [
+            {
+                "name": "pCodes",
+                "desc": "Dictionary codes pointer (u8 or i32)."
+            },
+            {
+                "name": "codeWidth",
+                "desc": "Code byte width (1 or 4)."
+            },
+            {
+                "name": "pOut",
+                "desc": "Per-thread count array pointer (u * 8 bytes)."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start row."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end row."
+            }
+        ],
+        "returns": "Number of rows counted.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "groupby-groupby",
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 10,
+        "line": 122,
         "kind": "class",
         "name": "GroupBy",
         "signature": "class GroupBy",
-        "summary": "Hash-grouped DataFrame partition table supporting single- and multi-metric aggregations.",
+        "summary": "Hash-grouped DataFrame partition table supporting single- and multi-metric parallel aggregations.",
         "params": [],
         "returns": "",
         "example": "",
@@ -3416,6 +4393,18 @@ export const REFERENCE_ITEMS = [
             {
                 "name": "groupRows",
                 "type": "List<List<int>>"
+            },
+            {
+                "name": "useDictFast",
+                "type": "bool"
+            },
+            {
+                "name": "rowsBuilt",
+                "type": "bool"
+            },
+            {
+                "name": "dictOrder",
+                "type": "List<int>"
             }
         ]
     },
@@ -3424,11 +4413,11 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 20,
+        "line": 135,
         "kind": "method",
         "name": "GroupBy.init",
         "signature": "func GroupBy.init(df: DataFrame, keyCol: str) -> GroupBy",
-        "summary": "Build a GroupBy partition index over a DataFrame column.",
+        "summary": "Build a GroupBy partition index over a DataFrame column (uses zero-hash fast path for dictionary-encoded keys).",
         "params": [
             {
                 "name": "df",
@@ -3444,11 +4433,46 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "groupby-groupby-buildgeneralrows",
+        "module": "groupby",
+        "moduleTitle": "GroupBy Aggregations",
+        "file": "src/groupby.up",
+        "line": 170,
+        "kind": "method",
+        "name": "GroupBy.buildGeneralRows",
+        "signature": "func GroupBy.buildGeneralRows() -> nil",
+        "summary": "Materialize per-group row index lists for non-dictionary or order-dependent aggregations.",
+        "params": [],
+        "returns": "",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "groupby-groupby-computedictnumericstats",
+        "module": "groupby",
+        "moduleTitle": "GroupBy Aggregations",
+        "file": "src/groupby.up",
+        "line": 216,
+        "kind": "method",
+        "name": "GroupBy.computeDictNumericStats",
+        "signature": "func GroupBy.computeDictNumericStats(vc: Series) -> CMem",
+        "summary": "Internal helper computing merged parallel Welford stats across all dictionary codes for a dense numeric column.",
+        "params": [
+            {
+                "name": "vc",
+                "desc": "Dense numeric Series (DTYPE_FLOAT or DTYPE_INT, allValid == true)."
+            }
+        ],
+        "returns": "CMem holding 6 * 8 bytes per dictionary code: (cnt, sum, mean, m2, min, max).",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "groupby-groupby-ngroups",
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 48,
+        "line": 287,
         "kind": "method",
         "name": "GroupBy.ngroups",
         "signature": "func GroupBy.ngroups() -> int",
@@ -3459,11 +4483,35 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "groupby-groupby-agg",
+        "module": "groupby",
+        "moduleTitle": "GroupBy Aggregations",
+        "file": "src/groupby.up",
+        "line": 296,
+        "kind": "method",
+        "name": "GroupBy.agg",
+        "signature": "func GroupBy.agg(valCol: str, metrics: List<str>) -> DataFrame",
+        "summary": "Compute multiple requested aggregations (\"count\", \"sum\", \"mean\", \"min\", \"max\", \"std\", \"median\") over valCol in a single parallel pass.",
+        "params": [
+            {
+                "name": "valCol",
+                "desc": "Numeric column name to aggregate."
+            },
+            {
+                "name": "metrics",
+                "desc": "Ordered list of metric names (\"count\", \"sum\", \"mean\", \"min\", \"max\", \"std\", \"median\")."
+            }
+        ],
+        "returns": "DataFrame with keyCol followed by one column per requested metric.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "groupby-groupby-count",
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 55,
+        "line": 363,
         "kind": "method",
         "name": "GroupBy.count",
         "signature": "func GroupBy.count() -> DataFrame",
@@ -3478,7 +4526,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 66,
+        "line": 413,
         "kind": "method",
         "name": "GroupBy.sum",
         "signature": "func GroupBy.sum(valCol: str) -> DataFrame",
@@ -3498,7 +4546,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 86,
+        "line": 441,
         "kind": "method",
         "name": "GroupBy.mean",
         "signature": "func GroupBy.mean(valCol: str) -> DataFrame",
@@ -3518,7 +4566,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 114,
+        "line": 477,
         "kind": "method",
         "name": "GroupBy.min",
         "signature": "func GroupBy.min(valCol: str) -> DataFrame",
@@ -3538,7 +4586,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 139,
+        "line": 510,
         "kind": "method",
         "name": "GroupBy.max",
         "signature": "func GroupBy.max(valCol: str) -> DataFrame",
@@ -3558,7 +4606,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 164,
+        "line": 543,
         "kind": "method",
         "name": "GroupBy.std",
         "signature": "func GroupBy.std(valCol: str) -> DataFrame",
@@ -3578,7 +4626,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 199,
+        "line": 594,
         "kind": "method",
         "name": "GroupBy.median",
         "signature": "func GroupBy.median(valCol: str) -> DataFrame",
@@ -3598,7 +4646,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 218,
+        "line": 614,
         "kind": "method",
         "name": "GroupBy.summary",
         "signature": "func GroupBy.summary(valCol: str) -> DataFrame",
@@ -3618,7 +4666,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 255,
+        "line": 622,
         "kind": "method",
         "name": "GroupBy.first",
         "signature": "func GroupBy.first(valCol: str) -> DataFrame",
@@ -3638,7 +4686,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 278,
+        "line": 646,
         "kind": "method",
         "name": "GroupBy.last",
         "signature": "func GroupBy.last(valCol: str) -> DataFrame",
@@ -3658,7 +4706,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 303,
+        "line": 672,
         "kind": "method",
         "name": "GroupBy.nunique",
         "signature": "func GroupBy.nunique(valCol: str) -> DataFrame",
@@ -3678,7 +4726,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 318,
+        "line": 688,
         "kind": "method",
         "name": "GroupBy.quantile",
         "signature": "func GroupBy.quantile(valCol: str, q: float) -> DataFrame",
@@ -3702,7 +4750,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 339,
+        "line": 710,
         "kind": "func",
         "name": "dfGroupBy",
         "signature": "func dfGroupBy(df: DataFrame, keyCol: str) -> GroupBy",
@@ -3726,7 +4774,7 @@ export const REFERENCE_ITEMS = [
         "module": "groupby",
         "moduleTitle": "GroupBy Aggregations",
         "file": "src/groupby.up",
-        "line": 349,
+        "line": 720,
         "kind": "func",
         "name": "dfGroupByMulti",
         "signature": "func dfGroupByMulti(df: DataFrame, keyCols: List<str>, sep: str) -> GroupBy",
@@ -3750,11 +4798,139 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "join-joinprobedenseuniqueworker",
+        "module": "join",
+        "moduleTitle": "Relational Hash Joins",
+        "file": "src/join.up",
+        "line": 17,
+        "kind": "func",
+        "name": "joinProbeDenseUniqueWorker",
+        "signature": "func joinProbeDenseUniqueWorker(pLk: Ptr, pTab: Ptr, minKey: int, span: int, pRIdx: Ptr, start: int, end: int) -> int",
+        "summary": "Worker helper probing a dense unique int64 lookup table over [start, end) of a non-null left key column.",
+        "params": [
+            {
+                "name": "pLk",
+                "desc": "Left int64 key column pointer."
+            },
+            {
+                "name": "pTab",
+                "desc": "Direct i32 lookup table pointer (-1 for absent)."
+            },
+            {
+                "name": "minKey",
+                "desc": "Minimum right key offset."
+            },
+            {
+                "name": "span",
+                "desc": "Table slot count (maxKey - minKey + 1)."
+            },
+            {
+                "name": "pRIdx",
+                "desc": "Destination int64 matched right-row index array pointer."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start row."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end row."
+            }
+        ],
+        "returns": "Number of matched rows in [start, end).",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "join-joinprobeflathashuniqueworker",
+        "module": "join",
+        "moduleTitle": "Relational Hash Joins",
+        "file": "src/join.up",
+        "line": 41,
+        "kind": "func",
+        "name": "joinProbeFlatHashUniqueWorker",
+        "signature": "func joinProbeFlatHashUniqueWorker(pLk: Ptr, pHashKeys: Ptr, pHashVals: Ptr, mask: int, pRIdx: Ptr, start: int, end: int) -> int",
+        "summary": "Worker helper probing a flat open-addressing unique int64 hash table over [start, end).",
+        "params": [
+            {
+                "name": "pLk",
+                "desc": "Left int64 key column pointer."
+            },
+            {
+                "name": "pHashKeys",
+                "desc": "Hash table i64 keys array pointer."
+            },
+            {
+                "name": "pHashVals",
+                "desc": "Hash table i32 right-row index pointer (-1 for empty slot)."
+            },
+            {
+                "name": "mask",
+                "desc": "Power-of-two table mask (cap - 1)."
+            },
+            {
+                "name": "pRIdx",
+                "desc": "Destination int64 matched right-row index array pointer."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive start row."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive end row."
+            }
+        ],
+        "returns": "Number of matched rows in [start, end).",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "join-dfjoinintuniquefast",
+        "module": "join",
+        "moduleTitle": "Relational Hash Joins",
+        "file": "src/join.up",
+        "line": 71,
+        "kind": "func",
+        "name": "dfJoinIntUniqueFast",
+        "signature": "func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, how: str, handled: Ptr) -> DataFrame",
+        "summary": "Fast parallel int64 inner/left join path for unique right-side keys (returns empty DataFrame sentinel when fallback is needed).",
+        "params": [
+            {
+                "name": "left",
+                "desc": "Left DataFrame."
+            },
+            {
+                "name": "right",
+                "desc": "Right DataFrame."
+            },
+            {
+                "name": "leftKey",
+                "desc": "Join key column in left."
+            },
+            {
+                "name": "rightKey",
+                "desc": "Join key column in right."
+            },
+            {
+                "name": "how",
+                "desc": "Join mode (\"inner\" or \"left\")."
+            },
+            {
+                "name": "handled",
+                "desc": "Out flag pointer (writeI64(0, 1) when fast path succeeded)."
+            }
+        ],
+        "returns": "Joined DataFrame when handled == 1.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "join-dfjoinon",
         "module": "join",
         "moduleTitle": "Relational Hash Joins",
         "file": "src/join.up",
-        "line": 14,
+        "line": 246,
         "kind": "func",
         "name": "dfJoinOn",
         "signature": "func dfJoinOn(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, how: str) -> DataFrame",
@@ -3790,7 +4966,7 @@ export const REFERENCE_ITEMS = [
         "module": "join",
         "moduleTitle": "Relational Hash Joins",
         "file": "src/join.up",
-        "line": 186,
+        "line": 426,
         "kind": "func",
         "name": "dfJoin",
         "signature": "func dfJoin(left: DataFrame, right: DataFrame, keyCol: str, how: str) -> DataFrame",
@@ -3822,7 +4998,7 @@ export const REFERENCE_ITEMS = [
         "module": "join",
         "moduleTitle": "Relational Hash Joins",
         "file": "src/join.up",
-        "line": 197,
+        "line": 437,
         "kind": "func",
         "name": "dfJoinAsof",
         "signature": "func dfJoinAsof(left: DataFrame, right: DataFrame, keyCol: str, direction: str) -> DataFrame",
@@ -3854,7 +5030,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 16,
+        "line": 19,
         "kind": "func",
         "name": "dataIsNullToken",
         "signature": "func dataIsNullToken(tok: str) -> bool",
@@ -3874,7 +5050,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 39,
+        "line": 42,
         "kind": "func",
         "name": "dataLooksInt",
         "signature": "func dataLooksInt(s: str) -> bool",
@@ -3894,7 +5070,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 60,
+        "line": 63,
         "kind": "func",
         "name": "dataLooksFloat",
         "signature": "func dataLooksFloat(s: str) -> bool",
@@ -3914,7 +5090,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 97,
+        "line": 100,
         "kind": "func",
         "name": "parseDelimitedLine",
         "signature": "func parseDelimitedLine(line: str, sep: str) -> List<str>",
@@ -3938,7 +5114,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 151,
+        "line": 154,
         "kind": "func",
         "name": "dataFastTrim",
         "signature": "func dataFastTrim(s: str) -> str",
@@ -3954,15 +5130,303 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "codec-csvsliceisnull",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 167,
+        "kind": "func",
+        "name": "csvSliceIsNull",
+        "signature": "func csvSliceIsNull(p: Ptr, s: int, e: int) -> bool",
+        "summary": "Check whether a raw byte slice [s, e) represents a null token (empty or NA/NaN/null/None).",
+        "params": [
+            {
+                "name": "p",
+                "desc": "Raw byte buffer pointer."
+            },
+            {
+                "name": "s",
+                "desc": "Inclusive start byte offset."
+            },
+            {
+                "name": "e",
+                "desc": "Exclusive end byte offset."
+            }
+        ],
+        "returns": "True if null sentinel.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-csvslicelooksint",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 201,
+        "kind": "func",
+        "name": "csvSliceLooksInt",
+        "signature": "func csvSliceLooksInt(p: Ptr, s: int, e: int) -> bool",
+        "summary": "Check whether a raw byte slice [s, e) is a valid signed base-10 integer.",
+        "params": [
+            {
+                "name": "p",
+                "desc": "Raw byte buffer pointer."
+            },
+            {
+                "name": "s",
+                "desc": "Inclusive start offset."
+            },
+            {
+                "name": "e",
+                "desc": "Exclusive end offset."
+            }
+        ],
+        "returns": "True if valid integer syntax.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-csvslicelooksfloat",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 227,
+        "kind": "func",
+        "name": "csvSliceLooksFloat",
+        "signature": "func csvSliceLooksFloat(p: Ptr, s: int, e: int) -> bool",
+        "summary": "Check whether a raw byte slice [s, e) is a valid decimal or scientific float.",
+        "params": [
+            {
+                "name": "p",
+                "desc": "Raw byte buffer pointer."
+            },
+            {
+                "name": "s",
+                "desc": "Inclusive start offset."
+            },
+            {
+                "name": "e",
+                "desc": "Exclusive end offset."
+            }
+        ],
+        "returns": "True if valid float syntax.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-csvslicelooksbool",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 265,
+        "kind": "func",
+        "name": "csvSliceLooksBool",
+        "signature": "func csvSliceLooksBool(p: Ptr, s: int, e: int) -> bool",
+        "summary": "Check whether a raw byte slice [s, e) is a boolean literal (\"true\" or \"false\", case-insensitive).",
+        "params": [
+            {
+                "name": "p",
+                "desc": "Raw byte buffer pointer."
+            },
+            {
+                "name": "s",
+                "desc": "Inclusive start offset."
+            },
+            {
+                "name": "e",
+                "desc": "Exclusive end offset."
+            }
+        ],
+        "returns": "True if boolean literal.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-csvhashslice",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 295,
+        "kind": "func",
+        "name": "csvHashSlice",
+        "signature": "func csvHashSlice(p: Ptr, s: int, e: int) -> int",
+        "summary": "Compute a fast 64-bit FNV-1a hash of a raw byte slice [s, e).",
+        "params": [
+            {
+                "name": "p",
+                "desc": "Raw byte buffer pointer."
+            },
+            {
+                "name": "s",
+                "desc": "Inclusive start offset."
+            },
+            {
+                "name": "e",
+                "desc": "Exclusive end offset."
+            }
+        ],
+        "returns": "64-bit hash value.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-csvsliceeq",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 311,
+        "kind": "func",
+        "name": "csvSliceEq",
+        "signature": "func csvSliceEq(p: Ptr, s1: int, n1: int, s2: int, n2: int) -> bool",
+        "summary": "Compare two raw byte slices for exact byte equality.",
+        "params": [
+            {
+                "name": "p",
+                "desc": "Raw byte buffer pointer."
+            },
+            {
+                "name": "s1",
+                "desc": "Start of first slice."
+            },
+            {
+                "name": "n1",
+                "desc": "Length of first slice."
+            },
+            {
+                "name": "s2",
+                "desc": "Start of second slice."
+            },
+            {
+                "name": "n2",
+                "desc": "Length of second slice."
+            }
+        ],
+        "returns": "True when byte sequences are identical.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-csvcountlinesworker",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 325,
+        "kind": "func",
+        "name": "csvCountLinesWorker",
+        "signature": "func csvCountLinesWorker(p: Ptr, start: int, end: int) -> int",
+        "summary": "Worker helper counting non-empty unquoted lines in a byte chunk [start, end) using 8-byte SWAR acceleration (returns -1 if any quote byte '\"' is seen).",
+        "params": [
+            {
+                "name": "p",
+                "desc": "Raw CSV bytes pointer."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive byte offset."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive byte offset."
+            }
+        ],
+        "returns": "Line count, or -1 if a quote byte is encountered.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-csvpackkey64",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 378,
+        "kind": "func",
+        "name": "csvPackKey64",
+        "signature": "func csvPackKey64(p: Ptr, s: int, n: int) -> int",
+        "summary": "Pack up to 8 bytes of a raw byte slice into a single int64 key for O(1) dictionary comparison.",
+        "params": [
+            {
+                "name": "p",
+                "desc": "Raw byte buffer pointer."
+            },
+            {
+                "name": "s",
+                "desc": "Inclusive start offset."
+            },
+            {
+                "name": "n",
+                "desc": "Byte length (1..8)."
+            }
+        ],
+        "returns": "Packed 64-bit key.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-csvparsechunkworker",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 399,
+        "kind": "func",
+        "name": "csvParseChunkWorker",
+        "signature": "func csvParseChunkWorker(p: Ptr, start: int, end: int, sepByte: int, nc: int, rowStart: int, pColTypes: Ptr, pColPtrs: Ptr, pDictTables: Ptr, dictMask: int) -> int",
+        "summary": "Worker helper parsing an unquoted byte chunk [start, end) directly into pre-allocated typed column buffers in a single left-to-right pass.",
+        "params": [
+            {
+                "name": "p",
+                "desc": "Raw CSV bytes pointer."
+            },
+            {
+                "name": "start",
+                "desc": "Inclusive chunk byte offset."
+            },
+            {
+                "name": "end",
+                "desc": "Exclusive chunk byte offset."
+            },
+            {
+                "name": "sepByte",
+                "desc": "Delimiter ASCII byte."
+            },
+            {
+                "name": "nc",
+                "desc": "Total column count."
+            },
+            {
+                "name": "rowStart",
+                "desc": "Starting output row index for this chunk."
+            },
+            {
+                "name": "pColTypes",
+                "desc": "Int64 array of column dtypes (0=f64, 1=i64, 2=str_dict_u8, 3=bool, -1=skip/unprojected)."
+            },
+            {
+                "name": "pColPtrs",
+                "desc": "Int64 array of destination buffer pointers (fvals/ivals/codes/bvals)."
+            },
+            {
+                "name": "pDictTables",
+                "desc": "Int64 array of read-only seed dictionary hash table pointers for DTYPE_STR columns."
+            },
+            {
+                "name": "dictMask",
+                "desc": "Hash table mask (cap - 1, where each slot is 32 bytes: [off:i64, len:i64, code:i64, key64:i64])."
+            }
+        ],
+        "returns": "Number of rows parsed, or negative error code (-1=null/parse fail, -2=unseen dict string).",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "codec-buildinferredseries",
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 163,
+        "line": 651,
         "kind": "func",
         "name": "buildInferredSeries",
         "signature": "func buildInferredSeries(name: str, cells: List<str>) -> Series",
-        "summary": "Infer the narrowest dtype for a column of raw cell strings and build a typed Series.",
+        "summary": "Infer the narrowest dtype for a column of raw cell strings and build a typed Series (dictionary-encodes low-cardinality strings).",
         "params": [
             {
                 "name": "name",
@@ -3978,11 +5442,63 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "codec-parsedelimitedlegacy",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 746,
+        "kind": "func",
+        "name": "parseDelimitedLegacy",
+        "signature": "func parseDelimitedLegacy(text: str, sep: str) -> DataFrame",
+        "summary": "RFC 4180 fallback parser handling quoted fields, embedded delimiters, and arbitrary null/widening edge cases.",
+        "params": [
+            {
+                "name": "text",
+                "desc": "Full delimited text payload."
+            },
+            {
+                "name": "sep",
+                "desc": "Field separator (\",\" for CSV, \"\\t\" for TSV)."
+            }
+        ],
+        "returns": "Parsed DataFrame.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-parsedelimitedbytesfast",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 789,
+        "kind": "func",
+        "name": "parseDelimitedBytesFast",
+        "signature": "func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataFrame",
+        "summary": "Parallel zero-copy byte-slice delimited parser with optional column projection pushdown.",
+        "params": [
+            {
+                "name": "raw",
+                "desc": "Raw CSV/TSV file bytes."
+            },
+            {
+                "name": "sep",
+                "desc": "Field delimiter string (\",\" or \"\\t\")."
+            },
+            {
+                "name": "keepCols",
+                "desc": "Optional subset of column names to materialize (empty means all columns)."
+            }
+        ],
+        "returns": "Parsed DataFrame.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "codec-parsedelimited",
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 240,
+        "line": 1138,
         "kind": "func",
         "name": "parseDelimited",
         "signature": "func parseDelimited(text: str, sep: str) -> DataFrame",
@@ -4006,7 +5522,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 281,
+        "line": 1147,
         "kind": "func",
         "name": "parseCsv",
         "signature": "func parseCsv(text: str) -> DataFrame",
@@ -4026,11 +5542,11 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 289,
+        "line": 1155,
         "kind": "func",
         "name": "readCsv",
         "signature": "func readCsv(path: str) -> DataFrame",
-        "summary": "Read and parse a CSV file from disk into a typed DataFrame.",
+        "summary": "Read and parse a CSV file from disk into a typed DataFrame using parallel byte-slice parsing.",
         "params": [
             {
                 "name": "path",
@@ -4042,11 +5558,35 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "codec-readcsvprojected",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 1164,
+        "kind": "func",
+        "name": "readCsvProjected",
+        "signature": "func readCsvProjected(path: str, columns: List<str>) -> DataFrame",
+        "summary": "Read and parse only a projected subset of columns from a CSV file (projection pushdown).",
+        "params": [
+            {
+                "name": "path",
+                "desc": "Filesystem path to a .csv file."
+            },
+            {
+                "name": "columns",
+                "desc": "Ordered list of column names to parse and materialize."
+            }
+        ],
+        "returns": "Projected DataFrame.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "codec-dfparsetsv",
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 297,
+        "line": 1172,
         "kind": "func",
         "name": "dfParseTsv",
         "signature": "func dfParseTsv(text: str) -> DataFrame",
@@ -4066,7 +5606,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 305,
+        "line": 1180,
         "kind": "func",
         "name": "readTsv",
         "signature": "func readTsv(path: str) -> DataFrame",
@@ -4086,7 +5626,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 316,
+        "line": 1191,
         "kind": "func",
         "name": "parseCsvOptions",
         "signature": "func parseCsvOptions(text: str, sep: str, hasHeader: bool, skipRows: int) -> DataFrame",
@@ -4118,7 +5658,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 357,
+        "line": 1232,
         "kind": "func",
         "name": "parseJson",
         "signature": "func parseJson(text: str) -> DataFrame",
@@ -4138,7 +5678,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 411,
+        "line": 1286,
         "kind": "func",
         "name": "readJson",
         "signature": "func readJson(path: str) -> DataFrame",
@@ -4158,7 +5698,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 420,
+        "line": 1295,
         "kind": "func",
         "name": "escapeDelimitedField",
         "signature": "func escapeDelimitedField(field: str, sep: str) -> str",
@@ -4182,7 +5722,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 432,
+        "line": 1307,
         "kind": "func",
         "name": "formatDelimited",
         "signature": "func formatDelimited(df: DataFrame, sep: str) -> str",
@@ -4206,7 +5746,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 456,
+        "line": 1331,
         "kind": "func",
         "name": "dfToCsv",
         "signature": "func dfToCsv(df: DataFrame) -> str",
@@ -4226,7 +5766,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 464,
+        "line": 1339,
         "kind": "func",
         "name": "writeCsv",
         "signature": "func writeCsv(path: str, df: DataFrame) -> nil",
@@ -4250,7 +5790,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 472,
+        "line": 1347,
         "kind": "func",
         "name": "dfToTsv",
         "signature": "func dfToTsv(df: DataFrame) -> str",
@@ -4270,7 +5810,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 480,
+        "line": 1355,
         "kind": "func",
         "name": "writeTsv",
         "signature": "func writeTsv(path: str, df: DataFrame) -> nil",
@@ -4294,7 +5834,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 488,
+        "line": 1363,
         "kind": "func",
         "name": "dataEscapeJson",
         "signature": "func dataEscapeJson(s: str) -> str",
@@ -4314,7 +5854,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 496,
+        "line": 1371,
         "kind": "func",
         "name": "dfToJson",
         "signature": "func dfToJson(df: DataFrame) -> str",
@@ -4334,7 +5874,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 528,
+        "line": 1403,
         "kind": "func",
         "name": "dfToJsonl",
         "signature": "func dfToJsonl(df: DataFrame) -> str",
@@ -4354,7 +5894,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 557,
+        "line": 1432,
         "kind": "func",
         "name": "parseJsonl",
         "signature": "func parseJsonl(text: str) -> DataFrame",
@@ -4374,7 +5914,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 613,
+        "line": 1488,
         "kind": "func",
         "name": "readJsonl",
         "signature": "func readJsonl(path: str) -> DataFrame",
@@ -4394,7 +5934,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 621,
+        "line": 1496,
         "kind": "func",
         "name": "writeJsonl",
         "signature": "func writeJsonl(path: str, df: DataFrame) -> nil",
@@ -4414,15 +5954,187 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "codec-updfdecodenumericworker",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 1514,
+        "kind": "func",
+        "name": "updfDecodeNumericWorker",
+        "signature": "func updfDecodeNumericWorker(pFile: Ptr, colOff: int, compLen: int, expectedHash: int, kind: int, hasNulls: int, codeWidth: int, nr: int, pValDst: Ptr, pNullDst: Ptr, dictMetaOff: int) -> int",
+        "summary": "Worker helper verifying xxhash64, LZ4-decompressing, and unpacking a single UPDF v2 numeric/bool/dict-codes column block.",
+        "params": [
+            {
+                "name": "pFile",
+                "desc": "Raw file pointer."
+            },
+            {
+                "name": "colOff",
+                "desc": "Byte offset of compressed column block."
+            },
+            {
+                "name": "compLen",
+                "desc": "Compressed byte length."
+            },
+            {
+                "name": "expectedHash",
+                "desc": "Expected xxhash64 of compressed block."
+            },
+            {
+                "name": "kind",
+                "desc": "Column storage tag (0=f64, 1=i64, 3=bool, 4=str_dict, 5=i32_packed)."
+            },
+            {
+                "name": "hasNulls",
+                "desc": "1 when validity bitmap precedes values, 0 otherwise."
+            },
+            {
+                "name": "codeWidth",
+                "desc": "Code width (1 or 4) for str_dict columns."
+            },
+            {
+                "name": "nr",
+                "desc": "Row count."
+            },
+            {
+                "name": "pValDst",
+                "desc": "Destination buffer pointer for column values (or codes)."
+            },
+            {
+                "name": "pNullDst",
+                "desc": "Destination List<bool> pointer when hasNulls == 1."
+            },
+            {
+                "name": "dictMetaOff",
+                "desc": "Output byte offset within decompressed block where dict metadata ends (ignored when kind != 4)."
+            }
+        ],
+        "returns": "1 on success, negative error code on hash mismatch or corruption.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-updfpackcolumn",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 1560,
+        "kind": "func",
+        "name": "updfPackColumn",
+        "signature": "func updfPackColumn(col: Series, outMeta: Ptr) -> Bytes",
+        "summary": "Encode a single Series column into an uncompressed UPDF v2 column block.",
+        "params": [
+            {
+                "name": "col",
+                "desc": "Source Series."
+            },
+            {
+                "name": "outMeta",
+                "desc": "Pointer to 3 int64 metadata slots: [0]=kind, [1]=hasNulls, [2]=codeWidth."
+            }
+        ],
+        "returns": "Uncompressed column block Bytes.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-updfdecodestripeworker",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 1736,
+        "kind": "func",
+        "name": "updfDecodeStripeWorker",
+        "signature": "func updfDecodeStripeWorker(pFile: Ptr, stripeOff: int, stripeLen: int, expectedHash: int, rowStart: int, rowCount: int, nc: int, pColDesc: Ptr) -> int",
+        "summary": "Worker helper verifying xxhash64, LZ4-decompressing a single stripe payload, and unpacking all columns into destination buffers.",
+        "params": [
+            {
+                "name": "pFile",
+                "desc": "Raw file pointer."
+            },
+            {
+                "name": "stripeOff",
+                "desc": "Byte offset of stripe payload in file."
+            },
+            {
+                "name": "stripeLen",
+                "desc": "Total byte length of stripe payload."
+            },
+            {
+                "name": "expectedHash",
+                "desc": "Expected xxhash64 of stripe payload."
+            },
+            {
+                "name": "rowStart",
+                "desc": "Starting global row index of this stripe."
+            },
+            {
+                "name": "rowCount",
+                "desc": "Number of rows in this stripe."
+            },
+            {
+                "name": "nc",
+                "desc": "Column count."
+            },
+            {
+                "name": "pColDesc",
+                "desc": "Column descriptor array (nc * 24 bytes: [kind:i64, codeWidth:i64, pDst:Ptr])."
+            }
+        ],
+        "returns": "1 on success, negative on checksum mismatch.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-encodeupdfstriped",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 1779,
+        "kind": "func",
+        "name": "encodeUpdfStriped",
+        "signature": "func encodeUpdfStriped(df: DataFrame) -> Bytes",
+        "summary": "Encode a large dense DataFrame into UPDF v3 striped parallel columnar format (\"UPD3\").",
+        "params": [
+            {
+                "name": "df",
+                "desc": "Input DataFrame (nr >= 32768, all dense non-null columns)."
+            }
+        ],
+        "returns": "Encoded UPDF v3 Bytes.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "codec-decodeupdfstriped",
+        "module": "codec",
+        "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
+        "file": "src/codec.up",
+        "line": 1952,
+        "kind": "func",
+        "name": "decodeUpdfStriped",
+        "signature": "func decodeUpdfStriped(data: Bytes) -> DataFrame",
+        "summary": "Decode a UPDF v3 (\"UPD3\") striped parallel columnar container with parallel xxhash64 + LZ4 verification.",
+        "params": [
+            {
+                "name": "data",
+                "desc": "Binary .updf payload starting with \"UPD3\"."
+            }
+        ],
+        "returns": "Decoded DataFrame.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "codec-encodeupdf",
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 629,
+        "line": 2097,
         "kind": "func",
         "name": "encodeUpdf",
         "signature": "func encodeUpdf(df: DataFrame) -> Bytes",
-        "summary": "Encode a DataFrame into a compressed binary .updf container (UPDF magic + CRC32 + zlib).",
+        "summary": "Encode a DataFrame into a native binary columnar .updf container (uses striped parallel UPDF v3 for large dense tables, UPDF v2 otherwise).",
         "params": [
             {
                 "name": "df",
@@ -4438,11 +6150,11 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 651,
+        "line": 2189,
         "kind": "func",
         "name": "decodeUpdf",
         "signature": "func decodeUpdf(data: Bytes) -> DataFrame",
-        "summary": "Decode a compressed binary .updf container back into a typed DataFrame with CRC32 verification.",
+        "summary": "Decode a UPDF v2 or legacy UPDF v1 binary container back into a typed DataFrame with integrity verification.",
         "params": [
             {
                 "name": "data",
@@ -4458,11 +6170,11 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 673,
+        "line": 2475,
         "kind": "func",
         "name": "writeUpdf",
         "signature": "func writeUpdf(path: str, df: DataFrame) -> nil",
-        "summary": "Write a DataFrame to a compressed .updf file on disk.",
+        "summary": "Write a DataFrame to a compressed UPDF v2 file on disk.",
         "params": [
             {
                 "name": "path",
@@ -4482,7 +6194,7 @@ export const REFERENCE_ITEMS = [
         "module": "codec",
         "moduleTitle": "CSV, TSV, JSON, JSONL, and .updf I/O",
         "file": "src/codec.up",
-        "line": 681,
+        "line": 2483,
         "kind": "func",
         "name": "readUpdf",
         "signature": "func readUpdf(path: str) -> DataFrame",
@@ -4618,11 +6330,56 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
-        "id": "lazy-lazyop",
+        "id": "lazy-lazy_filter_between",
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
         "line": 34,
+        "kind": "const",
+        "name": "LAZY_FILTER_BETWEEN",
+        "signature": "const LAZY_FILTER_BETWEEN: int = 9",
+        "summary": "Lazy plan operation: filter numeric column within inclusive [lo, hi].",
+        "params": [],
+        "returns": "",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "lazy-lazy_sort_multi",
+        "module": "lazy",
+        "moduleTitle": "Lazy Query Planner and Partitioned Frames",
+        "file": "src/lazy.up",
+        "line": 37,
+        "kind": "const",
+        "name": "LAZY_SORT_MULTI",
+        "signature": "const LAZY_SORT_MULTI: int = 10",
+        "summary": "Lazy plan operation: multi-key sort.",
+        "params": [],
+        "returns": "",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "lazy-lazy_groupby_agg",
+        "module": "lazy",
+        "moduleTitle": "Lazy Query Planner and Partitioned Frames",
+        "file": "src/lazy.up",
+        "line": 40,
+        "kind": "const",
+        "name": "LAZY_GROUPBY_AGG",
+        "signature": "const LAZY_GROUPBY_AGG: int = 11",
+        "summary": "Lazy plan operation: GroupBy multi-metric aggregation.",
+        "params": [],
+        "returns": "",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "lazy-lazyop",
+        "module": "lazy",
+        "moduleTitle": "Lazy Query Planner and Partitioned Frames",
+        "file": "src/lazy.up",
+        "line": 43,
         "kind": "class",
         "name": "LazyOp",
         "signature": "class LazyOp",
@@ -4644,6 +6401,10 @@ export const REFERENCE_ITEMS = [
                 "type": "float"
             },
             {
+                "name": "numVal2",
+                "type": "float"
+            },
+            {
                 "name": "strVal",
                 "type": "str"
             },
@@ -4656,6 +6417,10 @@ export const REFERENCE_ITEMS = [
                 "type": "bool"
             },
             {
+                "name": "ascList",
+                "type": "List<bool>"
+            },
+            {
                 "name": "limitN",
                 "type": "int"
             }
@@ -4666,7 +6431,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 52,
+        "line": 63,
         "kind": "method",
         "name": "LazyOp.init",
         "signature": "func LazyOp.init(kind: int, col: str, numVal: float, strVal: str, colList: List<str>, asc: bool, limitN: int) -> LazyOp",
@@ -4674,7 +6439,7 @@ export const REFERENCE_ITEMS = [
         "params": [
             {
                 "name": "kind",
-                "desc": "Operator tag (LAZY_FILTER_GT .. LAZY_LIMIT)."
+                "desc": "Operator tag (LAZY_FILTER_GT .. LAZY_GROUPBY_AGG)."
             },
             {
                 "name": "col",
@@ -4686,11 +6451,11 @@ export const REFERENCE_ITEMS = [
             },
             {
                 "name": "strVal",
-                "desc": "String predicate value when applicable."
+                "desc": "String predicate value or secondary column name when applicable."
             },
             {
                 "name": "colList",
-                "desc": "Column projection or drop list when applicable."
+                "desc": "Column projection, drop, sort, or metric list when applicable."
             },
             {
                 "name": "asc",
@@ -4710,7 +6475,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 65,
+        "line": 78,
         "kind": "method",
         "name": "LazyOp.describe",
         "signature": "func LazyOp.describe() -> str",
@@ -4725,11 +6490,11 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 101,
+        "line": 139,
         "kind": "class",
         "name": "LazyFrame",
         "signature": "class LazyFrame",
-        "summary": "Deferred tabular query plan supporting predicate pushdown, plan inspection, and collection.",
+        "summary": "Deferred tabular query plan supporting predicate pushdown, projection pushdown, plan inspection, and collection.",
         "params": [],
         "returns": "",
         "example": "",
@@ -4757,7 +6522,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 113,
+        "line": 151,
         "kind": "method",
         "name": "LazyFrame.init",
         "signature": "func LazyFrame.init(sourceDf: DataFrame, sourceCsvPath: str, hasSourceDf: bool, ops: List<LazyOp>) -> LazyFrame",
@@ -4789,7 +6554,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 124,
+        "line": 162,
         "kind": "method",
         "name": "LazyFrame.appendOp",
         "signature": "func LazyFrame.appendOp(op: LazyOp) -> LazyFrame",
@@ -4809,7 +6574,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 136,
+        "line": 174,
         "kind": "method",
         "name": "LazyFrame.filterGt",
         "signature": "func LazyFrame.filterGt(colName: str, threshold: float) -> LazyFrame",
@@ -4833,7 +6598,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 145,
+        "line": 183,
         "kind": "method",
         "name": "LazyFrame.filterGe",
         "signature": "func LazyFrame.filterGe(colName: str, threshold: float) -> LazyFrame",
@@ -4857,7 +6622,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 154,
+        "line": 192,
         "kind": "method",
         "name": "LazyFrame.filterLt",
         "signature": "func LazyFrame.filterLt(colName: str, threshold: float) -> LazyFrame",
@@ -4881,7 +6646,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 163,
+        "line": 201,
         "kind": "method",
         "name": "LazyFrame.filterEqStr",
         "signature": "func LazyFrame.filterEqStr(colName: str, value: str) -> LazyFrame",
@@ -4901,11 +6666,39 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "lazy-lazyframe-filterbetween",
+        "module": "lazy",
+        "moduleTitle": "Lazy Query Planner and Partitioned Frames",
+        "file": "src/lazy.up",
+        "line": 211,
+        "kind": "method",
+        "name": "LazyFrame.filterBetween",
+        "signature": "func LazyFrame.filterBetween(colName: str, lo: float, hi: float) -> LazyFrame",
+        "summary": "Queue an inclusive range predicate lo <= colName <= hi.",
+        "params": [
+            {
+                "name": "colName",
+                "desc": "Target numeric column."
+            },
+            {
+                "name": "lo",
+                "desc": "Inclusive lower bound."
+            },
+            {
+                "name": "hi",
+                "desc": "Inclusive upper bound."
+            }
+        ],
+        "returns": "Updated LazyFrame.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "lazy-lazyframe-select",
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 171,
+        "line": 221,
         "kind": "method",
         "name": "LazyFrame.select",
         "signature": "func LazyFrame.select(cols: List<str>) -> LazyFrame",
@@ -4925,7 +6718,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 179,
+        "line": 229,
         "kind": "method",
         "name": "LazyFrame.dropCols",
         "signature": "func LazyFrame.dropCols(cols: List<str>) -> LazyFrame",
@@ -4945,7 +6738,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 188,
+        "line": 238,
         "kind": "method",
         "name": "LazyFrame.sortBy",
         "signature": "func LazyFrame.sortBy(colName: str, ascending: bool) -> LazyFrame",
@@ -4965,11 +6758,63 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "lazy-lazyframe-sortbymulti",
+        "module": "lazy",
+        "moduleTitle": "Lazy Query Planner and Partitioned Frames",
+        "file": "src/lazy.up",
+        "line": 247,
+        "kind": "method",
+        "name": "LazyFrame.sortByMulti",
+        "signature": "func LazyFrame.sortByMulti(colNames: List<str>, ascendingList: List<bool>) -> LazyFrame",
+        "summary": "Queue a multi-key sort.",
+        "params": [
+            {
+                "name": "colNames",
+                "desc": "Ordered list of sort key column names."
+            },
+            {
+                "name": "ascendingList",
+                "desc": "Per-column ascending flags."
+            }
+        ],
+        "returns": "Updated LazyFrame.",
+        "example": "",
+        "fields": []
+    },
+    {
+        "id": "lazy-lazyframe-groupbyagg",
+        "module": "lazy",
+        "moduleTitle": "Lazy Query Planner and Partitioned Frames",
+        "file": "src/lazy.up",
+        "line": 259,
+        "kind": "method",
+        "name": "LazyFrame.groupByAgg",
+        "signature": "func LazyFrame.groupByAgg(keyCol: str, valCol: str, metrics: List<str>) -> LazyFrame",
+        "summary": "Queue a GroupBy multi-metric aggregation (enables automatic projection pushdown of unused columns).",
+        "params": [
+            {
+                "name": "keyCol",
+                "desc": "Grouping key column."
+            },
+            {
+                "name": "valCol",
+                "desc": "Numeric value column to aggregate."
+            },
+            {
+                "name": "metrics",
+                "desc": "Metric names (\"count\", \"sum\", \"mean\", \"min\", \"max\", \"std\", \"median\")."
+            }
+        ],
+        "returns": "Updated LazyFrame.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "lazy-lazyframe-limit",
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 196,
+        "line": 267,
         "kind": "method",
         "name": "LazyFrame.limit",
         "signature": "func LazyFrame.limit(k: int) -> LazyFrame",
@@ -4985,15 +6830,30 @@ export const REFERENCE_ITEMS = [
         "fields": []
     },
     {
+        "id": "lazy-lazyframe-pushedprojection",
+        "module": "lazy",
+        "moduleTitle": "Lazy Query Planner and Partitioned Frames",
+        "file": "src/lazy.up",
+        "line": 274,
+        "kind": "method",
+        "name": "LazyFrame.pushedProjection",
+        "signature": "func LazyFrame.pushedProjection() -> List<str>",
+        "summary": "Compute minimal source columns required by the query plan (returns empty list when all columns are needed).",
+        "params": [],
+        "returns": "List of required source column names for projection pushdown, or empty list if full scan required.",
+        "example": "",
+        "fields": []
+    },
+    {
         "id": "lazy-lazyframe-optimizedops",
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 203,
+        "line": 313,
         "kind": "method",
         "name": "LazyFrame.optimizedOps",
         "signature": "func LazyFrame.optimizedOps() -> List<LazyOp>",
-        "summary": "Optimize the operator queue by pushing filter predicates ahead of sorts and projections where safe.",
+        "summary": "Optimize the operator queue by pushing pre-aggregation filter predicates ahead of sorts and projections where safe.",
         "params": [],
         "returns": "Optimized operator list.",
         "example": "",
@@ -5004,7 +6864,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 223,
+        "line": 336,
         "kind": "method",
         "name": "LazyFrame.explain",
         "signature": "func LazyFrame.explain() -> str",
@@ -5019,11 +6879,11 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 240,
+        "line": 362,
         "kind": "method",
         "name": "LazyFrame.collect",
         "signature": "func LazyFrame.collect() -> DataFrame",
-        "summary": "Materialize the optimized query plan into a concrete DataFrame.",
+        "summary": "Materialize the optimized query plan into a concrete DataFrame (applies projection & predicate pushdown).",
         "params": [],
         "returns": "Executed DataFrame result.",
         "example": "",
@@ -5034,7 +6894,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 265,
+        "line": 397,
         "kind": "func",
         "name": "scanFrame",
         "signature": "func scanFrame(df: DataFrame) -> LazyFrame",
@@ -5054,11 +6914,11 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 273,
+        "line": 405,
         "kind": "func",
         "name": "scanCsv",
         "signature": "func scanCsv(path: str) -> LazyFrame",
-        "summary": "Create a LazyFrame that scans a CSV file from disk upon collect().",
+        "summary": "Create a LazyFrame that scans a CSV file from disk upon collect() with projection pushdown.",
         "params": [
             {
                 "name": "path",
@@ -5074,7 +6934,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 283,
+        "line": 415,
         "kind": "func",
         "name": "partPtrSum",
         "signature": "func partPtrSum(pv: Ptr, start: int, end: int) -> float",
@@ -5102,7 +6962,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 297,
+        "line": 429,
         "kind": "func",
         "name": "partCsvFilterGt",
         "signature": "func partCsvFilterGt(csvPayload: str, colName: str, threshold: float) -> str",
@@ -5130,7 +6990,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 309,
+        "line": 441,
         "kind": "func",
         "name": "partCsvGroupSum",
         "signature": "func partCsvGroupSum(csvPayload: str, keyCol: str, valCol: str) -> str",
@@ -5158,7 +7018,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 316,
+        "line": 448,
         "kind": "class",
         "name": "PartitionedFrame",
         "signature": "class PartitionedFrame",
@@ -5178,7 +7038,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 322,
+        "line": 454,
         "kind": "method",
         "name": "PartitionedFrame.init",
         "signature": "func PartitionedFrame.init(partitions: List<DataFrame>) -> PartitionedFrame",
@@ -5198,7 +7058,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 329,
+        "line": 461,
         "kind": "method",
         "name": "PartitionedFrame.npartitions",
         "signature": "func PartitionedFrame.npartitions() -> int",
@@ -5213,7 +7073,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 337,
+        "line": 469,
         "kind": "method",
         "name": "PartitionedFrame.partition",
         "signature": "func PartitionedFrame.partition(idx: int) -> DataFrame",
@@ -5233,7 +7093,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 344,
+        "line": 476,
         "kind": "method",
         "name": "PartitionedFrame.nrows",
         "signature": "func PartitionedFrame.nrows() -> int",
@@ -5248,7 +7108,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 355,
+        "line": 487,
         "kind": "method",
         "name": "PartitionedFrame.filterGtPar",
         "signature": "func PartitionedFrame.filterGtPar(colName: str, threshold: float) -> PartitionedFrame",
@@ -5272,7 +7132,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 372,
+        "line": 504,
         "kind": "method",
         "name": "PartitionedFrame.sumPar",
         "signature": "func PartitionedFrame.sumPar(colName: str) -> float",
@@ -5292,7 +7152,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 412,
+        "line": 544,
         "kind": "method",
         "name": "PartitionedFrame.meanPar",
         "signature": "func PartitionedFrame.meanPar(colName: str) -> float",
@@ -5312,7 +7172,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 430,
+        "line": 562,
         "kind": "method",
         "name": "PartitionedFrame.groupBySumPar",
         "signature": "func PartitionedFrame.groupBySumPar(keyCol: str, valCol: str) -> DataFrame",
@@ -5336,7 +7196,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 452,
+        "line": 584,
         "kind": "method",
         "name": "PartitionedFrame.compute",
         "signature": "func PartitionedFrame.compute() -> DataFrame",
@@ -5351,7 +7211,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 469,
+        "line": 601,
         "kind": "func",
         "name": "dfPartitionSlice",
         "signature": "func dfPartitionSlice(df: DataFrame, start: int, end: int) -> DataFrame",
@@ -5379,7 +7239,7 @@ export const REFERENCE_ITEMS = [
         "module": "lazy",
         "moduleTitle": "Lazy Query Planner and Partitioned Frames",
         "file": "src/lazy.up",
-        "line": 478,
+        "line": 610,
         "kind": "func",
         "name": "dfPartition",
         "signature": "func dfPartition(df: DataFrame, npartitions: int) -> PartitionedFrame",

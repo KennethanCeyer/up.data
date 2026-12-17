@@ -1,18 +1,18 @@
 # up.data API Reference
 
-Complete API reference for `up.data` covering 254 exported symbols across 8 modules.
+Complete API reference for `up.data` covering 314 exported symbols across 8 modules.
 
 ## Modules
 
 | Module | Source | Symbols | Description |
 | --- | --- | ---: | --- |
 | [Package Entry Point](#mod) | `src/mod.up` | 1 | Unified re-export of all up.data subsystems and package version metadata. |
-| [Typed Series](#series) | `src/series.up` | 102 | Columnar vectors with null masks, arithmetic, statistics, string ops, rolling windows, and sorting. |
-| [DataFrame](#dataframe) | `src/dataframe.up` | 55 | Tabular container supporting selection, filtering, sorting, melting, pivoting, correlation, and parallel upflow reductions. |
-| [GroupBy Aggregations](#groupby) | `src/groupby.up` | 17 | Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, and multi-metric summary). |
-| [Relational Hash Joins](#join) | `src/join.up` | 3 | Inner, left, right, outer, semi, anti, and cross joins with automatic column collision suffixes. |
-| [CSV, TSV, JSON, JSONL, and .updf I/O](#codec) | `src/codec.up` | 30 | RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files. |
-| [Lazy Query Planner and Partitioned Frames](#lazy) | `src/lazy.up` | 42 | Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame parallel reductions via upflow. |
+| [Typed Series](#series) | `src/series.up` | 120 | Columnar vectors with null masks, arithmetic, statistics, string ops, rolling windows, and sorting. |
+| [DataFrame](#dataframe) | `src/dataframe.up` | 65 | Tabular container supporting selection, filtering, sorting, melting, pivoting, correlation, and parallel upflow reductions. |
+| [GroupBy Aggregations](#groupby) | `src/groupby.up` | 22 | Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, and multi-metric summary). |
+| [Relational Hash Joins](#join) | `src/join.up` | 6 | Inner, left, right, outer, semi, anti, and cross joins with automatic column collision suffixes. |
+| [CSV, TSV, JSON, JSONL, and .updf I/O](#codec) | `src/codec.up` | 47 | RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files. |
+| [Lazy Query Planner and Partitioned Frames](#lazy) | `src/lazy.up` | 49 | Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame parallel reductions via upflow. |
 | [Terminal & upnote Display](#terminal) | `src/terminal.up` | 4 | Unicode box-drawing terminal table renderer and upnote structured MIME serializer. |
 
 <a id="mod"></a>
@@ -67,6 +67,16 @@ const DTYPE_BOOL: int = 3
 
 Data type identifier for boolean Series.
 
+### `dataThreadCount`
+
+```up
+func dataThreadCount() -> int
+```
+
+Return the configured worker thread count for parallel columnar kernels (UPDATA_THREADS or default 8).
+
+Returns: Number of worker threads (>= 1, capped at 16).
+
 ### `dtypeName`
 
 ```up
@@ -94,17 +104,132 @@ Parameters:
 
 Returns: Formatted string representation.
 
+### `dataFloatBitsToSortKey`
+
+```up
+func dataFloatBitsToSortKey(bits: int, ascending: bool) -> int
+```
+
+Convert raw IEEE-754 float64 bit pattern into a total-order signed int64 sort key.
+
+Parameters:
+- `bits`: Raw 64-bit IEEE-754 representation read as signed int64.
+- `ascending`: Sort ascending when true, descending when false.
+
+Returns: Order-preserving signed int64 key.
+
+### `dataRadixSortPairsPtr`
+
+```up
+func dataRadixSortPairsPtr(kSrc: Ptr, iSrc: Ptr, n: int, outIdx: Ptr) -> nil
+```
+
+Stably sort n (key, index) pairs in place via 8-bit LSD radix sort with xor-diff constant-byte skip optimization.
+
+Parameters:
+- `kSrc`: Input signed int64 keys pointer (n * 8 bytes).
+- `iSrc`: Input int64 row indices pointer (n * 8 bytes).
+- `n`: Number of elements to sort.
+- `outIdx`: Output int64 row indices pointer (n * 8 bytes).
+
+### `seriesGatherF64Worker`
+
+```up
+func seriesGatherF64Worker(pSrc: Ptr, pIdx: Ptr, pDst: Ptr, start: int, end: int) -> int
+```
+
+Worker helper gathering f64 values over [start, end) into an output buffer.
+
+Parameters:
+- `pSrc`: Source f64 array pointer.
+- `pIdx`: Row index array pointer (i64).
+- `pDst`: Destination f64 array pointer.
+- `start`: Inclusive start index.
+- `end`: Exclusive end index.
+
+Returns: Number of elements gathered.
+
+### `seriesGatherI64Worker`
+
+```up
+func seriesGatherI64Worker(pSrc: Ptr, pIdx: Ptr, pDst: Ptr, start: int, end: int) -> int
+```
+
+Worker helper gathering i64 values over [start, end) into an output buffer.
+
+Parameters:
+- `pSrc`: Source i64 array pointer.
+- `pIdx`: Row index array pointer (i64).
+- `pDst`: Destination i64 array pointer.
+- `start`: Inclusive start index.
+- `end`: Exclusive end index.
+
+Returns: Number of elements gathered.
+
+### `seriesGatherU8Worker`
+
+```up
+func seriesGatherU8Worker(pSrc: Ptr, pIdx: Ptr, pDst: Ptr, start: int, end: int) -> int
+```
+
+Worker helper gathering u8 dictionary codes over [start, end) into an output Bytes buffer.
+
+Parameters:
+- `pSrc`: Source u8 codes pointer.
+- `pIdx`: Row index array pointer (i64).
+- `pDst`: Destination u8 codes pointer.
+- `start`: Inclusive start index.
+- `end`: Exclusive end index.
+
+Returns: Number of codes gathered.
+
+### `seriesGatherI32Worker`
+
+```up
+func seriesGatherI32Worker(pSrc: Ptr, pIdx: Ptr, pDst: Ptr, start: int, end: int) -> int
+```
+
+Worker helper gathering i32 dictionary codes over [start, end) into an output Bytes buffer.
+
+Parameters:
+- `pSrc`: Source i32 codes pointer.
+- `pIdx`: Row index array pointer (i64).
+- `pDst`: Destination i32 codes pointer.
+- `start`: Inclusive start index.
+- `end`: Exclusive end index.
+
+Returns: Number of codes gathered.
+
+### `seriesRollingF64Worker`
+
+```up
+func seriesRollingF64Worker(pSrc: Ptr, pDst: Ptr, pValid: Ptr, start: int, end: int, window: int, scale: float) -> int
+```
+
+Worker helper computing exact trailing rolling sum or mean over [start, end) for non-null f64 input.
+
+Parameters:
+- `pSrc`: Source f64 pointer.
+- `pDst`: Destination f64 pointer.
+- `pValid`: Destination valid bitmap pointer (List<bool> i64 slots).
+- `start`: Inclusive start row (>= window - 1).
+- `end`: Exclusive end row.
+- `window`: Window width (>= 1).
+- `scale`: Multiplier applied to window sum (1.0 for sum, 1.0 / window for mean).
+
+Returns: Number of rows written.
+
 ### `dataArgsortFloat`
 
 ```up
 func dataArgsortFloat(vals: List<float>, valid: List<bool>, ascending: bool) -> List<int>
 ```
 
-In-place mergesort of row indices using float64 keys and null-last ordering.
+Stable O(n) radix argsort of row indices using float64 keys and null-last ordering.
 
 Parameters:
 - `vals`: Float64 sort keys.
-- `valid`: Validity mask aligned with vals.
+- `valid`: Validity mask aligned with vals (empty means all valid).
 - `ascending`: Sort ascending when true, descending when false.
 
 Returns: Permutation list of row indices.
@@ -129,11 +254,11 @@ Returns: Negative if a < b, 0 if equal, positive if a > b.
 func dataArgsortInt(vals: List<int>, valid: List<bool>, ascending: bool) -> List<int>
 ```
 
-In-place mergesort of row indices using integer keys and null-last ordering.
+Stable O(n) radix argsort of row indices using integer keys and null-last ordering.
 
 Parameters:
 - `vals`: Integer sort keys.
-- `valid`: Validity mask aligned with vals.
+- `valid`: Validity mask aligned with vals (empty means all valid).
 - `ascending`: Sort ascending when true, descending when false.
 
 Returns: Permutation list of row indices.
@@ -153,17 +278,50 @@ Parameters:
 
 Returns: Permutation list of row indices.
 
+### `dataDictRanks`
+
+```up
+func dataDictRanks(dict: List<str>, ascending: bool) -> List<int>
+```
+
+Compute sorted rank mapping for a string dictionary (code -> ascending or descending rank).
+
+Parameters:
+- `dict`: Dictionary of distinct strings.
+- `ascending`: True for ascending lexicographic rank, false for descending.
+
+Returns: List of integer ranks aligned with dict indices.
+
+### `dataArgsortDict`
+
+```up
+func dataArgsortDict(dict: List<str>, codes: Bytes, codeWidth: int, n: int, allValid: bool, valid: List<bool>, ascending: bool) -> List<int>
+```
+
+O(n) counting sort argsort for dictionary-encoded string Series (nulls placed last).
+
+Parameters:
+- `dict`: String dictionary.
+- `codes`: Packed u8 or i32 dictionary codes.
+- `codeWidth`: Code width in bytes (1 or 4).
+- `n`: Row count.
+- `allValid`: True when column has no nulls.
+- `valid`: Validity mask when allValid is false.
+- `ascending`: Sort ascending when true, descending when false.
+
+Returns: Permutation list of row indices.
+
 ### `dataArgsortStr`
 
 ```up
 func dataArgsortStr(vals: List<str>, valid: List<bool>, ascending: bool) -> List<int>
 ```
 
-In-place mergesort of row indices using string keys and null-last ordering (uses dictionary rank acceleration for low-cardinality columns).
+In-place argsort of row indices using string keys and null-last ordering (uses dictionary rank acceleration for low-cardinality columns).
 
 Parameters:
 - `vals`: String sort keys.
-- `valid`: Validity mask aligned with vals.
+- `valid`: Validity mask aligned with vals (empty means all valid).
 - `ascending`: Sort ascending when true, descending when false.
 
 Returns: Permutation list of row indices.
@@ -238,7 +396,7 @@ Parameters:
 class Series
 ```
 
-Typed columnar vector with null validity bitmap, arithmetic ops, string ops, and rolling windows.
+Typed columnar vector with null validity bitmap, optional dictionary string encoding, arithmetic ops, string ops, and window functions.
 
 Fields:
 - `name: str`
@@ -248,6 +406,12 @@ Fields:
 - `svals: List<str>`
 - `bvals: List<bool>`
 - `valid: List<bool>`
+- `nrows: int`
+- `allValid: bool`
+- `isDict: bool`
+- `dict: List<str>`
+- `codes: Bytes`
+- `codeWidth: int`
 
 ### `Series.init`
 
@@ -275,6 +439,32 @@ func Series.len() -> int
 Return the number of elements in the Series.
 
 Returns: Element count including nulls.
+
+### `Series.isValidAt`
+
+```up
+func Series.isValidAt(i: int) -> bool
+```
+
+Check whether element i is non-null (fast path avoids validity bitmap when allValid is true).
+
+Parameters:
+- `i`: Zero-based element index.
+
+Returns: True if valid (non-null).
+
+### `Series.dictCodeAt`
+
+```up
+func Series.dictCodeAt(i: int) -> int
+```
+
+Read dictionary code for row i when isDict is true.
+
+Parameters:
+- `i`: Zero-based element index.
+
+Returns: Dictionary code index.
 
 ### `Series.isNull`
 
@@ -310,7 +500,7 @@ Return a copy of the Series with a new name.
 Parameters:
 - `newName`: Replacement Series name.
 
-Returns: Renamed Series sharing values cleanly.
+Returns: Renamed Series sharing buffers in O(1).
 
 ### `Series.atFloat`
 
@@ -383,6 +573,21 @@ func Series.toStrList() -> List<str>
 Extract all elements as a string list.
 
 Returns: String list aligned with this Series.
+
+### `Series.takePtr`
+
+```up
+func Series.takePtr(pIdx: Ptr, n: int, allNonNeg: bool) -> Series
+```
+
+Gather elements using a raw int64 row index pointer (supports parallel fast paths for dense non-null columns).
+
+Parameters:
+- `pIdx`: Raw pointer to n int64 row indices.
+- `n`: Number of rows to gather.
+- `allNonNeg`: True when caller guarantees every index in pIdx is in [0, this.nrows).
+
+Returns: Gathered Series preserving name, dtype, and dictionary encoding.
 
 ### `Series.take`
 
@@ -686,16 +891,35 @@ Compute running cumulative sum while skipping nulls.
 
 Returns: Float64 cumulative sum Series.
 
+### `Series.expandingSum`
+
+```up
+func Series.expandingSum() -> Series
+```
+
+Compute expanding (prefix) sum over all observations up to each index i.
+
+Returns: Float64 expanding sum Series.
+
+### `Series.expandingMean`
+
+```up
+func Series.expandingMean() -> Series
+```
+
+Compute expanding (prefix) arithmetic mean over all valid observations up to each index i.
+
+Returns: Float64 expanding mean Series.
+
 ### `Series.rollingMean`
 
 ```up
 func Series.rollingMean(window: int) -> Series
 ```
 
-Compute trailing moving average over a fixed window size. Compute trailing rolling arithmetic mean over a fixed window size in O(n) time.
+Compute trailing rolling arithmetic mean over a fixed window size in O(n) time (parallelized for large vectors).
 
 Parameters:
-- `window`: Window width (>= 1).
 - `window`: Window width (>= 1).
 
 Returns: Float64 Series of rolling means.
@@ -706,7 +930,7 @@ Returns: Float64 Series of rolling means.
 func Series.rollingSum(window: int) -> Series
 ```
 
-Compute trailing rolling sum over a fixed window size in O(n) time.
+Compute trailing rolling sum over a fixed window size in O(n) time (parallelized for large vectors).
 
 Parameters:
 - `window`: Window width (>= 1).
@@ -719,7 +943,7 @@ Returns: Float64 Series of window sums.
 func Series.rollingStd(window: int) -> Series
 ```
 
-Compute trailing rolling sample standard deviation over a fixed window size.
+Compute trailing rolling sample standard deviation over a fixed window size in O(n) time.
 
 Parameters:
 - `window`: Window width (>= 2).
@@ -924,7 +1148,7 @@ Returns: Cumulative product float64 Series.
 func Series.rollingMin(window: int) -> Series
 ```
 
-Compute rolling window minimum over a trailing window of size window.
+Compute rolling window minimum over a trailing window of size window in O(n) time via monotonic deque.
 
 Parameters:
 - `window`: Window length (>= 1).
@@ -937,7 +1161,7 @@ Returns: Rolling minimum float64 Series.
 func Series.rollingMax(window: int) -> Series
 ```
 
-Compute rolling window maximum over a trailing window of size window.
+Compute rolling window maximum over a trailing window of size window in O(n) time via monotonic deque.
 
 Parameters:
 - `window`: Window length (>= 1).
@@ -970,6 +1194,19 @@ Parameters:
 - `dense`: Use consecutive dense ranks (1, 1, 2) when true, competition ranks (1, 1, 3) when false.
 
 Returns: Float64 Series containing ranks.
+
+### `Series.pctRank`
+
+```up
+func Series.pctRank(ascending: bool) -> Series
+```
+
+Compute fractional percentile ranks in (0, 1] for non-null entries.
+
+Parameters:
+- `ascending`: Rank smallest first when true, largest first when false.
+
+Returns: Float64 Series of percentile ranks.
 
 ### `Series.zscore`
 
@@ -1122,7 +1359,7 @@ Returns: Sliced string Series.
 func seriesFloat(name: str, vals: List<float>) -> Series
 ```
 
-Create a non-null float64 Series.
+Create a non-null float64 Series (zero-overhead omitted validity bitmap).
 
 Parameters:
 - `name`: Column name.
@@ -1151,7 +1388,7 @@ Returns: Nullable float64 Series.
 func seriesInt(name: str, vals: List<int>) -> Series
 ```
 
-Create a non-null int64 Series.
+Create a non-null int64 Series (zero-overhead omitted validity bitmap).
 
 Parameters:
 - `name`: Column name.
@@ -1165,13 +1402,47 @@ Returns: Constructed int64 Series.
 func seriesStr(name: str, vals: List<str>) -> Series
 ```
 
-Create a non-null string Series.
+Create a non-null string Series (zero-overhead omitted validity bitmap).
 
 Parameters:
 - `name`: Column name.
 - `vals`: String data values.
 
 Returns: Constructed string Series.
+
+### `seriesDictStr`
+
+```up
+func seriesDictStr(name: str, dict: List<str>, codes: Bytes, codeWidth: int, nrows: int) -> Series
+```
+
+Create a non-null dictionary-encoded string Series backed by packed u8 or i32 codes.
+
+Parameters:
+- `name`: Column name.
+- `dict`: Unique string dictionary.
+- `codes`: Packed code bytes (u8 when codeWidth == 1, i32 when codeWidth == 4).
+- `codeWidth`: Byte width per code (1 or 4).
+- `nrows`: Number of rows.
+
+Returns: Dictionary-encoded string Series.
+
+### `seriesNullableDictStr`
+
+```up
+func seriesNullableDictStr(name: str, dict: List<str>, codes: Bytes, codeWidth: int, valid: List<bool>) -> Series
+```
+
+Create a nullable dictionary-encoded string Series backed by packed codes and explicit validity mask.
+
+Parameters:
+- `name`: Column name.
+- `dict`: Unique string dictionary.
+- `codes`: Packed code bytes (u8 when codeWidth == 1, i32 when codeWidth == 4).
+- `codeWidth`: Byte width per code (1 or 4).
+- `valid`: Validity mask aligned with nrows.
+
+Returns: Nullable dictionary-encoded string Series.
 
 ### `seriesNullableStr`
 
@@ -1194,7 +1465,7 @@ Returns: Nullable string Series.
 func seriesBool(name: str, vals: List<bool>) -> Series
 ```
 
-Create a non-null boolean Series.
+Create a non-null boolean Series (zero-overhead omitted validity bitmap).
 
 Parameters:
 - `name`: Column name.
@@ -1297,6 +1568,38 @@ Returns: Pearson r in [-1, 1] (0.0 when degenerate).
 
 Tabular container supporting selection, filtering, sorting, melting, pivoting, correlation, and parallel upflow reductions.
 
+### `dfSliceCol`
+
+```up
+func dfSliceCol(col: Series, start: int, end: int) -> Series
+```
+
+Slice a single Series column over [start, end).
+
+Parameters:
+- `col`: Input Series.
+- `start`: Inclusive start row.
+- `end`: Exclusive end row.
+
+Returns: Sliced Series.
+
+### `dfGatherMultiWorker`
+
+```up
+func dfGatherMultiWorker(pDesc: Ptr, nc: int, pIdx: Ptr, start: int, end: int) -> int
+```
+
+Worker helper gathering multiple dense columns over [start, end) in a single thread launch.
+
+Parameters:
+- `pDesc`: Column descriptor table (nc * 24 bytes: [kind:i64, pSrc:Ptr, pDst:Ptr], kind 0=8B, 1=u8, 2=i32).
+- `nc`: Number of columns.
+- `pIdx`: Row index array pointer (i64).
+- `start`: Inclusive start output row.
+- `end`: Exclusive end output row.
+
+Returns: Number of rows gathered.
+
 ### `dfChunkSumPtr`
 
 ```up
@@ -1311,6 +1614,113 @@ Parameters:
 - `end`: Exclusive end row index.
 
 Returns: Partial sum over the slice.
+
+### `dfFilterFloatCountWorker`
+
+```up
+func dfFilterFloatCountWorker(pf: Ptr, start: int, end: int, op: int, threshold: float) -> int
+```
+
+Worker helper counting rows matching a float comparison over [start, end).
+
+Parameters:
+- `pf`: Source float64 pointer.
+- `start`: Inclusive start row.
+- `end`: Exclusive end row.
+- `op`: Comparison mode: 1 for >, 2 for >=, 3 for <.
+- `threshold`: Threshold value.
+
+Returns: Number of matching rows in [start, end).
+
+### `dfFilterFloatScatterWorker`
+
+```up
+func dfFilterFloatScatterWorker(pf: Ptr, pOut: Ptr, outOff: int, start: int, end: int, op: int, threshold: float) -> int
+```
+
+Worker helper scattering matching row indices for a float comparison over [start, end).
+
+Parameters:
+- `pf`: Source float64 pointer.
+- `pOut`: Destination int64 row index pointer.
+- `outOff`: Starting write offset in pOut (element index).
+- `start`: Inclusive start row.
+- `end`: Exclusive end row.
+- `op`: Comparison mode: 1 for >, 2 for >=, 3 for <.
+- `threshold`: Threshold value.
+
+Returns: Number of indices written.
+
+### `dfSortBucketFloatWorker`
+
+```up
+func dfSortBucketFloatWorker(pPerm: Ptr, pFvals: Ptr, start: int, end: int, ascending: bool) -> int
+```
+
+Worker helper radix-sorting a single bucket of row indices by a float64 secondary key.
+
+Parameters:
+- `pPerm`: Row index array pointer (sorted in place over [start, end)).
+- `pFvals`: Source float64 column pointer.
+- `start`: Inclusive bucket start offset.
+- `end`: Exclusive bucket end offset.
+- `ascending`: Sort ascending when true, descending when false.
+
+Returns: Number of rows sorted.
+
+### `dfSortBucketIntWorker`
+
+```up
+func dfSortBucketIntWorker(pPerm: Ptr, pIvals: Ptr, start: int, end: int, ascending: bool) -> int
+```
+
+Worker helper radix-sorting a single bucket of row indices by an int64 secondary key.
+
+Parameters:
+- `pPerm`: Row index array pointer (sorted in place over [start, end)).
+- `pIvals`: Source int64 column pointer.
+- `start`: Inclusive bucket start offset.
+- `end`: Exclusive bucket end offset.
+- `ascending`: Sort ascending when true, descending when false.
+
+Returns: Number of rows sorted.
+
+### `dfCountRanksWorker`
+
+```up
+func dfCountRanksWorker(pCodes: Ptr, codeWidth: int, pRank: Ptr, pOutCnt: Ptr, start: int, end: int) -> int
+```
+
+Worker helper counting dictionary ranks over [start, end) for parallel bucket partitioning.
+
+Parameters:
+- `pCodes`: Source dictionary codes pointer.
+- `codeWidth`: Byte width of codes (1 or 4).
+- `pRank`: Rank lookup pointer (code -> sorted rank).
+- `pOutCnt`: Destination per-thread rank count pointer (u * 8 bytes).
+- `start`: Inclusive start row.
+- `end`: Exclusive end row.
+
+Returns: Rows counted.
+
+### `dfScatterRanksWorker`
+
+```up
+func dfScatterRanksWorker(pCodes: Ptr, codeWidth: int, pRank: Ptr, pCurOff: Ptr, pPerm: Ptr, start: int, end: int) -> int
+```
+
+Worker helper scattering row indices into rank buckets over [start, end).
+
+Parameters:
+- `pCodes`: Source dictionary codes pointer.
+- `codeWidth`: Byte width of codes (1 or 4).
+- `pRank`: Rank lookup pointer (code -> sorted rank).
+- `pCurOff`: Mutable per-thread write cursor array (u * 8 bytes).
+- `pPerm`: Destination row permutation array pointer.
+- `start`: Inclusive start row.
+- `end`: Exclusive end row.
+
+Returns: Rows scattered.
 
 ### `DataFrame`
 
@@ -1477,6 +1887,21 @@ Parameters:
 
 Returns: Updated DataFrame.
 
+### `DataFrame.takePtr`
+
+```up
+func DataFrame.takePtr(pIdx: Ptr, n: int, allNonNeg: bool) -> DataFrame
+```
+
+Gather rows using a raw int64 row index pointer (uses single-spawn multi-column parallel gather for dense tables).
+
+Parameters:
+- `pIdx`: Raw pointer to n int64 row indices.
+- `n`: Number of rows to gather.
+- `allNonNeg`: True when caller guarantees every index in pIdx is in [0, nrows).
+
+Returns: Gathered DataFrame.
+
 ### `DataFrame.take`
 
 ```up
@@ -1540,6 +1965,21 @@ Keep only rows where mask[i] is true.
 
 Parameters:
 - `mask`: Boolean row filter mask.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.filterFloatOp`
+
+```up
+func DataFrame.filterFloatOp(colName: str, op: int, threshold: float) -> DataFrame
+```
+
+Internal helper executing parallel float comparisons (1: >, 2: >=, 3: <).
+
+Parameters:
+- `colName`: Target numeric column name.
+- `op`: Comparison mode (1: >, 2: >=, 3: <).
+- `threshold`: Bound value.
 
 Returns: Filtered DataFrame.
 
@@ -1674,7 +2114,7 @@ Returns: Filtered DataFrame containing rows with valid values in colName.
 func DataFrame.sortByMulti(colNames: List<str>, ascendingList: List<bool>) -> DataFrame
 ```
 
-Sort rows by multiple columns in priority order (leftmost column has highest precedence).
+Sort rows by multiple columns in priority order (parallel bucket + radix sort for dictionary/numeric keys).
 
 Parameters:
 - `colNames`: Ordered list of sort key column names.
@@ -2014,19 +2454,59 @@ Returns: Pivoted wide DataFrame.
 
 Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, and multi-metric summary).
 
+### `gbDictStatsWorker`
+
+```up
+func gbDictStatsWorker(pCodes: Ptr, codeWidth: int, pVals: Ptr, isFloat: bool, u: int, pOut: Ptr, start: int, end: int) -> int
+```
+
+Worker helper computing per-group division-free shifted-origin stats over [start, end) for dictionary-encoded keys.
+
+Parameters:
+- `pCodes`: Dictionary codes pointer (u8 or i32).
+- `codeWidth`: Code byte width (1 or 4).
+- `pVals`: Source numeric values pointer (f64 when isFloat, else i64).
+- `isFloat`: True when pVals holds float64, false for int64.
+- `u`: Number of dictionary entries.
+- `pOut`: Per-thread stats buffer: 6 slots (cnt_i64, sum_f64, mean_f64, m2_f64, min_f64, max_f64) * 8 bytes per group code.
+- `start`: Inclusive start row.
+- `end`: Exclusive end row.
+
+Returns: Number of rows processed.
+
+### `gbDictCountWorker`
+
+```up
+func gbDictCountWorker(pCodes: Ptr, codeWidth: int, pOut: Ptr, start: int, end: int) -> int
+```
+
+Worker helper computing per-group counts over [start, end) for dictionary-encoded keys.
+
+Parameters:
+- `pCodes`: Dictionary codes pointer (u8 or i32).
+- `codeWidth`: Code byte width (1 or 4).
+- `pOut`: Per-thread count array pointer (u * 8 bytes).
+- `start`: Inclusive start row.
+- `end`: Exclusive end row.
+
+Returns: Number of rows counted.
+
 ### `GroupBy`
 
 ```up
 class GroupBy
 ```
 
-Hash-grouped DataFrame partition table supporting single- and multi-metric aggregations.
+Hash-grouped DataFrame partition table supporting single- and multi-metric parallel aggregations.
 
 Fields:
 - `df: DataFrame`
 - `keyCol: str`
 - `groupKeys: List<str>`
 - `groupRows: List<List<int>>`
+- `useDictFast: bool`
+- `rowsBuilt: bool`
+- `dictOrder: List<int>`
 
 ### `GroupBy.init`
 
@@ -2034,11 +2514,32 @@ Fields:
 func GroupBy.init(df: DataFrame, keyCol: str) -> GroupBy
 ```
 
-Build a GroupBy partition index over a DataFrame column.
+Build a GroupBy partition index over a DataFrame column (uses zero-hash fast path for dictionary-encoded keys).
 
 Parameters:
 - `df`: Input DataFrame.
 - `keyCol`: Grouping key column name.
+
+### `GroupBy.buildGeneralRows`
+
+```up
+func GroupBy.buildGeneralRows() -> nil
+```
+
+Materialize per-group row index lists for non-dictionary or order-dependent aggregations.
+
+### `GroupBy.computeDictNumericStats`
+
+```up
+func GroupBy.computeDictNumericStats(vc: Series) -> CMem
+```
+
+Internal helper computing merged parallel Welford stats across all dictionary codes for a dense numeric column.
+
+Parameters:
+- `vc`: Dense numeric Series (DTYPE_FLOAT or DTYPE_INT, allValid == true).
+
+Returns: CMem holding 6 * 8 bytes per dictionary code: (cnt, sum, mean, m2, min, max).
 
 ### `GroupBy.ngroups`
 
@@ -2049,6 +2550,20 @@ func GroupBy.ngroups() -> int
 Return the number of distinct non-null groups.
 
 Returns: Group count.
+
+### `GroupBy.agg`
+
+```up
+func GroupBy.agg(valCol: str, metrics: List<str>) -> DataFrame
+```
+
+Compute multiple requested aggregations ("count", "sum", "mean", "min", "max", "std", "median") over valCol in a single parallel pass.
+
+Parameters:
+- `valCol`: Numeric column name to aggregate.
+- `metrics`: Ordered list of metric names ("count", "sum", "mean", "min", "max", "std", "median").
+
+Returns: DataFrame with keyCol followed by one column per requested metric.
 
 ### `GroupBy.count`
 
@@ -2238,6 +2753,62 @@ Returns: GroupBy handle keyed on the joined composite column.
 
 Inner, left, right, outer, semi, anti, and cross joins with automatic column collision suffixes.
 
+### `joinProbeDenseUniqueWorker`
+
+```up
+func joinProbeDenseUniqueWorker(pLk: Ptr, pTab: Ptr, minKey: int, span: int, pRIdx: Ptr, start: int, end: int) -> int
+```
+
+Worker helper probing a dense unique int64 lookup table over [start, end) of a non-null left key column.
+
+Parameters:
+- `pLk`: Left int64 key column pointer.
+- `pTab`: Direct i32 lookup table pointer (-1 for absent).
+- `minKey`: Minimum right key offset.
+- `span`: Table slot count (maxKey - minKey + 1).
+- `pRIdx`: Destination int64 matched right-row index array pointer.
+- `start`: Inclusive start row.
+- `end`: Exclusive end row.
+
+Returns: Number of matched rows in [start, end).
+
+### `joinProbeFlatHashUniqueWorker`
+
+```up
+func joinProbeFlatHashUniqueWorker(pLk: Ptr, pHashKeys: Ptr, pHashVals: Ptr, mask: int, pRIdx: Ptr, start: int, end: int) -> int
+```
+
+Worker helper probing a flat open-addressing unique int64 hash table over [start, end).
+
+Parameters:
+- `pLk`: Left int64 key column pointer.
+- `pHashKeys`: Hash table i64 keys array pointer.
+- `pHashVals`: Hash table i32 right-row index pointer (-1 for empty slot).
+- `mask`: Power-of-two table mask (cap - 1).
+- `pRIdx`: Destination int64 matched right-row index array pointer.
+- `start`: Inclusive start row.
+- `end`: Exclusive end row.
+
+Returns: Number of matched rows in [start, end).
+
+### `dfJoinIntUniqueFast`
+
+```up
+func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, how: str, handled: Ptr) -> DataFrame
+```
+
+Fast parallel int64 inner/left join path for unique right-side keys (returns empty DataFrame sentinel when fallback is needed).
+
+Parameters:
+- `left`: Left DataFrame.
+- `right`: Right DataFrame.
+- `leftKey`: Join key column in left.
+- `rightKey`: Join key column in right.
+- `how`: Join mode ("inner" or "left").
+- `handled`: Out flag pointer (writeI64(0, 1) when fast path succeeded).
+
+Returns: Joined DataFrame when handled == 1.
+
 ### `dfJoinOn`
 
 ```up
@@ -2358,19 +2929,192 @@ Parameters:
 
 Returns: Trimmed string (returns input unchanged when no outer whitespace exists).
 
+### `csvSliceIsNull`
+
+```up
+func csvSliceIsNull(p: Ptr, s: int, e: int) -> bool
+```
+
+Check whether a raw byte slice [s, e) represents a null token (empty or NA/NaN/null/None).
+
+Parameters:
+- `p`: Raw byte buffer pointer.
+- `s`: Inclusive start byte offset.
+- `e`: Exclusive end byte offset.
+
+Returns: True if null sentinel.
+
+### `csvSliceLooksInt`
+
+```up
+func csvSliceLooksInt(p: Ptr, s: int, e: int) -> bool
+```
+
+Check whether a raw byte slice [s, e) is a valid signed base-10 integer.
+
+Parameters:
+- `p`: Raw byte buffer pointer.
+- `s`: Inclusive start offset.
+- `e`: Exclusive end offset.
+
+Returns: True if valid integer syntax.
+
+### `csvSliceLooksFloat`
+
+```up
+func csvSliceLooksFloat(p: Ptr, s: int, e: int) -> bool
+```
+
+Check whether a raw byte slice [s, e) is a valid decimal or scientific float.
+
+Parameters:
+- `p`: Raw byte buffer pointer.
+- `s`: Inclusive start offset.
+- `e`: Exclusive end offset.
+
+Returns: True if valid float syntax.
+
+### `csvSliceLooksBool`
+
+```up
+func csvSliceLooksBool(p: Ptr, s: int, e: int) -> bool
+```
+
+Check whether a raw byte slice [s, e) is a boolean literal ("true" or "false", case-insensitive).
+
+Parameters:
+- `p`: Raw byte buffer pointer.
+- `s`: Inclusive start offset.
+- `e`: Exclusive end offset.
+
+Returns: True if boolean literal.
+
+### `csvHashSlice`
+
+```up
+func csvHashSlice(p: Ptr, s: int, e: int) -> int
+```
+
+Compute a fast 64-bit FNV-1a hash of a raw byte slice [s, e).
+
+Parameters:
+- `p`: Raw byte buffer pointer.
+- `s`: Inclusive start offset.
+- `e`: Exclusive end offset.
+
+Returns: 64-bit hash value.
+
+### `csvSliceEq`
+
+```up
+func csvSliceEq(p: Ptr, s1: int, n1: int, s2: int, n2: int) -> bool
+```
+
+Compare two raw byte slices for exact byte equality.
+
+Parameters:
+- `p`: Raw byte buffer pointer.
+- `s1`: Start of first slice.
+- `n1`: Length of first slice.
+- `s2`: Start of second slice.
+- `n2`: Length of second slice.
+
+Returns: True when byte sequences are identical.
+
+### `csvCountLinesWorker`
+
+```up
+func csvCountLinesWorker(p: Ptr, start: int, end: int) -> int
+```
+
+Worker helper counting non-empty unquoted lines in a byte chunk [start, end) using 8-byte SWAR acceleration (returns -1 if any quote byte '"' is seen).
+
+Parameters:
+- `p`: Raw CSV bytes pointer.
+- `start`: Inclusive byte offset.
+- `end`: Exclusive byte offset.
+
+Returns: Line count, or -1 if a quote byte is encountered.
+
+### `csvPackKey64`
+
+```up
+func csvPackKey64(p: Ptr, s: int, n: int) -> int
+```
+
+Pack up to 8 bytes of a raw byte slice into a single int64 key for O(1) dictionary comparison.
+
+Parameters:
+- `p`: Raw byte buffer pointer.
+- `s`: Inclusive start offset.
+- `n`: Byte length (1..8).
+
+Returns: Packed 64-bit key.
+
+### `csvParseChunkWorker`
+
+```up
+func csvParseChunkWorker(p: Ptr, start: int, end: int, sepByte: int, nc: int, rowStart: int, pColTypes: Ptr, pColPtrs: Ptr, pDictTables: Ptr, dictMask: int) -> int
+```
+
+Worker helper parsing an unquoted byte chunk [start, end) directly into pre-allocated typed column buffers in a single left-to-right pass.
+
+Parameters:
+- `p`: Raw CSV bytes pointer.
+- `start`: Inclusive chunk byte offset.
+- `end`: Exclusive chunk byte offset.
+- `sepByte`: Delimiter ASCII byte.
+- `nc`: Total column count.
+- `rowStart`: Starting output row index for this chunk.
+- `pColTypes`: Int64 array of column dtypes (0=f64, 1=i64, 2=str_dict_u8, 3=bool, -1=skip/unprojected).
+- `pColPtrs`: Int64 array of destination buffer pointers (fvals/ivals/codes/bvals).
+- `pDictTables`: Int64 array of read-only seed dictionary hash table pointers for DTYPE_STR columns.
+- `dictMask`: Hash table mask (cap - 1, where each slot is 32 bytes: [off:i64, len:i64, code:i64, key64:i64]).
+
+Returns: Number of rows parsed, or negative error code (-1=null/parse fail, -2=unseen dict string).
+
 ### `buildInferredSeries`
 
 ```up
 func buildInferredSeries(name: str, cells: List<str>) -> Series
 ```
 
-Infer the narrowest dtype for a column of raw cell strings and build a typed Series.
+Infer the narrowest dtype for a column of raw cell strings and build a typed Series (dictionary-encodes low-cardinality strings).
 
 Parameters:
 - `name`: Column header name.
 - `cells`: Raw cell strings for each row.
 
 Returns: Typed Series (bool, int, float, or str).
+
+### `parseDelimitedLegacy`
+
+```up
+func parseDelimitedLegacy(text: str, sep: str) -> DataFrame
+```
+
+RFC 4180 fallback parser handling quoted fields, embedded delimiters, and arbitrary null/widening edge cases.
+
+Parameters:
+- `text`: Full delimited text payload.
+- `sep`: Field separator ("," for CSV, "\t" for TSV).
+
+Returns: Parsed DataFrame.
+
+### `parseDelimitedBytesFast`
+
+```up
+func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataFrame
+```
+
+Parallel zero-copy byte-slice delimited parser with optional column projection pushdown.
+
+Parameters:
+- `raw`: Raw CSV/TSV file bytes.
+- `sep`: Field delimiter string ("," or "\t").
+- `keepCols`: Optional subset of column names to materialize (empty means all columns).
+
+Returns: Parsed DataFrame.
 
 ### `parseDelimited`
 
@@ -2405,12 +3149,26 @@ Returns: Parsed DataFrame.
 func readCsv(path: str) -> DataFrame
 ```
 
-Read and parse a CSV file from disk into a typed DataFrame.
+Read and parse a CSV file from disk into a typed DataFrame using parallel byte-slice parsing.
 
 Parameters:
 - `path`: Filesystem path to a .csv file.
 
 Returns: Parsed DataFrame.
+
+### `readCsvProjected`
+
+```up
+func readCsvProjected(path: str, columns: List<str>) -> DataFrame
+```
+
+Read and parse only a projected subset of columns from a CSV file (projection pushdown).
+
+Parameters:
+- `path`: Filesystem path to a .csv file.
+- `columns`: Ordered list of column names to parse and materialize.
+
+Returns: Projected DataFrame.
 
 ### `dfParseTsv`
 
@@ -2635,13 +3393,96 @@ Parameters:
 - `path`: Output .jsonl path.
 - `df`: DataFrame to write.
 
+### `updfDecodeNumericWorker`
+
+```up
+func updfDecodeNumericWorker(pFile: Ptr, colOff: int, compLen: int, expectedHash: int, kind: int, hasNulls: int, codeWidth: int, nr: int, pValDst: Ptr, pNullDst: Ptr, dictMetaOff: int) -> int
+```
+
+Worker helper verifying xxhash64, LZ4-decompressing, and unpacking a single UPDF v2 numeric/bool/dict-codes column block.
+
+Parameters:
+- `pFile`: Raw file pointer.
+- `colOff`: Byte offset of compressed column block.
+- `compLen`: Compressed byte length.
+- `expectedHash`: Expected xxhash64 of compressed block.
+- `kind`: Column storage tag (0=f64, 1=i64, 3=bool, 4=str_dict, 5=i32_packed).
+- `hasNulls`: 1 when validity bitmap precedes values, 0 otherwise.
+- `codeWidth`: Code width (1 or 4) for str_dict columns.
+- `nr`: Row count.
+- `pValDst`: Destination buffer pointer for column values (or codes).
+- `pNullDst`: Destination List<bool> pointer when hasNulls == 1.
+- `dictMetaOff`: Output byte offset within decompressed block where dict metadata ends (ignored when kind != 4).
+
+Returns: 1 on success, negative error code on hash mismatch or corruption.
+
+### `updfPackColumn`
+
+```up
+func updfPackColumn(col: Series, outMeta: Ptr) -> Bytes
+```
+
+Encode a single Series column into an uncompressed UPDF v2 column block.
+
+Parameters:
+- `col`: Source Series.
+- `outMeta`: Pointer to 3 int64 metadata slots: [0]=kind, [1]=hasNulls, [2]=codeWidth.
+
+Returns: Uncompressed column block Bytes.
+
+### `updfDecodeStripeWorker`
+
+```up
+func updfDecodeStripeWorker(pFile: Ptr, stripeOff: int, stripeLen: int, expectedHash: int, rowStart: int, rowCount: int, nc: int, pColDesc: Ptr) -> int
+```
+
+Worker helper verifying xxhash64, LZ4-decompressing a single stripe payload, and unpacking all columns into destination buffers.
+
+Parameters:
+- `pFile`: Raw file pointer.
+- `stripeOff`: Byte offset of stripe payload in file.
+- `stripeLen`: Total byte length of stripe payload.
+- `expectedHash`: Expected xxhash64 of stripe payload.
+- `rowStart`: Starting global row index of this stripe.
+- `rowCount`: Number of rows in this stripe.
+- `nc`: Column count.
+- `pColDesc`: Column descriptor array (nc * 24 bytes: [kind:i64, codeWidth:i64, pDst:Ptr]).
+
+Returns: 1 on success, negative on checksum mismatch.
+
+### `encodeUpdfStriped`
+
+```up
+func encodeUpdfStriped(df: DataFrame) -> Bytes
+```
+
+Encode a large dense DataFrame into UPDF v3 striped parallel columnar format ("UPD3").
+
+Parameters:
+- `df`: Input DataFrame (nr >= 32768, all dense non-null columns).
+
+Returns: Encoded UPDF v3 Bytes.
+
+### `decodeUpdfStriped`
+
+```up
+func decodeUpdfStriped(data: Bytes) -> DataFrame
+```
+
+Decode a UPDF v3 ("UPD3") striped parallel columnar container with parallel xxhash64 + LZ4 verification.
+
+Parameters:
+- `data`: Binary .updf payload starting with "UPD3".
+
+Returns: Decoded DataFrame.
+
 ### `encodeUpdf`
 
 ```up
 func encodeUpdf(df: DataFrame) -> Bytes
 ```
 
-Encode a DataFrame into a compressed binary .updf container (UPDF magic + CRC32 + zlib).
+Encode a DataFrame into a native binary columnar .updf container (uses striped parallel UPDF v3 for large dense tables, UPDF v2 otherwise).
 
 Parameters:
 - `df`: Input DataFrame.
@@ -2654,7 +3495,7 @@ Returns: Binary .updf payload as Bytes.
 func decodeUpdf(data: Bytes) -> DataFrame
 ```
 
-Decode a compressed binary .updf container back into a typed DataFrame with CRC32 verification.
+Decode a UPDF v2 or legacy UPDF v1 binary container back into a typed DataFrame with integrity verification.
 
 Parameters:
 - `data`: Binary .updf payload.
@@ -2667,7 +3508,7 @@ Returns: Decoded DataFrame.
 func writeUpdf(path: str, df: DataFrame) -> nil
 ```
 
-Write a DataFrame to a compressed .updf file on disk.
+Write a DataFrame to a compressed UPDF v2 file on disk.
 
 Parameters:
 - `path`: Output .updf file path.
@@ -2755,6 +3596,30 @@ const LAZY_LIMIT: int = 8
 
 Lazy plan operation: cap row count to leading k rows.
 
+### `LAZY_FILTER_BETWEEN`
+
+```up
+const LAZY_FILTER_BETWEEN: int = 9
+```
+
+Lazy plan operation: filter numeric column within inclusive [lo, hi].
+
+### `LAZY_SORT_MULTI`
+
+```up
+const LAZY_SORT_MULTI: int = 10
+```
+
+Lazy plan operation: multi-key sort.
+
+### `LAZY_GROUPBY_AGG`
+
+```up
+const LAZY_GROUPBY_AGG: int = 11
+```
+
+Lazy plan operation: GroupBy multi-metric aggregation.
+
 ### `LazyOp`
 
 ```up
@@ -2767,9 +3632,11 @@ Fields:
 - `kind: int`
 - `col: str`
 - `numVal: float`
+- `numVal2: float`
 - `strVal: str`
 - `colList: List<str>`
 - `asc: bool`
+- `ascList: List<bool>`
 - `limitN: int`
 
 ### `LazyOp.init`
@@ -2781,11 +3648,11 @@ func LazyOp.init(kind: int, col: str, numVal: float, strVal: str, colList: List<
 Construct a logical plan operator node.
 
 Parameters:
-- `kind`: Operator tag (LAZY_FILTER_GT .. LAZY_LIMIT).
+- `kind`: Operator tag (LAZY_FILTER_GT .. LAZY_GROUPBY_AGG).
 - `col`: Target column name when applicable.
 - `numVal`: Numeric predicate threshold when applicable.
-- `strVal`: String predicate value when applicable.
-- `colList`: Column projection or drop list when applicable.
+- `strVal`: String predicate value or secondary column name when applicable.
+- `colList`: Column projection, drop, sort, or metric list when applicable.
 - `asc`: Sort direction flag for LAZY_SORT.
 - `limitN`: Row limit for LAZY_LIMIT.
 
@@ -2805,7 +3672,7 @@ Returns: Operator description string.
 class LazyFrame
 ```
 
-Deferred tabular query plan supporting predicate pushdown, plan inspection, and collection.
+Deferred tabular query plan supporting predicate pushdown, projection pushdown, plan inspection, and collection.
 
 Fields:
 - `sourceDf: DataFrame`
@@ -2896,6 +3763,21 @@ Parameters:
 
 Returns: Updated LazyFrame.
 
+### `LazyFrame.filterBetween`
+
+```up
+func LazyFrame.filterBetween(colName: str, lo: float, hi: float) -> LazyFrame
+```
+
+Queue an inclusive range predicate lo <= colName <= hi.
+
+Parameters:
+- `colName`: Target numeric column.
+- `lo`: Inclusive lower bound.
+- `hi`: Inclusive upper bound.
+
+Returns: Updated LazyFrame.
+
 ### `LazyFrame.select`
 
 ```up
@@ -2936,6 +3818,35 @@ Parameters:
 
 Returns: Updated LazyFrame.
 
+### `LazyFrame.sortByMulti`
+
+```up
+func LazyFrame.sortByMulti(colNames: List<str>, ascendingList: List<bool>) -> LazyFrame
+```
+
+Queue a multi-key sort.
+
+Parameters:
+- `colNames`: Ordered list of sort key column names.
+- `ascendingList`: Per-column ascending flags.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.groupByAgg`
+
+```up
+func LazyFrame.groupByAgg(keyCol: str, valCol: str, metrics: List<str>) -> LazyFrame
+```
+
+Queue a GroupBy multi-metric aggregation (enables automatic projection pushdown of unused columns).
+
+Parameters:
+- `keyCol`: Grouping key column.
+- `valCol`: Numeric value column to aggregate.
+- `metrics`: Metric names ("count", "sum", "mean", "min", "max", "std", "median").
+
+Returns: Updated LazyFrame.
+
 ### `LazyFrame.limit`
 
 ```up
@@ -2949,13 +3860,23 @@ Parameters:
 
 Returns: Updated LazyFrame.
 
+### `LazyFrame.pushedProjection`
+
+```up
+func LazyFrame.pushedProjection() -> List<str>
+```
+
+Compute minimal source columns required by the query plan (returns empty list when all columns are needed).
+
+Returns: List of required source column names for projection pushdown, or empty list if full scan required.
+
 ### `LazyFrame.optimizedOps`
 
 ```up
 func LazyFrame.optimizedOps() -> List<LazyOp>
 ```
 
-Optimize the operator queue by pushing filter predicates ahead of sorts and projections where safe.
+Optimize the operator queue by pushing pre-aggregation filter predicates ahead of sorts and projections where safe.
 
 Returns: Optimized operator list.
 
@@ -2975,7 +3896,7 @@ Returns: Multi-line query plan string.
 func LazyFrame.collect() -> DataFrame
 ```
 
-Materialize the optimized query plan into a concrete DataFrame.
+Materialize the optimized query plan into a concrete DataFrame (applies projection & predicate pushdown).
 
 Returns: Executed DataFrame result.
 
@@ -2998,7 +3919,7 @@ Returns: LazyFrame handle.
 func scanCsv(path: str) -> LazyFrame
 ```
 
-Create a LazyFrame that scans a CSV file from disk upon collect().
+Create a LazyFrame that scans a CSV file from disk upon collect() with projection pushdown.
 
 Parameters:
 - `path`: Filesystem path to a .csv file.

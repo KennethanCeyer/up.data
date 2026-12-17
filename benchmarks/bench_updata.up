@@ -48,13 +48,7 @@ func main() {
     # 3. Filter (revenue > 250.0) + GroupBy Aggregation (6 metrics: count, sum, mean, min, max, std)
     t2 = time.nowMs()
     filtered = df.filterGt("revenue", 250.0)
-    gb = dfGroupBy(filtered, "region")
-    gCnt = gb.count()
-    gSum = gb.sum("revenue")
-    gMean = gb.mean("revenue")
-    gMin = gb.min("revenue")
-    gMax = gb.max("revenue")
-    gStd = gb.std("revenue")
+    grouped = dfGroupBy(filtered, "region").agg("revenue", ["count", "sum", "mean", "min", "max", "std"])
     t3 = time.nowMs()
     filterGroupbyMs = float(t3 - t2)
 
@@ -78,17 +72,17 @@ func main() {
     rollingWindowMs = float(t9 - t8)
 
     # Strict output parity verification fields (prevents dead-code elimination)
-    filteredRows = int(gCnt.col("count").sum())
-    filteredGroups = gCnt.nrows()
-    filteredRevSum = gSum.col("revenue").sum()
+    filteredRows = int(grouped.col("count").sum())
+    filteredGroups = grouped.nrows()
+    filteredRevSum = grouped.col("sum").sum()
     sortFirstRegion = sorted.col("region").atStr(0)
     sortFirstRev = sorted.col("revenue").atFloat(0)
     joinedRows = joined.nrows()
     joinedMgrSum = joined.col("manager_score").sum()
     rollingMeanSum = rMean.sum()
     rollingSumSum = rSum.sum()
-    # Keep mean/min/max/std live
-    aggGuard = gMean.nrows() + gMin.nrows() + gMax.nrows() + gStd.nrows()
+    # Keep mean/min/max/std columns live
+    aggGuard = int(grouped.col("mean").sum() + grouped.col("min").sum() + grouped.col("max").sum() + grouped.col("std").sum())
 
     print("UPDATA_JSON={\"rows\":" + str(df.nrows()) +
         ",\"updf_rows\":" + str(updfRows) +

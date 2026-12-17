@@ -305,7 +305,7 @@ export func App({ initialPath = "/" }) {
                         </section>
 
                         <section className="sec">
-                            <h2>Peer Library Comparison &amp; GCP n2-standard-8 Benchmarks</h2>
+                            <h2>Peer Library Comparison & GCP n2-standard-8 Benchmarks</h2>
                             <p className="sec-sub">
                                 Verified head-to-head results on {Number(BENCH_META.rows || 500000).toLocaleString("en-US")} rows comparing up.data (-O3) against Pandas, Polars, DuckDB, and Dask on isolated Google Cloud {BENCH_ENV.machineType || "n2-standard-8"} hardware ({BENCH_ENV.cpuPlatform || "Intel Ice Lake"}, {BENCH_ENV.vcpus || 8} vCPU).
                             </p>
@@ -318,7 +318,7 @@ export func App({ initialPath = "/" }) {
                             </div>
                             <div style={{ marginBottom: "22px" }}>
                                 <a className="btn-ghost" href="/benchmarks" onClick={(e) => { e.preventDefault(); navigate("/benchmarks") }}>
-                                    Explore Full Benchmark Tables &amp; Provenance
+                                    Explore Full Benchmark Tables & Provenance
                                 </a>
                             </div>
                             <div className="card" style={{ overflowX: "auto" }}>

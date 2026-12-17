@@ -28,7 +28,10 @@ async function resolveBundler() {
     "/usr/local/bin/uptrans"
   ].filter(Boolean);
   for (const c of candidates) {
-    if (isExecutable(c)) return c;
+    if (isExecutable(c)) {
+      assertUptransVersion(c);
+      return c;
+    }
   }
   fs.mkdirSync(cacheDir, { recursive: true });
   const target = path.join(cacheDir, "uptrans");
@@ -38,7 +41,21 @@ async function resolveBundler() {
   if (!resp.ok) throw new Error("Failed to download uptrans: " + resp.status);
   fs.writeFileSync(target, Buffer.from(await resp.arrayBuffer()), { mode: 0o755 });
   fs.chmodSync(target, 0o755);
+  assertUptransVersion(target);
   return target;
+}
+
+function assertUptransVersion(bin) {
+  const out = execFileSync(bin, ["--version"], { encoding: "utf8" }).trim();
+  const m = out.match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!m) {
+    throw new Error(`Unable to parse uptrans version from "${out}"`);
+  }
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  if (major < 0 || (major === 0 && minor < 2)) {
+    throw new Error(`uptrans >= 0.2.0 required to prevent JSX HTML entity regressions, found: ${out}`);
+  }
 }
 
 function escapeAttr(str) {

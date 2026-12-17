@@ -110,7 +110,7 @@ func renderTerminalTable(df: DataFrame, maxRows: int, ansi: bool) -> str {
             col = df.cols[c]
             val = col.atStr(r)
             cell = dataPadCell(val, widths[c], alignRight[c])
-            if ansi && !col.valid[r] {
+            if ansi && !col.isValidAt(r) {
                 sb.append(" \u001b[2m" + cell + "\u001b[0m │")
             } else {
                 sb.append(" " + cell + " │")

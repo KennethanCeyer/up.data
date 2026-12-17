@@ -1,10 +1,10 @@
-# up.data: Lazy query planner (LazyFrame) and Dask-style parallel partitioned frames (PartitionedFrame)
+# up.data: Lazy query planner (LazyFrame with predicate & projection pushdown) and parallel PartitionedFrame
 
 import c
 import { dataFormatFloat, seriesFloat, seriesStr } from series
 import { DataFrame, dfConcatRows, dfEmpty } from dataframe
 import { dfGroupBy } from groupby
-import { dfToCsv, parseCsv, readCsv } from codec
+import { dfToCsv, parseCsv, readCsv, readCsvProjected } from codec
 
 ## Lazy plan operation: filter numeric column greater than threshold.
 const LAZY_FILTER_GT: int = 1
@@ -30,32 +30,45 @@ const LAZY_SORT: int = 7
 ## Lazy plan operation: cap row count to leading k rows.
 const LAZY_LIMIT: int = 8
 
+## Lazy plan operation: filter numeric column within inclusive [lo, hi].
+const LAZY_FILTER_BETWEEN: int = 9
+
+## Lazy plan operation: multi-key sort.
+const LAZY_SORT_MULTI: int = 10
+
+## Lazy plan operation: GroupBy multi-metric aggregation.
+const LAZY_GROUPBY_AGG: int = 11
+
 ## Single logical operator node stored inside a LazyFrame execution plan.
 class LazyOp {
     kind: int
     col: str
     numVal: float
+    numVal2: float
     strVal: str
     colList: List<str>
     asc: bool
+    ascList: List<bool>
     limitN: int
 
     ## Construct a logical plan operator node.
     ##
-    ## @param kind Operator tag (LAZY_FILTER_GT .. LAZY_LIMIT).
+    ## @param kind Operator tag (LAZY_FILTER_GT .. LAZY_GROUPBY_AGG).
     ## @param col Target column name when applicable.
     ## @param numVal Numeric predicate threshold when applicable.
-    ## @param strVal String predicate value when applicable.
-    ## @param colList Column projection or drop list when applicable.
+    ## @param strVal String predicate value or secondary column name when applicable.
+    ## @param colList Column projection, drop, sort, or metric list when applicable.
     ## @param asc Sort direction flag for LAZY_SORT.
     ## @param limitN Row limit for LAZY_LIMIT.
     func init(kind: int, col: str, numVal: float, strVal: str, colList: List<str>, asc: bool, limitN: int) {
         this.kind = kind
         this.col = col
         this.numVal = numVal
+        this.numVal2 = 0.0
         this.strVal = strVal
         this.colList = colList
         this.asc = asc
+        this.ascList = List<bool>()
         this.limitN = limitN
     }
 
@@ -67,6 +80,9 @@ class LazyOp {
         if this.kind == LAZY_FILTER_GE { return "FILTER " + this.col + " >= " + dataFormatFloat(this.numVal, 4) }
         if this.kind == LAZY_FILTER_LT { return "FILTER " + this.col + " < " + dataFormatFloat(this.numVal, 4) }
         if this.kind == LAZY_FILTER_EQ_STR { return "FILTER " + this.col + " == \"" + this.strVal + "\"" }
+        if this.kind == LAZY_FILTER_BETWEEN {
+            return "FILTER " + this.col + " BETWEEN " + dataFormatFloat(this.numVal, 4) + " AND " + dataFormatFloat(this.numVal2, 4)
+        }
         if this.kind == LAZY_SELECT {
             sb = StrBuf()
             sb.append("PROJECT [")
@@ -92,12 +108,34 @@ class LazyOp {
             if !this.asc { dir = "DESC" }
             return "SORT " + this.col + " " + dir
         }
+        if this.kind == LAZY_SORT_MULTI {
+            sb = StrBuf()
+            sb.append("SORT_MULTI [")
+            for i in range(len(this.colList)) {
+                if i > 0 { sb.append(", ") }
+                dir = "ASC"
+                if i < len(this.ascList) && !this.ascList[i] { dir = "DESC" }
+                sb.append(this.colList[i] + " " + dir)
+            }
+            sb.append("]")
+            return sb.str()
+        }
+        if this.kind == LAZY_GROUPBY_AGG {
+            sb = StrBuf()
+            sb.append("GROUPBY " + this.col + " AGG(" + this.strVal + ": [")
+            for i in range(len(this.colList)) {
+                if i > 0 { sb.append(", ") }
+                sb.append(this.colList[i])
+            }
+            sb.append("])")
+            return sb.str()
+        }
         if this.kind == LAZY_LIMIT { return "LIMIT " + str(this.limitN) }
         return "NOOP"
     }
 }
 
-## Deferred tabular query plan supporting predicate pushdown, plan inspection, and collection.
+## Deferred tabular query plan supporting predicate pushdown, projection pushdown, plan inspection, and collection.
 class LazyFrame {
     sourceDf: DataFrame
     sourceCsvPath: str
@@ -164,6 +202,18 @@ class LazyFrame {
         return this.appendOp(LazyOp(LAZY_FILTER_EQ_STR, colName, 0.0, value, List<str>(), true, 0))
     }
 
+    ## Queue an inclusive range predicate lo <= colName <= hi.
+    ##
+    ## @param colName Target numeric column.
+    ## @param lo Inclusive lower bound.
+    ## @param hi Inclusive upper bound.
+    ## @return Updated LazyFrame.
+    func filterBetween(colName: str, lo: float, hi: float) -> LazyFrame {
+        op = LazyOp(LAZY_FILTER_BETWEEN, colName, lo, "", List<str>(), true, 0)
+        op.numVal2 = hi
+        return this.appendOp(op)
+    }
+
     ## Queue a column projection.
     ##
     ## @param cols Ordered column names to keep.
@@ -189,6 +239,27 @@ class LazyFrame {
         return this.appendOp(LazyOp(LAZY_SORT, colName, 0.0, "", List<str>(), ascending, 0))
     }
 
+    ## Queue a multi-key sort.
+    ##
+    ## @param colNames Ordered list of sort key column names.
+    ## @param ascendingList Per-column ascending flags.
+    ## @return Updated LazyFrame.
+    func sortByMulti(colNames: List<str>, ascendingList: List<bool>) -> LazyFrame {
+        op = LazyOp(LAZY_SORT_MULTI, "", 0.0, "", colNames, true, 0)
+        op.ascList = ascendingList
+        return this.appendOp(op)
+    }
+
+    ## Queue a GroupBy multi-metric aggregation (enables automatic projection pushdown of unused columns).
+    ##
+    ## @param keyCol Grouping key column.
+    ## @param valCol Numeric value column to aggregate.
+    ## @param metrics Metric names ("count", "sum", "mean", "min", "max", "std", "median").
+    ## @return Updated LazyFrame.
+    func groupByAgg(keyCol: str, valCol: str, metrics: List<str>) -> LazyFrame {
+        return this.appendOp(LazyOp(LAZY_GROUPBY_AGG, keyCol, 0.0, valCol, metrics, true, 0))
+    }
+
     ## Queue a row limit cap.
     ##
     ## @param k Maximum rows to retain.
@@ -197,15 +268,57 @@ class LazyFrame {
         return this.appendOp(LazyOp(LAZY_LIMIT, "", 0.0, "", List<str>(), true, k))
     }
 
-    ## Optimize the operator queue by pushing filter predicates ahead of sorts and projections where safe.
+    ## Compute minimal source columns required by the query plan (returns empty list when all columns are needed).
+    ##
+    ## @return List of required source column names for projection pushdown, or empty list if full scan required.
+    func pushedProjection() -> List<str> {
+        hasProj = false
+        needed = Map<str, bool>()
+        ordered = List<str>()
+        for i in range(len(this.ops)) {
+            op = this.ops[i]
+            if op.kind == LAZY_DROP { return List<str>() }
+            if op.kind == LAZY_SELECT {
+                hasProj = true
+                for c in range(len(op.colList)) {
+                    cn = op.colList[c]
+                    if !needed.has(cn) { needed.set(cn, true); ordered.push(cn) }
+                }
+            } else if op.kind == LAZY_GROUPBY_AGG {
+                hasProj = true
+                if !needed.has(op.col) { needed.set(op.col, true); ordered.push(op.col) }
+                if !needed.has(op.strVal) { needed.set(op.strVal, true); ordered.push(op.strVal) }
+            }
+        }
+        if !hasProj { return List<str>() }
+        # Add columns referenced by pre-aggregation filters and sorts
+        for i in range(len(this.ops)) {
+            op = this.ops[i]
+            if op.kind == LAZY_GROUPBY_AGG { break }
+            if op.kind == LAZY_FILTER_GT || op.kind == LAZY_FILTER_GE || op.kind == LAZY_FILTER_LT || op.kind == LAZY_FILTER_EQ_STR || op.kind == LAZY_FILTER_BETWEEN || op.kind == LAZY_SORT {
+                if !needed.has(op.col) { needed.set(op.col, true); ordered.push(op.col) }
+            } else if op.kind == LAZY_SORT_MULTI {
+                for c in range(len(op.colList)) {
+                    cn = op.colList[c]
+                    if !needed.has(cn) { needed.set(cn, true); ordered.push(cn) }
+                }
+            }
+        }
+        return ordered
+    }
+
+    ## Optimize the operator queue by pushing pre-aggregation filter predicates ahead of sorts and projections where safe.
     ##
     ## @return Optimized operator list.
     func optimizedOps() -> List<LazyOp> {
         filters = List<LazyOp>()
         rest = List<LazyOp>()
+        seenAgg = false
         for i in range(len(this.ops)) {
             op = this.ops[i]
-            if op.kind == LAZY_FILTER_GT || op.kind == LAZY_FILTER_GE || op.kind == LAZY_FILTER_LT || op.kind == LAZY_FILTER_EQ_STR {
+            if op.kind == LAZY_GROUPBY_AGG { seenAgg = true }
+            isFilter = op.kind == LAZY_FILTER_GT || op.kind == LAZY_FILTER_GE || op.kind == LAZY_FILTER_LT || op.kind == LAZY_FILTER_EQ_STR || op.kind == LAZY_FILTER_BETWEEN
+            if isFilter && !seenAgg {
                 filters.push(op)
             } else {
                 rest.push(op)
@@ -222,10 +335,19 @@ class LazyFrame {
     ## @return Multi-line query plan string.
     func explain() -> str {
         sb = StrBuf()
+        proj = this.pushedProjection()
         if this.hasSourceDf {
             sb.append("SCAN DataFrame (" + str(this.sourceDf.nrows()) + " rows x " + str(this.sourceDf.ncols()) + " cols)\n")
         } else {
             sb.append("SCAN CSV \"" + this.sourceCsvPath + "\"\n")
+        }
+        if len(proj) > 0 {
+            sb.append("  -> PROJECTION_PUSHDOWN [")
+            for i in range(len(proj)) {
+                if i > 0 { sb.append(", ") }
+                sb.append(proj[i])
+            }
+            sb.append("]\n")
         }
         plan = this.optimizedOps()
         for i in range(len(plan)) {
@@ -234,13 +356,20 @@ class LazyFrame {
         return sb.str()
     }
 
-    ## Materialize the optimized query plan into a concrete DataFrame.
+    ## Materialize the optimized query plan into a concrete DataFrame (applies projection & predicate pushdown).
     ##
     ## @return Executed DataFrame result.
     func collect() -> DataFrame {
+        proj = this.pushedProjection()
         cur = this.sourceDf
         if !this.hasSourceDf {
-            cur = readCsv(this.sourceCsvPath)
+            if len(proj) > 0 {
+                cur = readCsvProjected(this.sourceCsvPath, proj)
+            } else {
+                cur = readCsv(this.sourceCsvPath)
+            }
+        } else if len(proj) > 0 && len(proj) < cur.ncols() {
+            cur = cur.select(proj)
         }
         plan = this.optimizedOps()
         for i in range(len(plan)) {
@@ -249,9 +378,12 @@ class LazyFrame {
             else if op.kind == LAZY_FILTER_GE { cur = cur.filterGe(op.col, op.numVal) }
             else if op.kind == LAZY_FILTER_LT { cur = cur.filterLt(op.col, op.numVal) }
             else if op.kind == LAZY_FILTER_EQ_STR { cur = cur.filterEqStr(op.col, op.strVal) }
+            else if op.kind == LAZY_FILTER_BETWEEN { cur = cur.filterBetween(op.col, op.numVal, op.numVal2) }
             else if op.kind == LAZY_SELECT { cur = cur.select(op.colList) }
             else if op.kind == LAZY_DROP { cur = cur.dropCols(op.colList) }
             else if op.kind == LAZY_SORT { cur = cur.sortBy(op.col, op.asc) }
+            else if op.kind == LAZY_SORT_MULTI { cur = cur.sortByMulti(op.colList, op.ascList) }
+            else if op.kind == LAZY_GROUPBY_AGG { cur = dfGroupBy(cur, op.col).agg(op.strVal, op.colList) }
             else if op.kind == LAZY_LIMIT { cur = cur.head(op.limitN) }
         }
         return cur
@@ -266,7 +398,7 @@ func scanFrame(df: DataFrame) -> LazyFrame {
     return LazyFrame(df, "", true, List<LazyOp>())
 }
 
-## Create a LazyFrame that scans a CSV file from disk upon collect().
+## Create a LazyFrame that scans a CSV file from disk upon collect() with projection pushdown.
 ##
 ## @param path Filesystem path to a .csv file.
 ## @return LazyFrame handle.
@@ -382,7 +514,7 @@ class PartitionedFrame {
             if part.nrows() > 0 {
                 col = part.col(colName)
                 for r in range(col.len()) {
-                    if col.valid[r] {
+                    if col.isValidAt(r) {
                         pv.writeF64(cursor * 8, col.atFloat(r))
                     } else {
                         pv.writeF64(cursor * 8, 0.0)
