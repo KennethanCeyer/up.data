@@ -1,6 +1,6 @@
 # User Guide
 
-This guide introduces `up.data` for engineers and data scientists moving tabular pipelines from Python or building native analytics in `up`. Every example compiles directly with `up run -O3`.
+This guide introduces `up.data` for engineers and data scientists moving tabular pipelines from Python or building native analytics in `up` (requires `up v0.3.0`). Every example compiles directly with `up run -O3`.
 
 ## Core Data Structures
 
@@ -16,7 +16,7 @@ This guide introduces `up.data` for engineers and data scientists moving tabular
 `up.data` infers column types automatically when reading CSV, TSV, JSON, or JSONL files. Missing tokens (`""`, `null`, `NA`, `NaN`, `None`) set the row validity bit to `false` rather than forcing numeric columns into strings.
 
 ```up
-import up.data
+import { parseCsvOptions, readCsv, readUpdf, renderTerminalTable, writeUpdf } from up.data
 
 func main() {
     df = readCsv("sales.csv")
@@ -37,7 +37,7 @@ func main() {
 Numeric and string series expose vectorized cleaning, window, ranking, and binning operations without mutating the source column.
 
 ```up
-import up.data
+import { dfFromSeries, renderTerminalTable, seriesNullableFloat } from up.data
 
 func main() {
     raw = seriesNullableFloat("temp", [18.0, 0.0, 0.0, 24.0, 26.0], [true, false, false, true, true])
@@ -56,7 +56,7 @@ func main() {
 Chain immutable `DataFrame` transformations to filter ranges, sort on multiple keys, compute frequency counts, explode delimited tags, and reshape between wide and long layouts.
 
 ```up
-import up.data
+import { dfCrosstab, dfPivotAgg, parseCsv, renderTerminalTable } from up.data
 
 func main() {
     df = parseCsv("""region,tier,revenue,tags
@@ -86,7 +86,7 @@ east,pro,310.0,cloud
 Use `dfGroupBy` for single keys and `dfGroupByMulti` for composite keys. Relational joins support all 7 standard modes (`inner`, `left`, `right`, `outer`, `semi`, `anti`, `cross`) plus ordered time-series as-of joins (`backward`, `forward`, `nearest`).
 
 ```up
-import up.data
+import { dfFromSeries, dfJoinAsof, renderTerminalTable, seriesFloat, seriesStr } from up.data
 
 func main() {
     trades = dfFromSeries([
@@ -108,7 +108,7 @@ func main() {
 For larger workloads, wrap a `DataFrame` or CSV path in a `LazyFrame` to inspect the optimized operator plan before execution, or split into a `PartitionedFrame` to run map-reduce sums and filters across multiple CPU threads.
 
 ```up
-import up.data
+import { dataFormatFloat, dfPartition, readCsv, renderTerminalTable, scanFrame } from up.data
 
 func main() {
     df = readCsv("transactions.csv")

@@ -21,7 +21,7 @@
 
 ## Install
 
-Install `up.data` using [upkg](https://upkg.uplang.dev):
+Requires the [up v0.3.0](https://github.com/KennethanCeyer/up/releases/tag/v0.3.0) toolchain. Install `up.data` using [upkg](https://upkg.uplang.dev):
 
 ```bash
 up pkg add up.data
@@ -30,6 +30,9 @@ up pkg add up.data
 Or declare it in `upkg.toml` and run `up pkg install`:
 
 ```toml
+[toolchain]
+up = "0.3.0"
+
 [dependencies]
 "up.data" = "0.2.0"
 ```
@@ -39,7 +42,7 @@ Or declare it in `upkg.toml` and run `up pkg install`:
 Parse a CSV dataset with automatic type inference, compute a regional summary, run a 4 thread parallel sum, and print a box-drawn terminal table:
 
 ```up
-import up.data
+import { dataFormatFloat, dfGroupBy, parseCsv, renderTerminalTable } from up.data
 
 func main() {
     csv = """region,quarter,revenue,units

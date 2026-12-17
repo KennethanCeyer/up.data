@@ -4,7 +4,19 @@ import math
 import file
 import path
 import bytes
-import mod
+import {
+    DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
+    dataFastTrim, dataFormatFloat, dataIsNullToken,
+    decodeUpdf, dfConcatCols, dfConcatRows, dfCrosstab, dfEmpty, dfFromSeries,
+    dfGroupBy, dfGroupByMulti, dfJoin, dfJoinAsof, dfMelt, dfParseTsv, dfPartition,
+    dfPivot, dfPivotAgg, dfToJson, dtypeName, encodeUpdf,
+    parseCsv, parseCsvOptions, parseJson, parseJsonl,
+    readCsv, readJsonl, readTsv, readUpdf, renderTerminalTable, scanFrame,
+    seriesAdd, seriesBool, seriesCorr, seriesDiv, seriesFloat, seriesInt,
+    seriesLinspace, seriesMul, seriesNullableFloat, seriesNullableStr, seriesStr,
+    seriesSub, toUpnoteTableJson, upDataVersion, writeCsv, writeJsonl, writeTsv,
+    writeUpdf
+} from mod
 
 test "series: creation, accessors, nulls, math, windows, strings, and sorting" {
     assertEq(upDataVersion(), "0.2.0")

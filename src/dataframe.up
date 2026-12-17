@@ -2,7 +2,10 @@
 
 import c
 import math
-import series
+import {
+    DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series, dtypeName,
+    seriesCorr, seriesFloat, seriesInt, seriesNullableFloat, seriesNullableStr, seriesStr
+} from series
 
 ## Worker helper computing a partial float sum over [start, end) of a packed f64 buffer.
 ##

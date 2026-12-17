@@ -1,7 +1,7 @@
 # up.data: Hash joins (inner, left, right, outer, semi, anti, cross)
 
-import series
-import dataframe
+import { DTYPE_INT, Series, seriesNullableStr } from series
+import { DataFrame } from dataframe
 
 ## Perform a relational hash join between two DataFrames on distinct left and right key columns.
 ##

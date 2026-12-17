@@ -111,7 +111,7 @@ const HIGHLIGHTS = [
         "desc": "RFC 4180 CSV and TSV with type inference, JSON and JSONL codecs, and CRC32-verified zlib .updf binary containers."
     }
 ]
-const HERO_CODE = "import up.data\n\nfunc main() {\n    df = readCsv(\"sales.csv\")\n    plan = scanFrame(df).filterGt(\"revenue\", 100.0).sortBy(\"revenue\", false)\n    summary = dfGroupBy(plan.collect(), \"region\").summary(\"revenue\")\n    print(renderTerminalTable(summary, 10, true))\n    print(\"4 thread total:\", dfPartition(df, 4).sumPar(\"revenue\"))\n}"
+const HERO_CODE = "import { dfGroupBy, dfPartition, readCsv, renderTerminalTable, scanFrame } from up.data\n\nfunc main() {\n    df = readCsv(\"sales.csv\")\n    plan = scanFrame(df).filterGt(\"revenue\", 100.0).sortBy(\"revenue\", false)\n    summary = dfGroupBy(plan.collect(), \"region\").summary(\"revenue\")\n    print(renderTerminalTable(summary, 10, true))\n    print(\"4 thread total:\", dfPartition(df, 4).sumPar(\"revenue\"))\n}"
 const COMPARISON_ROWS = [
     {
         "feature": "Runtime",

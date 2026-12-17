@@ -1,8 +1,10 @@
 # up.data: Hash-partitioned GroupBy aggregations (sum, mean, min, max, count, std, median, summary)
 
 import math
-import series
-import dataframe
+import {
+    DTYPE_STR, Series, seriesFloat, seriesInt, seriesNullableFloat, seriesNullableStr, seriesStr
+} from series
+import { DataFrame } from dataframe
 
 ## Hash-grouped DataFrame partition table supporting single- and multi-metric aggregations.
 class GroupBy {

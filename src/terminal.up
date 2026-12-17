@@ -1,8 +1,8 @@
 # up.data: Rich Unicode terminal table rendering and upterm/upnote display serialization
 
-import series
-import dataframe
-import codec
+import { DTYPE_FLOAT, DTYPE_INT, dtypeName } from series
+import { DataFrame } from dataframe
+import { dataEscapeJson, dfToJson } from codec
 
 ## Pad a cell string on the left or right with spaces to reach width.
 ##

@@ -1,10 +1,10 @@
 # up.data: Lazy query planner (LazyFrame) and Dask-style parallel partitioned frames (PartitionedFrame)
 
 import c
-import series
-import dataframe
-import groupby
-import codec
+import { dataFormatFloat, seriesFloat, seriesStr } from series
+import { DataFrame, dfConcatRows, dfEmpty } from dataframe
+import { dfGroupBy } from groupby
+import { dfToCsv, parseCsv, readCsv } from codec
 
 ## Lazy plan operation: filter numeric column greater than threshold.
 const LAZY_FILTER_GT: int = 1
