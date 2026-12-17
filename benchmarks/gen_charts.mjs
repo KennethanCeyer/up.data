@@ -139,9 +139,9 @@ function buildSvg(data, theme) {
   let lx = padX;
   for (const eng of ENGINES) {
     const col = isDark ? eng.dark : eng.light;
-    out.push(`<rect x="${lx}" y="70" width="10" height="10" rx="2" fill="${col}" />`);
+    out.push(`<rect x="${lx.toFixed(1)}" y="70" width="10" height="10" rx="2" fill="${col}" />`);
     out.push(
-      `<text x="${lx + 15}" y="79" fill="${eng.highlight ? fg : muted}" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="${eng.highlight ? "700" : "400"}">${esc(eng.label)}</text>`
+      `<text x="${(lx + 15).toFixed(1)}" y="79" fill="${eng.highlight ? fg : muted}" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="${eng.highlight ? "700" : "400"}">${esc(eng.label)}</text>`
     );
     lx += eng.label.length * 7.2 + 34;
   }
@@ -155,16 +155,24 @@ function buildSvg(data, theme) {
     const px = padX + colIdx * (panelW + colGap);
     const py = topY + rowIdx * (panelH + rowGap);
 
-    out.push(`<rect x="${px}" y="${py}" width="${panelW}" height="${panelH}" rx="8" fill="${card}" stroke="${border}" stroke-width="1" />`);
-    out.push(
-      `<text x="${px + 14}" y="${py + 23}" fill="${fg}" font-family="'Plus Jakarta Sans', sans-serif" font-size="13" font-weight="700">${esc(w.shortTitle)}</text>`
-    );
-
     const vals = ENGINES.map((e) => ({
       eng: e,
       val: Number(enginesData[e.key]?.[w.field] ?? 0)
     }));
     const maxV = Math.max(1, ...vals.map((x) => x.val));
+    const minPos = Math.min(...vals.map((x) => Math.max(0.1, x.val)));
+    const useLog = maxV / minPos > 20;
+    const maxLog = Math.log10(1 + maxV);
+
+    out.push(`<rect x="${px}" y="${py}" width="${panelW}" height="${panelH}" rx="8" fill="${card}" stroke="${border}" stroke-width="1" />`);
+    out.push(
+      `<text x="${px + 14}" y="${py + 23}" fill="${fg}" font-family="'Plus Jakarta Sans', sans-serif" font-size="13" font-weight="700">${esc(w.shortTitle)}</text>`
+    );
+    if (useLog) {
+      out.push(
+        `<text x="${px + panelW - 14}" y="${py + 23}" text-anchor="end" fill="${muted}" font-family="'Roboto Mono', monospace" font-size="9.5">log10 scale</text>`
+      );
+    }
 
     const labelW = 94;
     const valW = 72;
@@ -176,7 +184,8 @@ function buildSvg(data, theme) {
 
     vals.forEach((item, bi) => {
       const by = barStartY + bi * (barH + barGap);
-      const bw = Math.max(3, (item.val / maxV) * maxBarW);
+      const frac = useLog ? Math.log10(1 + Math.max(0, item.val)) / maxLog : item.val / maxV;
+      const bw = Math.max(4, frac * maxBarW);
       const fill = isDark ? item.eng.dark : item.eng.light;
       out.push(
         `<text x="${barX - 8}" y="${by + 12}" text-anchor="end" fill="${item.eng.highlight ? fg : muted}" font-family="'Roboto Mono', monospace" font-size="10" font-weight="${item.eng.highlight ? "700" : "400"}">${esc(item.eng.key)}</text>`

@@ -143,5 +143,6 @@ jobs:
         run: |
           npm run build
           test -f dist/index.html
+          test -f dist/benchmarks/index.html
           test -f dist/reference/index.html
           test -f dist/playground/index.html

@@ -32,27 +32,34 @@ This page compares `up.data` against Pandas, Polars, DuckDB, and Dask across API
 | Parallel sum | Single-threaded NumPy | `ddf["v"].sum().compute()` | `dfPartition(df, 4).sumPar("v")` |
 | Deferred plan | Not built in | `ddf.visualize()` | `scanFrame(df).filterGt(...).explain()` |
 
-## Reproducible GCP `n2-standard-8` Benchmark Suite
+## Verified GCP `n2-standard-8` Benchmark Suite
 
-To prevent local laptop drift or noisy shared CI runners, published latency and peak RSS numbers are measured exclusively on an isolated ephemeral Google Cloud Compute Engine `n2-standard-8` instance (8 vCPU, 32 GB RAM) using median of 5 isolated process runs with output parity verification across `up.data`, Pandas, Polars, DuckDB, and Dask.
+To eliminate local laptop drift and noisy shared CI runners, published latency and peak RSS numbers are measured on an isolated ephemeral Google Cloud Compute Engine `n2-standard-8` instance (Intel Ice Lake, 8 vCPU, 31.3 GB RAM, Ubuntu 24.04.5 LTS, kernel `7.0.0-1021-gcp`) with OS page caches dropped prior to timing, using median of 5 isolated child-process runs and strict numerical output parity verification across `up.data` (`-O3`), Pandas 3.1.2, Polars 2.2.0, DuckDB 2.0.1, and Dask 2026.11.0.
 
-Workloads evaluated on the same generated 50,000 row transaction CSV and 500 row dimension table:
+<p align="center">
+  <img src="./assets/bench_dark.svg#gh-dark-mode-only" alt="up.data GCP n2-standard-8 benchmark chart (dark)" />
+  <img src="./assets/bench_light.svg#gh-light-mode-only" alt="up.data GCP n2-standard-8 benchmark chart (light)" />
+</p>
 
-1. CSV parsing with automatic type inference
-2. Numeric filter (`revenue > 250.0`) followed by descending sort
-3. 7 metric GroupBy summary (`count`, `sum`, `mean`, `min`, `median`, `max`, `std`)
-4. Integer-key hash inner join against the dimension table
-5. 20 step rolling mean plus 4 thread parallel sum reduction
-6. Isolated cold start wall time and peak process RSS memory
+Workloads evaluated on the same deterministic 500,000 row transaction dataset (15.56 MiB CSV, 3.04 MiB Snappy Parquet, 5.32 MiB CRC32 zlib `.updf`) and 5,000 row store dimension table ([CI Run 49958891501](https://github.com/KennethanCeyer/up/actions/runs/49958891501), measured 2026-12-17T02:27:09Z):
+
+| Workload (500,000 rows) | `up.data` (`-O3`) | Pandas 3.1.2 | Polars 2.2.0 | DuckDB 2.0.1 | Dask 2026.11.0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CSV Parse + Type Inference | 3,774 ms | 24.8 ms | 27.9 ms | 97.0 ms | 82.9 ms |
+| Binary / Columnar Read (`.updf` / Parquet) | 4,331 ms | 36.8 ms | 13.4 ms | 31.4 ms | 57.7 ms |
+| Filter (`revenue > 250`) + GroupBy (6 Aggs) | 501 ms | 26.8 ms | 11.9 ms | 6.53 ms | 119 ms |
+| Multi-key Sort (`region` ASC, `revenue` DESC) | 1,343 ms | 72.7 ms | 46.9 ms | 66.6 ms | 147 ms |
+| Hash Inner Join (500K x 5K on `store_id`) | 1,249 ms | 22.8 ms | 14.7 ms | 32.5 ms | 96.2 ms |
+| Rolling Window (20-step mean + sum) | 76.0 ms | 14.4 ms | 13.4 ms | 56.8 ms | 139 ms |
+| Cold End-to-End Wall Time | 11,752 ms | 616 ms | 329 ms | 459 ms | 1,448 ms |
+| Peak Process RSS | 651.5 MiB | 363.7 MiB | 254.4 MiB | 245.3 MiB | 429.3 MiB |
 
 Run the suite on an ephemeral GCP `n2-standard-8` runner:
 
 ```bash
 gh workflow run bench-n2-gcp.yml -R KennethanCeyer/up --ref main \
-  -f suite=repo \
-  -f target_repo=up.data \
-  -f bench_profile=data-plot \
-  -f bench_script=benchmarks/run_n2.sh
+  -f ref=main -f suite=repo -f target_repo=up.data -f target_ref=main \
+  -f bench_profile=data-plot
 ```
 
-The benchmark entrypoint lives at [benchmarks/run_n2.sh](../benchmarks/run_n2.sh) with native source [benchmarks/bench_updata.up](../benchmarks/bench_updata.up) and peer driver [benchmarks/bench_n2.py](../benchmarks/bench_n2.py).
+The benchmark entrypoint lives at [benchmarks/run_n2.sh](../benchmarks/run_n2.sh) with native source [benchmarks/bench_updata.up](../benchmarks/bench_updata.up), peer driver [benchmarks/bench_n2.py](../benchmarks/bench_n2.py), chart generator [benchmarks/gen_charts.mjs](../benchmarks/gen_charts.mjs), and raw verified JSON [benchmarks/results.json](../benchmarks/results.json).

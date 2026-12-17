@@ -71,9 +71,27 @@ up run -O3 examples/quickstart.up
 - **Lazy Plans and Parallel Partitions**: Deferred `LazyFrame` (`scanFrame`, `scanCsv`, `explain`, `collect`) with predicate pushdown, plus `PartitionedFrame` (`dfPartition`, `sumPar`, `meanPar`, `filterGtPar`, `groupBySumPar`) backed by `upflow`.
 - **Native I/O and Display**: RFC 4180 CSV and TSV with custom delimiter options, JSON and JSONL codecs, zlib-compressed CRC32 `.updf` binary containers, terminal tables, Markdown, HTML, and `upnote` MIME tables.
 
-## Peer Comparison and Benchmarks
+## Peer Comparison and GCP `n2-standard-8` Benchmarks
 
-See [docs/COMPARISON.md](./docs/COMPARISON.md) for the full feature matrix against Pandas, Polars, DuckDB, and Dask, migration tables, and the isolated Google Cloud `n2-standard-8` benchmark suite (`benchmarks/run_n2.sh`) measuring median of 5 runs with output parity verification.
+<p align="center">
+  <img src="./docs/assets/bench_dark.svg#gh-dark-mode-only" alt="up.data GCP n2-standard-8 benchmark chart (dark)" />
+  <img src="./docs/assets/bench_light.svg#gh-light-mode-only" alt="up.data GCP n2-standard-8 benchmark chart (light)" />
+</p>
+
+Measured on an isolated ephemeral Google Cloud `n2-standard-8` VM (Intel Ice Lake, 8 vCPU, 31.3 GB RAM, Ubuntu 24.04.5 LTS, kernel `7.0.0-1021-gcp`, [CI Run 49958891501](https://github.com/KennethanCeyer/up/actions/runs/49958891501)) across 500,000 fact rows x 6 columns (15.56 MiB CSV, 3.04 MiB Parquet, 5.32 MiB `.updf`) and a 5,000 row dimension table using median of 5 isolated process runs with strict numerical output parity across all 5 engines:
+
+| Workload (500,000 rows) | `up.data` (`-O3`) | Pandas 3.1.2 | Polars 2.2.0 | DuckDB 2.0.1 | Dask 2026.11.0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CSV Parse + Type Inference | 3,774 ms | 24.8 ms | 27.9 ms | 97.0 ms | 82.9 ms |
+| Binary / Columnar Read (`.updf` / Parquet) | 4,331 ms | 36.8 ms | 13.4 ms | 31.4 ms | 57.7 ms |
+| Filter + GroupBy (6 Aggs) | 501 ms | 26.8 ms | 11.9 ms | 6.53 ms | 119 ms |
+| Multi-key Sort (`region` ASC, `revenue` DESC) | 1,343 ms | 72.7 ms | 46.9 ms | 66.6 ms | 147 ms |
+| Hash Inner Join (500K x 5K) | 1,249 ms | 22.8 ms | 14.7 ms | 32.5 ms | 96.2 ms |
+| Rolling Window (20-step mean + sum) | 76.0 ms | 14.4 ms | 13.4 ms | 56.8 ms | 139 ms |
+| Cold End-to-End Wall Time | 11,752 ms | 616 ms | 329 ms | 459 ms | 1,448 ms |
+| Peak Process RSS | 651.5 MiB | 363.7 MiB | 254.4 MiB | 245.3 MiB | 429.3 MiB |
+
+See [benchmarks/README.md](./benchmarks/README.md) for full provenance, [docs/COMPARISON.md](./docs/COMPARISON.md) for the complete feature matrix and migration guide, and [data.uplang.dev/benchmarks](https://data.uplang.dev/benchmarks) for the live benchmark dashboard.
 
 ## Documentation
 

@@ -10,8 +10,10 @@ import {
     toggleThemeValue
 } from 'wrapup'
 import { REFERENCE_ITEMS, REFERENCE_MODULES, REFERENCE_STATS } from './data/reference.upx'
+import { BENCH_ENV, BENCH_META } from './data/benchmarks.upx'
 import { BrandMark } from './components/BrandMark.upx'
 import { InteractiveWorkspace } from './components/InteractiveWorkspace.upx'
+import { BenchmarksPage } from './pages/BenchmarksPage.upx'
 
 const ECOSYSTEM = [
     {
@@ -150,6 +152,9 @@ const COMPARISON_ROWS = [
 
 export func getRouteMeta(route) {
     const p = normalizePath(route)
+    if p === "/benchmarks" {
+        return { path: "/benchmarks", title: "GCP n2-standard-8 Benchmarks | up.data", description: "Verified isolated Google Cloud n2-standard-8 benchmarks comparing up.data (-O3) against Pandas, Polars, DuckDB, and Dask on 500,000-row tabular datasets." }
+    }
     if p === "/reference" {
         return { path: "/reference", title: "API Reference | up.data", description: "Complete 100% docstring API reference for up.data." }
     }
@@ -191,6 +196,7 @@ export func App({ initialPath = "/" }) {
 
     const navItems = [
         { label: "Overview", href: "/", active: route === "/" },
+        { label: "Benchmarks", href: "/benchmarks", active: route === "/benchmarks" },
         { label: "Playground", href: "/playground", active: route === "/playground" },
         { label: "Reference", href: "/reference", active: route === "/reference" }
     ]
@@ -216,7 +222,9 @@ export func App({ initialPath = "/" }) {
                 githubHref="https://github.com/KennethanCeyer/up.data"
             />
             <main className="site-main">
-                {route === "/reference" ? (
+                {route === "/benchmarks" ? (
+                    <BenchmarksPage theme={theme} />
+                ) : route === "/reference" ? (
                     <section className="sec" style={{ borderBottom: "none" }}>
                         <h1>API Reference</h1>
                         <p className="sec-sub">{REFERENCE_STATS.totalSymbols} exported symbols across {REFERENCE_STATS.moduleCount} modules (100% docstring coverage).</p>
@@ -242,7 +250,8 @@ export func App({ initialPath = "/" }) {
                                 <p>Native columnar DataFrames, typed Series, GroupBy, hash joins, and .updf binary I/O.</p>
                                 <div className="install-pill"><code>$ up pkg add up.data</code></div>
                                 <div className="btn-row">
-                                    <a className="btn-primary" href="/playground" onClick={(e) => { e.preventDefault(); navigate("/playground") }}>Interactive Playground</a>
+                                    <a className="btn-primary" href="/benchmarks" onClick={(e) => { e.preventDefault(); navigate("/benchmarks") }}>GCP n2 Benchmarks</a>
+                                    <a className="btn-ghost" href="/playground" onClick={(e) => { e.preventDefault(); navigate("/playground") }}>Interactive Playground</a>
                                     <a className="btn-ghost" href="/reference" onClick={(e) => { e.preventDefault(); navigate("/reference") }}>API Reference ({REFERENCE_STATS.totalSymbols})</a>
                                     <a className="btn-ghost" href="https://github.com/KennethanCeyer/up.data" target="_blank" rel="noreferrer">GitHub</a>
                                 </div>
@@ -264,8 +273,22 @@ export func App({ initialPath = "/" }) {
                         </section>
 
                         <section className="sec">
-                            <h2>Peer Library Comparison</h2>
-                            <p className="sec-sub">Feature parity across Pandas, Polars, DuckDB, and Dask. Published latency and peak RSS suites run on isolated Google Cloud n2-standard-8 runners using median of 5 runs with output parity verification.</p>
+                            <h2>Peer Library Comparison &amp; GCP n2-standard-8 Benchmarks</h2>
+                            <p className="sec-sub">
+                                Verified head-to-head results on {Number(BENCH_META.rows || 500000).toLocaleString("en-US")} rows comparing up.data (-O3) against Pandas, Polars, DuckDB, and Dask on isolated Google Cloud {BENCH_ENV.machineType || "n2-standard-8"} hardware ({BENCH_ENV.cpuPlatform || "Intel Ice Lake"}, {BENCH_ENV.vcpus || 8} vCPU).
+                            </p>
+                            <div className="card" style={{ padding: "14px", marginBottom: "18px" }}>
+                                <img
+                                    className="chart-img"
+                                    src={`/assets/bench_${suffix}.svg`}
+                                    alt="up.data vs Pandas, Polars, DuckDB, and Dask GCP n2-standard-8 Benchmarks"
+                                />
+                            </div>
+                            <div style={{ marginBottom: "22px" }}>
+                                <a className="btn-ghost" href="/benchmarks" onClick={(e) => { e.preventDefault(); navigate("/benchmarks") }}>
+                                    Explore Full Benchmark Tables &amp; Provenance
+                                </a>
+                            </div>
                             <div className="card" style={{ overflowX: "auto" }}>
                                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.9rem" }}>
                                     <thead>
