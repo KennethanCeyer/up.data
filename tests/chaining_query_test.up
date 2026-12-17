@@ -3,6 +3,7 @@
 
 import file
 import math
+import path
 import {
     DataFrame, DataRow, Series,
     dfEmpty, dfFromRecords, dfFromRows, dfQueryMask, parseCsv, readCsv, readJson, readJsonl, readTsv, readUpdf,
@@ -366,7 +367,7 @@ test "pandas-grade DataFrame fluent chaining, GroupBy transforms, joins, reshape
     assert(approxEq(ag.col("sum").atFloat(0), 30.0, 0.001))
 
     # Fluent I/O and display methods (write* return this for unbroken chaining!)
-    base = "/tmp/updata_chain_io"
+    base = path.join(file.tempDir(), "updata_chain_io")
     chainedIo = wide
         .writeCsv(base + ".csv")
         .writeTsv(base + ".tsv")
