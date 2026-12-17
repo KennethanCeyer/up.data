@@ -1,6 +1,6 @@
-# up.data quickstart: CSV loading, GroupBy summary, rolling EWMA, and terminal table rendering
+# up.data quickstart: fluent DataFrame chaining, declarative df.query/df.eval, native upquery, and Dask-style parallel reductions
 
-import { dataFormatFloat, dfGroupBy, parseCsv, renderTerminalTable } from mod
+import { dataFormatFloat, dfFromRows, parseCsv } from mod
 
 func main() {
     csv = """region,quarter,revenue,units
@@ -12,7 +12,37 @@ north,Q1,84.0,9
 north,Q2,115.0,11
 """
     df = parseCsv(csv)
-    summary = dfGroupBy(df, "region").summary("revenue").sortBy("sum", false)
-    print(renderTerminalTable(summary, 10, false))
-    print("4-thread parallel revenue total:", dataFormatFloat(df.sumPar("revenue", 4), 2))
+
+    # 1. Pure fluent chaining + declarative df.query / df.eval + GroupBy chaining
+    summary = df
+        .query("revenue >= 90 and units >= 10")
+        .eval("unit_rev = revenue / units")
+        .groupBy("region")
+        .aggMulti([
+            ["revenue", "count", "rows"],
+            ["revenue", "sum", "total_rev"],
+            ["unit_rev", "mean", "avg_unit_rev"]
+        ])
+        .sortDesc("total_rev")
+    print(summary.toTable(10, false))
+
+    # 2. Pure native upquery standalone over df.rows()
+    topRows = from r in df.rows()
+              where r.f("revenue") >= 115.0
+              orderby r.f("revenue") desc
+              take 3
+              select r
+    print(dfFromRows(topRows).toTable(5, false))
+
+    # 3. Mixed fluent chaining + inline native upquery (.queryRows) + Dask-style PartitionedFrame
+    mixed = df
+        .assignExpr("unit_rev", "revenue / units")
+        .queryRows(rows =>
+            from r in rows
+            where r.f("unit_rev") > 9.5 && r.s("region") != "north"
+            orderby r.f("revenue") desc
+            select r
+        )
+        .repartition(2)
+    print("Mixed parallel total:", dataFormatFloat(mixed.sumPar("revenue"), 2))
 }

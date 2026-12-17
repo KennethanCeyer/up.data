@@ -39,10 +39,10 @@ up = "0.3.0"
 
 ## Quick Start
 
-Parse a CSV dataset with automatic type inference, compute a regional summary, run a 4 thread parallel sum, and print a box-drawn terminal table:
+Chain declarative `df.query` / `df.eval`, fluent Pandas/Dask-style methods, and native `upquery` (`from r in ...`) separately, simultaneously, or mixed in a single pipeline:
 
 ```up
-import { dataFormatFloat, dfGroupBy, parseCsv, renderTerminalTable } from up.data
+import { dataFormatFloat, dfFromRows, parseCsv } from up.data
 
 func main() {
     csv = """region,quarter,revenue,units
@@ -54,9 +54,39 @@ north,Q1,84.0,9
 north,Q2,115.0,11
 """
     df = parseCsv(csv)
-    summary = dfGroupBy(df, "region").summary("revenue").sortBy("sum", false)
-    print(renderTerminalTable(summary, 10, false))
-    print("4 thread total:", dataFormatFloat(df.sumPar("revenue", 4), 2))
+
+    # 1. Fluent chaining + declarative df.query / df.eval + GroupBy
+    summary = df
+        .query("revenue >= 90 and units >= 10")
+        .eval("unit_rev = revenue / units")
+        .groupBy("region")
+        .aggMulti([
+            ["revenue", "count", "rows"],
+            ["revenue", "sum", "total_rev"],
+            ["unit_rev", "mean", "avg_unit_rev"]
+        ])
+        .sortDesc("total_rev")
+    print(summary.toTable(10, false))
+
+    # 2. Native upquery standalone over df.rows()
+    topRows = from r in df.rows()
+              where r.f("revenue") >= 115.0
+              orderby r.f("revenue") desc
+              take 3
+              select r
+    print(dfFromRows(topRows).toTable(5, false))
+
+    # 3. Mixed chaining + inline upquery (.queryRows) + Dask-style PartitionedFrame
+    mixed = df
+        .assignExpr("unit_rev", "revenue / units")
+        .queryRows(rows =>
+            from r in rows
+            where r.f("unit_rev") > 9.5 && r.s("region") != "north"
+            orderby r.f("revenue") desc
+            select r
+        )
+        .repartition(2)
+    print("Mixed parallel total:", dataFormatFloat(mixed.sumPar("revenue"), 2))
 }
 ```
 
@@ -68,11 +98,12 @@ up run -O3 examples/quickstart.up
 
 ## Capabilities
 
-- **Typed `Series` with dictionary compression & null bitmaps**: `f64`, `i64`, `bool`, and `u8`/`i32` dictionary-encoded `str` vectors with zero-overhead non-null bitmaps, `dropna`, `fillnaFloat`, `ffill`, `bfill`, `interpolate`, `clip`, `shift`, `diff`, `pctChange`, `cumsum`, `cummax`, `cummin`, `cumprod`, `expandingSum`, `expandingMean`, parallel O(n) `rollingMean`/`rollingSum`, O(n) monotonic-deque `rollingMin`/`rollingMax`, O(n) `rollingStd`, `ewmMean`, `ewmStd`, `rank`, `pctRank`, `zscore`, `minMaxScale`, `skew`, `kurtosis`, `cut`, `qcut`, and string transforms.
-- **Columnar `DataFrame`**: `select`, `dropCols`, `rename`, `withCol`, parallel `filterGt`/`filterGe`/`filterLt`, `filterBetween`, `filterIsIn`, parallel bucket + IEEE-754 radix `sortByMulti`, single-spawn multi-column `takePtr`, `sample`, `dropDuplicates`, `valueCounts`, `explode`, `dfMelt`, `dfPivot`, `dfPivotAgg`, `dfCrosstab`, `dfConcatRows`, `dfConcatCols`, `describe`, and `corrMatrix`.
-- **GroupBy and Joins**: Single and multi-key `dfGroupBy` / `dfGroupByMulti` (`agg`, `count`, `sum`, `mean`, `min`, `max`, `median`, `std`, `first`, `last`, `nunique`, `quantile`, `summary`) with parallel shifted-origin variance merges, plus flat-table parallel relational joins (`inner`, `left`, `right`, `outer`, `semi`, `anti`, `cross`) and ordered `dfJoinAsof` (`backward`, `forward`, `nearest`).
-- **Lazy Plans and Parallel Partitions**: Deferred `LazyFrame` (`scanFrame`, `scanCsv`, `filterBetween`, `sortByMulti`, `groupByAgg`, `explain`, `collect`) with predicate and projection pushdown, plus `PartitionedFrame` (`dfPartition`, `sumPar`, `meanPar`, `filterGtPar`, `groupBySumPar`) backed by `upflow`.
-- **Native I/O and Display**: Multi-threaded 64-bit SWAR RFC 4180 CSV/TSV with parallel range reads and projection pushdown (`readCsvProjected`), JSON/JSONL codecs, xxhash64-verified striped LZ4 columnar `.updf` binary containers (with v1 zlib backward compatibility), terminal tables, Markdown, HTML, and `upnote` MIME tables.
+- **Fluent Chaining + Declarative `df.query`/`df.eval` + Native `upquery` Interop**: Chain every operation directly on `DataFrame`, `Series`, `GroupBy`, `LazyFrame`, and `PartitionedFrame` (`filter`, `keep`, `query`, `eval`, `assignExpr`, `assignFloat`/`Int`/`Str`/`Bool`, `mapColFloat`/`Str`, `pipe`, `tap`, `groupBy`, `join`, `merge`, `melt`, `pivot`, `pivotTable`, `crosstab`, `lazy`, `repartition`, `writeCsv`/`Updf`, `toTable`, `show`). Combine freely with native `up` `upquery` (`from r in df.rows() where ... orderby ... select r` -> `dfFromRows(...)`, `df.takeRows(...)`, or inline `df.queryRows(rows => from r in rows ...)`).
+- **Typed `Series` with dictionary compression & null bitmaps**: `f64`, `i64`, `bool`, and `u8`/`i32` dictionary-encoded `str` vectors with fluent `add`/`sub`/`mul`/`div`/`pow`/`sqrt`/`log`/`round`/`mapFloat`/`filterFloat`/`gt`/`between`/`argmax`/`argmin`, zero-overhead non-null bitmaps, `dropna`, `fillnaFloat`, `ffill`, `bfill`, `interpolate`, `clip`, `shift`, `diff`, `pctChange`, `cumsum`, `cummax`, `cummin`, `cumprod`, `expandingSum`, `expandingMean`, parallel O(n) `rollingMean`/`rollingSum`, O(n) monotonic-deque `rollingMin`/`rollingMax`, O(n) `rollingStd`, `ewmMean`, `ewmStd`, `rank`, `pctRank`, `zscore`, `minMaxScale`, `skew`, `kurtosis`, `cut`, `qcut`, and string transforms.
+- **Columnar `DataFrame`**: `select`, `exclude`, `dropCols`, `rename`, `renameCols`, `withCol`, `withCols`, `castFloat`/`Int`/`Str`, parallel `filterGt`/`Ge`/`Lt`, `filterLe`/`Eq`/`Ne`/`Between`/`IsIn`/`Contains`/`StartsWith`/`EndsWith`, parallel bucket + IEEE-754 radix `sortByMulti`, `sortAsc`/`sortDesc`, `skip`/`limit`, `sample`/`sampleFrac`, `distinct`/`duplicated`/`dropDuplicates`, `nullCounts`, `valueCounts`, `explode`, `melt`, `pivot`, `pivotTable`, `crosstab`, `concat`/`concatCols`, `describe`, `aggCol`, and `corrMatrix`.
+- **GroupBy and Joins**: Fluent `df.groupBy(col)` / `df.groupByMulti(cols)` (`agg`, `aggMulti`, `count`, `sum`, `mean`, `min`, `max`, `median`, `std`, `first`, `last`, `nunique`, `quantile`, `summary`, `keys`, `getGroup`, `head`, `transformMean`, `transformSum`) with parallel shifted-origin variance merges, plus flat-table parallel relational joins (`df.join`, `df.joinOn`, `df.merge`, `inner`/`left`/`right`/`outer`/`semi`/`anti`/`cross`) and ordered `df.joinAsof` (`backward`, `forward`, `nearest`).
+- **Lazy Plans and Dask-style Parallel Partitions**: Deferred `LazyFrame` (`df.lazy()`, `scanCsv`, `query`, `assignExpr`, `eval`, `join`, `groupByAgg`, `sortByMulti`, `pipe`, `rows`, `queryRows`, `explain`, `collect`) with predicate and projection pushdown, plus Dask-style `PartitionedFrame` (`df.repartition(n)`, `mapPartitions`, `query`, `filter`, `assignExpr`, `eval`, `sumPar`, `meanPar`, `minPar`, `maxPar`, `countPar`, `groupBySumPar`, `groupByAggPar`, `sortByPar`, `head`, `rows`, `queryRows`) backed by `upflow`.
+- **Native I/O and Display**: Multi-threaded 64-bit SWAR RFC 4180 CSV/TSV with parallel range reads and projection pushdown (`readCsvProjected`), JSON/JSONL codecs, xxhash64-verified striped LZ4 columnar `.updf` binary containers (with v1 zlib backward compatibility), chainable `writeCsv`/`Tsv`/`Json`/`Jsonl`/`Updf`, terminal tables (`toTable`, `show`), Markdown, HTML, and `upnote` MIME tables.
 
 ## Peer Comparison and GCP `n2-standard-8` Benchmarks
 

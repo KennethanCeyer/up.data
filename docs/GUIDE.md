@@ -51,42 +51,61 @@ func main() {
 }
 ```
 
-## Filtering, Sorting, and Reshaping
+## Filtering, Chaining, `df.query`, and Native `upquery`
 
-Chain immutable `DataFrame` transformations to filter ranges, sort on multiple keys, compute frequency counts, explode delimited tags, and reshape between wide and long layouts.
+Every transformation is available directly as a fluent method on `DataFrame`, `Series`, `GroupBy`, `LazyFrame`, and `PartitionedFrame` — and can be freely used separately, simultaneously, or mixed with Pandas-style `df.query`/`df.eval` and native `up` `upquery` (`from r in df.rows() ...`):
 
 ```up
-import { dfCrosstab, dfPivotAgg, parseCsv, renderTerminalTable } from up.data
+import { dfFromRows, parseCsv } from up.data
 
 func main() {
-    df = parseCsv("""region,tier,revenue,tags
-west,pro,240.0,core|fast
-east,free,85.0,core
-west,free,140.0,cloud|fast
-east,pro,310.0,cloud
+    df = parseCsv("""region,tier,revenue,cost,tags
+west,pro,240.0,100.0,core|fast
+east,free,85.0,60.0,core
+west,free,140.0,80.0,cloud|fast
+east,pro,310.0,130.0,cloud
 """)
 
+    # 1. Pure fluent chaining + Pandas-style declarative query/eval
     top = df
-        .filterBetween("revenue", 100.0, 350.0)
-        .sortByMulti(["region", "revenue"], [true, false])
+        .query("revenue >= 100 and region in ('west', 'east')")
+        .eval("margin = revenue - cost; margin_pct = round(margin / revenue * 100, 1)")
+        .sortByMulti(["region", "margin"], [true, false])
 
-    counts = dfCrosstab(df, "region", "tier")
-    pivoted = dfPivotAgg(df, "region", "tier", "revenue", "mean")
-    exploded = df.explode("tags", "|")
+    # 2. Pure native upquery standalone over df.rows()
+    picked = from r in df.rows()
+             where r.f("revenue") > 120.0 && r.s("tier") == "pro"
+             orderby r.f("revenue") desc
+             select r
+    proOnly = dfFromRows(picked)
 
-    print(renderTerminalTable(top, 10, false))
-    print(renderTerminalTable(counts, 10, false))
-    print(renderTerminalTable(pivoted, 10, false))
-    print(renderTerminalTable(exploded, 10, false))
+    # 3. Mixed fluent chaining + inline native upquery (.queryRows) + GroupBy chaining
+    report = df
+        .assignExpr("margin", "revenue - cost")
+        .queryRows(rows =>
+            from r in rows
+            where r.f("margin") >= 60.0
+            orderby r.f("margin") desc
+            select r
+        )
+        .groupBy("region")
+        .aggMulti([["revenue", "sum", "total_rev"], ["margin", "mean", "avg_margin"]])
+        .sortDesc("total_rev")
+
+    print(top.toTable(10, false))
+    print(proOnly.toTable(10, false))
+    print(report.toTable(10, false))
+    print(df.crosstab("region", "tier").toTable(10, false))
+    print(df.pivotTable("region", "tier", "revenue", "mean").toTable(10, false))
 }
 ```
 
 ## GroupBy Aggregations and Joins
 
-Use `dfGroupBy` for single keys and `dfGroupByMulti` for composite keys. Relational joins support all 7 standard modes (`inner`, `left`, `right`, `outer`, `semi`, `anti`, `cross`) plus ordered time-series as-of joins (`backward`, `forward`, `nearest`).
+Chain `df.groupBy(col)` or `df.groupByMulti(cols)` with `agg`, `aggMulti`, `transformMean`, `transformSum`, `head`, or `getGroup`. Relational joins (`df.join`, `df.joinOn`, `df.merge`, `df.joinAsof`) support all 7 standard modes (`inner`, `left`, `right`, `outer`, `semi`, `anti`, `cross`) plus ordered time-series as-of joins (`backward`, `forward`, `nearest`).
 
 ```up
-import { dfFromSeries, dfJoinAsof, renderTerminalTable, seriesFloat, seriesStr } from up.data
+import { dfFromSeries, seriesFloat, seriesStr } from up.data
 
 func main() {
     trades = dfFromSeries([
@@ -98,34 +117,34 @@ func main() {
         seriesFloat("bid", [100.0, 102.0, 105.0, 110.0])
     ])
 
-    aligned = dfJoinAsof(trades, quotes, "ts", "backward")
-    print(renderTerminalTable(aligned, 10, false))
+    aligned = trades.joinAsof(quotes, "ts", "backward")
+    print(aligned.toTable(10, false))
 }
 ```
 
-## Lazy Queries and Parallel Partitions
+## Lazy Queries and Dask-Style Parallel Partitions
 
-For larger workloads, wrap a `DataFrame` or CSV path in a `LazyFrame` to inspect the optimized operator plan before execution, or split into a `PartitionedFrame` to run map-reduce sums and filters across multiple CPU threads.
+Chain `df.lazy()` (or `scanCsv(path)`) for deferred predicate/projection pushdown, or `df.repartition(n)` for Dask-style `PartitionedFrame` parallel pipelines (`mapPartitions`, `query`, `filter`, `assignExpr`, `groupByAggPar`, `head`, `sumPar`, `meanPar`, `minPar`, `maxPar`). Both integrate directly with native `upquery` via `.rows()` and `.queryRows(...)`:
 
 ```up
-import { dataFormatFloat, dfPartition, readCsv, renderTerminalTable, scanFrame } from up.data
+import { dataFormatFloat, readCsv } from up.data
 
 func main() {
     df = readCsv("transactions.csv")
 
-    plan = scanFrame(df)
-        .sortBy("revenue", false)
-        .filterGt("revenue", 250.0)
-        .select(["region", "revenue"])
-        .limit(20)
+    plan = df.lazy()
+        .query("revenue > 250")
+        .assignExpr("net", "revenue - cost")
+        .sortDesc("net")
+        .head(20)
 
     print(plan.explain())
     top20 = plan.collect()
 
-    shards = dfPartition(df, 4)
-    total = shards.sumPar("revenue")
-    byRegion = shards.groupBySumPar("region", "revenue")
-    print(renderTerminalTable(byRegion, 10, false))
-    print("total:", dataFormatFloat(total, 2))
+    shards = df.repartition(4)
+        .query("revenue > 100")
+        .assignExpr("net", "revenue - cost")
+    print(shards.groupByAggPar("region", "net", ["count", "sum", "mean"]).toTable(10, false))
+    print("total:", dataFormatFloat(shards.sumPar("net"), 2))
 }
 ```

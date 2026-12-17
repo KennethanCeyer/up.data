@@ -700,6 +700,130 @@ class GroupBy {
         }
         return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesNullableFloat(valCol, out, valid)])
     }
+
+    ## Return the ordered list of distinct group key strings.
+    ##
+    ## @return List of group keys in appearance order.
+    func keys() -> List<str> {
+        this.buildGeneralRows()
+        return this.groupKeys
+    }
+
+    ## Extract all rows belonging to a specific group key as a DataFrame.
+    ##
+    ## @param key Target group key string.
+    ## @return DataFrame containing rows in the matching group (empty if absent).
+    func getGroup(key: str) -> DataFrame {
+        this.buildGeneralRows()
+        for g in range(len(this.groupKeys)) {
+            if this.groupKeys[g] == key {
+                return this.df.take(this.groupRows[g])
+            }
+        }
+        return this.df.take(List<int>())
+    }
+
+    ## Take up to the first k rows from each group (Pandas `gb.head(k)` equivalent).
+    ##
+    ## @param k Maximum rows to keep per group.
+    ## @return DataFrame containing leading rows from every group.
+    func head(k: int) -> DataFrame {
+        this.buildGeneralRows()
+        idx = List<int>()
+        for g in range(len(this.groupRows)) {
+            rows = this.groupRows[g]
+            lim = k
+            if lim > len(rows) { lim = len(rows) }
+            for j in range(lim) { idx.push(rows[j]) }
+        }
+        return this.df.take(idx)
+    }
+
+    ## Compute multiple column-metric aggregations in a single result DataFrame (Pandas `gb.agg({...})` equivalent).
+    ##
+    ## @param specs List of `[colName, metric]` or `[colName, metric, alias]` specs (metrics: count, sum, mean, min, max, std, median, first, last, nunique).
+    ## @return Aggregated DataFrame with keyCol followed by one column per spec.
+    func aggMulti(specs: List<List<str>>) -> DataFrame {
+        this.buildGeneralRows()
+        outCols = List<Series>()
+        outCols.push(seriesStr(this.keyCol, this.groupKeys))
+        for si in range(len(specs)) {
+            sp = specs[si]
+            colName = sp[0]
+            metric = sp[1]
+            alias = colName + "_" + metric
+            if len(sp) >= 3 && len(sp[2]) > 0 { alias = sp[2] }
+            sub = this.df
+            if metric == "first" { sub = this.first(colName) }
+            else if metric == "last" { sub = this.last(colName) }
+            else if metric == "nunique" { sub = this.nunique(colName) }
+            else if metric == "median" { sub = this.median(colName) }
+            else { sub = this.agg(colName, [metric]) }
+            outCols.push(sub.cols[1].rename(alias))
+        }
+        return DataFrame(outCols)
+    }
+
+    ## Broadcast each group's arithmetic mean back onto every row of the source DataFrame (Pandas `gb.transform("mean")`).
+    ##
+    ## @param valCol Numeric column name to average per group.
+    ## @param outName Destination column name attached to the DataFrame.
+    ## @return DataFrame with the broadcast group-mean column attached.
+    func transformMean(valCol: str, outName: str) -> DataFrame {
+        this.buildGeneralRows()
+        vc = this.df.col(valCol)
+        n = this.df.nrows()
+        fv = listFill(n, 0.0)
+        valid = listFill(n, false)
+        for g in range(len(this.groupRows)) {
+            rows = this.groupRows[g]
+            s = 0.0
+            cnt = 0
+            for j in range(len(rows)) {
+                r = rows[j]
+                if vc.isValidAt(r) { s += vc.atFloat(r); cnt += 1 }
+            }
+            if cnt > 0 {
+                m = s / float(cnt)
+                for j in range(len(rows)) {
+                    r = rows[j]
+                    fv[r] = m
+                    valid[r] = true
+                }
+            }
+        }
+        return this.df.withCol(seriesNullableFloat(outName, fv, valid))
+    }
+
+    ## Broadcast each group's sum back onto every row of the source DataFrame (Pandas `gb.transform("sum")`).
+    ##
+    ## @param valCol Numeric column name to sum per group.
+    ## @param outName Destination column name attached to the DataFrame.
+    ## @return DataFrame with the broadcast group-sum column attached.
+    func transformSum(valCol: str, outName: str) -> DataFrame {
+        this.buildGeneralRows()
+        vc = this.df.col(valCol)
+        n = this.df.nrows()
+        fv = listFill(n, 0.0)
+        valid = listFill(n, false)
+        for g in range(len(this.groupRows)) {
+            rows = this.groupRows[g]
+            s = 0.0
+            cnt = 0
+            for j in range(len(rows)) {
+                r = rows[j]
+                if vc.isValidAt(r) { s += vc.atFloat(r); cnt += 1 }
+            }
+            if cnt > 0 {
+                for j in range(len(rows)) {
+                    r = rows[j]
+                    fv[r] = s
+                    valid[r] = true
+                }
+            }
+        }
+        return this.df.withCol(seriesNullableFloat(outName, fv, valid))
+    }
 }
 
 ## Partition a DataFrame into groups by keyCol.

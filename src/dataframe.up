@@ -8,6 +8,155 @@ import {
     dataDictRanks, dataFloatBitsToSortKey, dataRadixSortPairsPtr, dataThreadCount, dtypeName,
     seriesBool, seriesCorr, seriesDictStr, seriesFloat, seriesInt, seriesNullableFloat, seriesNullableStr, seriesStr
 } from series
+import { GroupBy, dfGroupBy, dfGroupByMulti } from groupby
+import { dfJoin, dfJoinAsof, dfJoinOn } from join
+import {
+    buildInferredSeries, dfToCsv, dfToJson, dfToJsonl, dfToTsv, encodeUpdf,
+    writeCsv, writeJson, writeJsonl, writeTsv, writeUpdf
+} from codec
+import { LazyFrame, PartitionedFrame, dfPartition, scanFrame } from lazy
+import { renderTerminalTable, toUpnoteTableJson } from terminal
+import { dfAssignExpr, dfEval, dfQuery } from query
+
+## Zero-copy typed row view into a DataFrame for native upquery (`from r in df.rows()`) and closure pipelines.
+class DataRow {
+    df: DataFrame
+    rowIdx: int
+
+    ## Construct a row view bound to a DataFrame and zero-based row index.
+    ##
+    ## @param df Parent DataFrame.
+    ## @param rowIdx Zero-based row index.
+    func init(df: DataFrame, rowIdx: int) {
+        this.df = df
+        this.rowIdx = rowIdx
+    }
+
+    ## Return the zero-based row index inside the parent DataFrame.
+    ##
+    ## @return Row index.
+    func index() -> int {
+        return this.rowIdx
+    }
+
+    ## Read a column value at this row as float64.
+    ##
+    ## @param colName Column name.
+    ## @return Float64 cell value.
+    func float(colName: str) -> float {
+        return this.df.col(colName).atFloat(this.rowIdx)
+    }
+
+    ## Short alias for float(colName) for concise upquery and lambda expressions.
+    ##
+    ## @param colName Column name.
+    ## @return Float64 cell value.
+    func f(colName: str) -> float {
+        return this.df.col(colName).atFloat(this.rowIdx)
+    }
+
+    ## Read a column value at this row as int64.
+    ##
+    ## @param colName Column name.
+    ## @return Int64 cell value.
+    func int(colName: str) -> int {
+        return this.df.col(colName).atInt(this.rowIdx)
+    }
+
+    ## Short alias for int(colName) for concise upquery and lambda expressions.
+    ##
+    ## @param colName Column name.
+    ## @return Int64 cell value.
+    func i(colName: str) -> int {
+        return this.df.col(colName).atInt(this.rowIdx)
+    }
+
+    ## Read a column value at this row as string.
+    ##
+    ## @param colName Column name.
+    ## @return String cell representation.
+    func str(colName: str) -> str {
+        return this.df.col(colName).atStr(this.rowIdx)
+    }
+
+    ## Short alias for str(colName) for concise upquery and lambda expressions.
+    ##
+    ## @param colName Column name.
+    ## @return String cell representation.
+    func s(colName: str) -> str {
+        return this.df.col(colName).atStr(this.rowIdx)
+    }
+
+    ## Read a column value at this row as boolean.
+    ##
+    ## @param colName Column name.
+    ## @return Boolean cell value.
+    func bool(colName: str) -> bool {
+        return this.df.col(colName).atBool(this.rowIdx)
+    }
+
+    ## Short alias for bool(colName) for concise upquery and lambda expressions.
+    ##
+    ## @param colName Column name.
+    ## @return Boolean cell value.
+    func b(colName: str) -> bool {
+        return this.df.col(colName).atBool(this.rowIdx)
+    }
+
+    ## Return true when the specified column cell at this row is null.
+    ##
+    ## @param colName Column name.
+    ## @return True when null.
+    func isNull(colName: str) -> bool {
+        return this.df.col(colName).isNull(this.rowIdx)
+    }
+
+    ## Check whether a column exists on the parent DataFrame.
+    ##
+    ## @param colName Column name.
+    ## @return True when present.
+    func has(colName: str) -> bool {
+        return this.df.hasCol(colName)
+    }
+
+    ## Return ordered column names available on this row.
+    ##
+    ## @return List of column names.
+    func columns() -> List<str> {
+        return this.df.columns()
+    }
+
+    ## Materialize this row as a Map<str, str> of column names to string values.
+    ##
+    ## @return Column-to-value string map.
+    func toMap() -> Map<str, str> {
+        m = Map<str, str>()
+        for j in range(len(this.df.cols)) {
+            col = this.df.cols[j]
+            if col.isValidAt(this.rowIdx) {
+                m.set(col.name, col.atStr(this.rowIdx))
+            } else {
+                m.set(col.name, "")
+            }
+        }
+        return m
+    }
+
+    ## Format this row as a compact key-value summary string.
+    ##
+    ## @return Human-readable row string.
+    func toStr() -> str {
+        sb = StrBuf()
+        sb.append("{")
+        for j in range(len(this.df.cols)) {
+            if j > 0 { sb.append(", ") }
+            col = this.df.cols[j]
+            sb.append(col.name + ": " + col.atStr(this.rowIdx))
+        }
+        sb.append("}")
+        return sb.str()
+    }
+}
 
 ## Slice a single Series column over [start, end).
 ##
@@ -1283,6 +1432,875 @@ class DataFrame {
         sb.append("</tbody></table>")
         return sb.str()
     }
+
+    ## Return true when the DataFrame has zero rows or zero columns.
+    ##
+    ## @return True if empty.
+    func isEmpty() -> bool {
+        return this.nrows() == 0 || this.ncols() == 0
+    }
+
+    ## Return the `[nrows, ncols]` shape tuple as a 2-element List<int>.
+    ##
+    ## @return Two-element list `[nrows, ncols]`.
+    func shape() -> List<int> {
+        return [this.nrows(), this.ncols()]
+    }
+
+    ## Return a zero-copy typed DataRow view at row index i (supports negative indexing such as -1).
+    ##
+    ## @param i Row index (negative indices count from the end).
+    ## @return DataRow handle.
+    func row(i: int) -> DataRow {
+        n = this.nrows()
+        idx = i
+        if idx < 0 { idx = n + idx }
+        if idx < 0 || idx >= n { throw Error("Row index out of bounds: " + str(i)) }
+        return DataRow(this, idx)
+    }
+
+    ## Export all rows as List<DataRow> for native `upquery` (`from r in df.rows() where ... orderby ... select r`).
+    ##
+    ## @return List of DataRow views over this DataFrame.
+    func rows() -> List<DataRow> {
+        n = this.nrows()
+        out = List<DataRow>()
+        for i in range(n) { out.push(DataRow(this, i)) }
+        return out
+    }
+
+    ## Materialize a new DataFrame by taking row indices from a `List<DataRow>` produced by `upquery` on this frame.
+    ##
+    ## @param picked List of DataRow views originating from this DataFrame.
+    ## @return DataFrame containing the selected rows in order.
+    func takeRows(picked: List<DataRow>) -> DataFrame {
+        idx = List<int>()
+        for i in range(len(picked)) { idx.push(picked[i].rowIdx) }
+        return this.take(idx)
+    }
+
+    ## Embed a native `upquery` expression directly inside a fluent DataFrame chain without breaking the pipeline.
+    ##
+    ## @param fn Closure mapping `List<DataRow>` to `List<DataRow>` (e.g. `rows => from r in rows where ... select r`).
+    ## @return Resulting DataFrame ready for further chaining.
+    func queryRows(fn: (List<DataRow>) -> List<DataRow>) -> DataFrame {
+        picked = fn(this.rows())
+        return dfFromRows(picked)
+    }
+
+    ## Export all rows as a list of column-to-string maps (Pandas `df.to_dict("records")` equivalent).
+    ##
+    ## @return List of row maps.
+    func toRecords() -> List<Map<str, str>> {
+        n = this.nrows()
+        out = List<Map<str, str>>()
+        for i in range(n) { out.push(DataRow(this, i).toMap()) }
+        return out
+    }
+
+    ## Filter rows using a Pandas-style declarative boolean query expression (e.g. "revenue > 250 and region == 'apac'").
+    ##
+    ## @param expr Boolean query expression.
+    ## @return Filtered DataFrame.
+    func query(expr: str) -> DataFrame {
+        return dfQuery(this, expr)
+    }
+
+    ## Compute and attach a column using a vectorized arithmetic/function expression.
+    ##
+    ## @param colName Destination column name.
+    ## @param expr Column expression (e.g. "revenue - cost").
+    ## @return New DataFrame with colName attached.
+    func assignExpr(colName: str, expr: str) -> DataFrame {
+        return dfAssignExpr(this, colName, expr)
+    }
+
+    ## Evaluate one or more semicolon/newline-separated `col = expr` assignments sequentially (Pandas `df.eval`).
+    ##
+    ## @param script Assignment script (e.g. "margin = revenue - cost; pct = margin / revenue * 100").
+    ## @return New DataFrame with all computed columns attached.
+    func eval(script: str) -> DataFrame {
+        return dfEval(this, script)
+    }
+
+    ## Filter rows using a user-supplied row predicate closure (`df.filter(r => r.f("revenue") > 100.0)`).
+    ##
+    ## @param pred Predicate closure taking DataRow and returning bool.
+    ## @return Filtered DataFrame.
+    func filter(pred: (DataRow) -> bool) -> DataFrame {
+        n = this.nrows()
+        mask = listFill(n, false)
+        for i in range(n) {
+            if pred(DataRow(this, i)) { mask[i] = true }
+        }
+        return this.filterMask(mask)
+    }
+
+    ## Concise alias for filter(pred) keeping rows matching the predicate closure.
+    ##
+    ## @param pred Predicate closure taking DataRow and returning bool.
+    ## @return Filtered DataFrame.
+    func keep(pred: (DataRow) -> bool) -> DataFrame {
+        return this.filter(pred)
+    }
+
+    ## Filter rows where numeric column colName <= threshold.
+    ##
+    ## @param colName Target numeric column name.
+    ## @param threshold Inclusive upper bound.
+    ## @return Filtered DataFrame.
+    func filterLe(colName: str, threshold: float) -> DataFrame {
+        return this.filterMask(this.col(colName).le(threshold))
+    }
+
+    ## Filter rows where numeric column colName == value.
+    ##
+    ## @param colName Target numeric column name.
+    ## @param value Target numeric value.
+    ## @return Filtered DataFrame.
+    func filterEq(colName: str, value: float) -> DataFrame {
+        return this.filterMask(this.col(colName).eqFloat(value))
+    }
+
+    ## Filter rows where numeric column colName != value (and non-null).
+    ##
+    ## @param colName Target numeric column name.
+    ## @param value Excluded numeric value.
+    ## @return Filtered DataFrame.
+    func filterNe(colName: str, value: float) -> DataFrame {
+        col = this.col(colName)
+        n = col.len()
+        mask = listFill(n, false)
+        for i in range(n) {
+            if col.isValidAt(i) && col.atFloat(i) != value { mask[i] = true }
+        }
+        return this.filterMask(mask)
+    }
+
+    ## Filter rows where string column colName contains substring needle.
+    ##
+    ## @param colName Target string column name.
+    ## @param needle Substring to match.
+    ## @return Filtered DataFrame.
+    func filterContains(colName: str, needle: str) -> DataFrame {
+        return this.filterMask(this.col(colName).strContains(needle))
+    }
+
+    ## Filter rows where string column colName starts with prefix.
+    ##
+    ## @param colName Target string column name.
+    ## @param prefix Required prefix.
+    ## @return Filtered DataFrame.
+    func filterStartsWith(colName: str, prefix: str) -> DataFrame {
+        return this.filterMask(this.col(colName).strStartsWith(prefix))
+    }
+
+    ## Filter rows where string column colName ends with suffix.
+    ##
+    ## @param colName Target string column name.
+    ## @param suffix Required suffix.
+    ## @return Filtered DataFrame.
+    func filterEndsWith(colName: str, suffix: str) -> DataFrame {
+        return this.filterMask(this.col(colName).strEndsWith(suffix))
+    }
+
+    ## Compute and attach a float64 column from a row closure (`df.assignFloat("net", r => r.f("rev") - r.f("cost"))`).
+    ##
+    ## @param colName Destination column name.
+    ## @param fn Row closure returning float64.
+    ## @return New DataFrame with colName attached.
+    func assignFloat(colName: str, fn: (DataRow) -> float) -> DataFrame {
+        n = this.nrows()
+        fv = listFill(n, 0.0)
+        for i in range(n) { fv[i] = fn(DataRow(this, i)) }
+        return this.withCol(seriesFloat(colName, fv))
+    }
+
+    ## Compute and attach an int64 column from a row closure.
+    ##
+    ## @param colName Destination column name.
+    ## @param fn Row closure returning int64.
+    ## @return New DataFrame with colName attached.
+    func assignInt(colName: str, fn: (DataRow) -> int) -> DataFrame {
+        n = this.nrows()
+        iv = listFill(n, 0)
+        for i in range(n) { iv[i] = fn(DataRow(this, i)) }
+        return this.withCol(seriesInt(colName, iv))
+    }
+
+    ## Compute and attach a string column from a row closure.
+    ##
+    ## @param colName Destination column name.
+    ## @param fn Row closure returning str.
+    ## @return New DataFrame with colName attached.
+    func assignStr(colName: str, fn: (DataRow) -> str) -> DataFrame {
+        n = this.nrows()
+        sv = listFill(n, "")
+        for i in range(n) { sv[i] = fn(DataRow(this, i)) }
+        return this.withCol(seriesStr(colName, sv))
+    }
+
+    ## Compute and attach a boolean column from a row closure.
+    ##
+    ## @param colName Destination column name.
+    ## @param fn Row closure returning bool.
+    ## @return New DataFrame with colName attached.
+    func assignBool(colName: str, fn: (DataRow) -> bool) -> DataFrame {
+        n = this.nrows()
+        bv = listFill(n, false)
+        for i in range(n) { bv[i] = fn(DataRow(this, i)) }
+        return this.withCol(seriesBool(colName, bv))
+    }
+
+    ## Transform a numeric column elementwise with a closure and attach it as outName.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param outName Destination column name.
+    ## @param fn Float transformation closure.
+    ## @return Updated DataFrame.
+    func mapColFloat(colName: str, outName: str, fn: (float) -> float) -> DataFrame {
+        return this.withCol(this.col(colName).mapFloat(fn).rename(outName))
+    }
+
+    ## Transform a string column elementwise with a closure and attach it as outName.
+    ##
+    ## @param colName Source string column name.
+    ## @param outName Destination column name.
+    ## @param fn String transformation closure.
+    ## @return Updated DataFrame.
+    func mapColStr(colName: str, outName: str, fn: (str) -> str) -> DataFrame {
+        return this.withCol(this.col(colName).mapStr(fn).rename(outName))
+    }
+
+    ## Attach or replace multiple Series columns in a single fluent step.
+    ##
+    ## @param seriesList Ordered list of Series to add or replace.
+    ## @return Updated DataFrame.
+    func withCols(seriesList: List<Series>) -> DataFrame {
+        cur = this
+        for i in range(len(seriesList)) { cur = cur.withCol(seriesList[i]) }
+        return cur
+    }
+
+    ## Rename multiple columns simultaneously via a mapping (Pandas `df.rename(columns={...})`).
+    ##
+    ## @param mapping Map from old column names to new column names.
+    ## @return DataFrame with renamed columns.
+    func renameCols(mapping: Map<str, str>) -> DataFrame {
+        out = List<Series>()
+        for i in range(len(this.cols)) {
+            cn = this.cols[i].name
+            if mapping.has(cn) {
+                out.push(this.cols[i].rename(mapping[cn]))
+            } else {
+                out.push(this.cols[i])
+            }
+        }
+        return DataFrame(out)
+    }
+
+    ## Concise alias for dropCols(names) excluding the specified columns.
+    ##
+    ## @param names Column names to exclude.
+    ## @return DataFrame excluding the specified columns.
+    func exclude(names: List<str>) -> DataFrame {
+        return this.dropCols(names)
+    }
+
+    ## Cast column colName to float64 in-place within the returned DataFrame.
+    ##
+    ## @param colName Target column name.
+    ## @return Updated DataFrame.
+    func castFloat(colName: str) -> DataFrame {
+        return this.withCol(this.col(colName).astypeFloat())
+    }
+
+    ## Cast column colName to int64 in-place within the returned DataFrame.
+    ##
+    ## @param colName Target column name.
+    ## @return Updated DataFrame.
+    func castInt(colName: str) -> DataFrame {
+        return this.withCol(this.col(colName).astypeInt())
+    }
+
+    ## Cast column colName to string in-place within the returned DataFrame.
+    ##
+    ## @param colName Target column name.
+    ## @return Updated DataFrame.
+    func castStr(colName: str) -> DataFrame {
+        return this.withCol(this.col(colName).astypeStr())
+    }
+
+    ## Fill nulls in string column colName with val.
+    ##
+    ## @param colName Target column name.
+    ## @param val Replacement string.
+    ## @return Updated DataFrame.
+    func fillnaStr(colName: str, val: str) -> DataFrame {
+        return this.withCol(this.col(colName).fillnaStr(val))
+    }
+
+    ## Fill nulls across every numeric (float/int) column with val.
+    ##
+    ## @param val Replacement numeric value.
+    ## @return Updated DataFrame.
+    func fillnaAllFloat(val: float) -> DataFrame {
+        out = List<Series>()
+        for i in range(len(this.cols)) {
+            col = this.cols[i]
+            if (col.dtype == DTYPE_FLOAT || col.dtype == DTYPE_INT) && col.nullCount() > 0 {
+                out.push(col.fillnaFloat(val))
+            } else {
+                out.push(col)
+            }
+        }
+        return DataFrame(out)
+    }
+
+    ## Drop rows where any column in subset is null (Pandas `df.dropna(subset=[...])`).
+    ##
+    ## @param subset Column names to inspect for nulls.
+    ## @return Cleaned DataFrame.
+    func dropnaCols(subset: List<str>) -> DataFrame {
+        n = this.nrows()
+        checkCols = List<Series>()
+        for c in range(len(subset)) { checkCols.push(this.col(subset[c])) }
+        mask = listFill(n, true)
+        for i in range(n) {
+            for j in range(len(checkCols)) {
+                if !checkCols[j].isValidAt(i) { mask[i] = false; break }
+            }
+        }
+        return this.filterMask(mask)
+    }
+
+    ## Clip values in numeric column colName to [lo, hi].
+    ##
+    ## @param colName Target numeric column name.
+    ## @param lo Inclusive lower bound.
+    ## @param hi Inclusive upper bound.
+    ## @return Updated DataFrame.
+    func clipCol(colName: str, lo: float, hi: float) -> DataFrame {
+        return this.withCol(this.col(colName).clip(lo, hi))
+    }
+
+    ## Compute rolling arithmetic mean over colName and attach as outName.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param window Window size (>= 1).
+    ## @param outName Destination column name.
+    ## @return Updated DataFrame.
+    func rollingMeanCol(colName: str, window: int, outName: str) -> DataFrame {
+        return this.withCol(this.col(colName).rollingMean(window).rename(outName))
+    }
+
+    ## Compute rolling sum over colName and attach as outName.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param window Window size (>= 1).
+    ## @param outName Destination column name.
+    ## @return Updated DataFrame.
+    func rollingSumCol(colName: str, window: int, outName: str) -> DataFrame {
+        return this.withCol(this.col(colName).rollingSum(window).rename(outName))
+    }
+
+    ## Compute cumulative sum over colName and attach as outName.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param outName Destination column name.
+    ## @return Updated DataFrame.
+    func cumsumCol(colName: str, outName: str) -> DataFrame {
+        return this.withCol(this.col(colName).cumsum().rename(outName))
+    }
+
+    ## Compute rank over colName and attach as outName.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param outName Destination column name.
+    ## @param ascending Rank smallest first when true.
+    ## @return Updated DataFrame.
+    func rankCol(colName: str, outName: str, ascending: bool) -> DataFrame {
+        return this.withCol(this.col(colName).rank(ascending, false).rename(outName))
+    }
+
+    ## Compute z-score standardization over colName and attach as outName.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param outName Destination column name.
+    ## @return Updated DataFrame.
+    func zscoreCol(colName: str, outName: str) -> DataFrame {
+        return this.withCol(this.col(colName).zscore().rename(outName))
+    }
+
+    ## Pass this DataFrame into a reusable transformation closure (Pandas `df.pipe(fn)`).
+    ##
+    ## @param fn Transformation closure taking DataFrame and returning DataFrame.
+    ## @return Transformed DataFrame.
+    func pipe(fn: (DataFrame) -> DataFrame) -> DataFrame {
+        return fn(this)
+    }
+
+    ## Inspect or log this DataFrame mid-chain without breaking the fluent pipeline.
+    ##
+    ## @param fn Side-effect closure receiving this DataFrame.
+    ## @return Unmodified this DataFrame.
+    func tap(fn: (DataFrame) -> nil) -> DataFrame {
+        fn(this)
+        return this
+    }
+
+    ## Return distinct non-null string representations from column colName.
+    ##
+    ## @param colName Target column name.
+    ## @return Ordered unique values list.
+    func unique(colName: str) -> List<str> {
+        return this.col(colName).unique()
+    }
+
+    ## Return count of distinct non-null values in column colName.
+    ##
+    ## @param colName Target column name.
+    ## @return Distinct value count.
+    func nunique(colName: str) -> int {
+        return this.col(colName).nunique()
+    }
+
+    ## Return a two-column DataFrame (`column`, `nulls`) summarizing missing values per column.
+    ##
+    ## @return Null-count summary DataFrame.
+    func nullCounts() -> DataFrame {
+        names = List<str>()
+        counts = List<int>()
+        for i in range(len(this.cols)) {
+            names.push(this.cols[i].name)
+            counts.push(this.cols[i].nullCount())
+        }
+        return DataFrame([seriesStr("column", names), seriesInt("nulls", counts)])
+    }
+
+    ## Return a boolean mask marking duplicate rows (true for second and subsequent occurrences) on subset columns.
+    ##
+    ## @param subset Key columns (all columns when empty).
+    ## @return Boolean duplicate indicator list.
+    func duplicated(subset: List<str>) -> List<bool> {
+        n = this.nrows()
+        keyCols = subset
+        if len(keyCols) == 0 { keyCols = this.columns() }
+        cols = List<Series>()
+        for k in range(len(keyCols)) { cols.push(this.col(keyCols[k])) }
+        seen = Map<str, bool>()
+        out = listFill(n, false)
+        for i in range(n) {
+            sb = StrBuf()
+            for j in range(len(cols)) {
+                if j > 0 { sb.append("\x1f") }
+                if !cols[j].isValidAt(i) { sb.append("\x00NULL") }
+                else { sb.append(cols[j].atStr(i)) }
+            }
+            key = sb.str()
+            if seen.has(key) {
+                out[i] = true
+            } else {
+                seen.set(key, true)
+            }
+        }
+        return out
+    }
+
+    ## Deduplicate rows across all columns.
+    ##
+    ## @return Deduplicated DataFrame.
+    func distinct() -> DataFrame {
+        return this.dropDuplicates(this.columns())
+    }
+
+    ## Sample a fraction frac in (0, 1] of rows deterministically using seed (Pandas/Dask `sample(frac=...)`).
+    ##
+    ## @param frac Sampling fraction in [0.0, 1.0].
+    ## @param seed Deterministic PRNG seed.
+    ## @return Sampled DataFrame.
+    func sampleFrac(frac: float, seed: int) -> DataFrame {
+        k = int(math.round(float(this.nrows()) * frac))
+        if k < 0 { k = 0 }
+        return this.sample(k, seed)
+    }
+
+    ## Sort rows ascending by colName.
+    ##
+    ## @param colName Target column name.
+    ## @return Sorted DataFrame.
+    func sortAsc(colName: str) -> DataFrame {
+        return this.sortBy(colName, true)
+    }
+
+    ## Sort rows descending by colName.
+    ##
+    ## @param colName Target column name.
+    ## @return Sorted DataFrame.
+    func sortDesc(colName: str) -> DataFrame {
+        return this.sortBy(colName, false)
+    }
+
+    ## SQL/Polars-style alias for head(k).
+    ##
+    ## @param k Maximum rows to return.
+    ## @return Leading rows DataFrame.
+    func limit(k: int) -> DataFrame {
+        return this.head(k)
+    }
+
+    ## Skip the leading k rows and return the remainder.
+    ##
+    ## @param k Number of rows to skip.
+    ## @return Remaining rows DataFrame.
+    func skip(k: int) -> DataFrame {
+        return this.slice(k, this.nrows())
+    }
+
+    ## Partition this DataFrame into groups by keyCol for fluent GroupBy chaining (`df.groupBy("region").sum("rev")`).
+    ##
+    ## @param keyCol Grouping key column name.
+    ## @return GroupBy handle.
+    func groupBy(keyCol: str) -> GroupBy {
+        return dfGroupBy(this, keyCol)
+    }
+
+    ## Partition this DataFrame into groups by multiple key columns joined with "|".
+    ##
+    ## @param keyCols Ordered list of grouping column names.
+    ## @return GroupBy handle.
+    func groupByMulti(keyCols: List<str>) -> GroupBy {
+        return dfGroupByMulti(this, keyCols, "|")
+    }
+
+    ## Perform a fluent relational hash join on a shared key column (`df.join(other, "id", "inner")`).
+    ##
+    ## @param right Right-hand DataFrame.
+    ## @param keyCol Shared join key column name.
+    ## @param how Join type ("inner", "left", "right", "outer", "semi", "anti", "cross").
+    ## @return Joined DataFrame.
+    func join(right: DataFrame, keyCol: str, how: str) -> DataFrame {
+        return dfJoin(this, right, keyCol, how)
+    }
+
+    ## Perform a fluent relational hash join on differently named left and right key columns.
+    ##
+    ## @param right Right-hand DataFrame.
+    ## @param leftKey Join key column in this DataFrame.
+    ## @param rightKey Join key column in right DataFrame.
+    ## @param how Join type ("inner", "left", "right", "outer", "semi", "anti", "cross").
+    ## @return Joined DataFrame.
+    func joinOn(right: DataFrame, leftKey: str, rightKey: str, how: str) -> DataFrame {
+        return dfJoinOn(this, right, leftKey, rightKey, how)
+    }
+
+    ## Pandas-style alias for joinOn(right, leftKey, rightKey, how).
+    ##
+    ## @param right Right-hand DataFrame.
+    ## @param leftKey Left join key column name.
+    ## @param rightKey Right join key column name.
+    ## @param how Join type ("inner", "left", "right", "outer", "semi", "anti", "cross").
+    ## @return Joined DataFrame.
+    func merge(right: DataFrame, leftKey: str, rightKey: str, how: str) -> DataFrame {
+        return dfJoinOn(this, right, leftKey, rightKey, how)
+    }
+
+    ## Perform a fluent nearest-key as-of join against right on keyCol.
+    ##
+    ## @param right Sorted right-hand DataFrame.
+    ## @param keyCol Numeric timestamp/order key column name.
+    ## @param direction Match direction ("backward", "forward", "nearest").
+    ## @return As-of joined DataFrame.
+    func joinAsof(right: DataFrame, keyCol: str, direction: str) -> DataFrame {
+        return dfJoinAsof(this, right, keyCol, direction)
+    }
+
+    ## Vertically concatenate another DataFrame with matching schema.
+    ##
+    ## @param other Bottom DataFrame to append.
+    ## @return Combined DataFrame.
+    func concat(other: DataFrame) -> DataFrame {
+        return dfConcatRows(this, other)
+    }
+
+    ## Horizontally concatenate another DataFrame with equal row count.
+    ##
+    ## @param other Right-hand DataFrame columns to append.
+    ## @return Combined DataFrame.
+    func concatCols(other: DataFrame) -> DataFrame {
+        return dfConcatCols(this, other)
+    }
+
+    ## Unpivot wide value columns into long format (`variable`, `value`).
+    ##
+    ## @param idCols Identifier columns preserved verbatim.
+    ## @param valueCols Value columns stacked into long rows.
+    ## @return Melted DataFrame.
+    func melt(idCols: List<str>, valueCols: List<str>) -> DataFrame {
+        return dfMelt(this, idCols, valueCols)
+    }
+
+    ## Pivot long rows into wide format using sum aggregation.
+    ##
+    ## @param indexCol Row key column name.
+    ## @param pivotCol Category column whose distinct values become output columns.
+    ## @param valueCol Numeric column to aggregate.
+    ## @return Pivoted DataFrame.
+    func pivot(indexCol: str, pivotCol: str, valueCol: str) -> DataFrame {
+        return dfPivot(this, indexCol, pivotCol, valueCol)
+    }
+
+    ## Pivot long rows into wide format using a configurable aggregation ("sum", "mean", "min", "max", "count").
+    ##
+    ## @param indexCol Row key column name.
+    ## @param pivotCol Category column whose distinct values become output columns.
+    ## @param valueCol Numeric column to aggregate.
+    ## @param agg Aggregation method ("sum", "mean", "min", "max", "count").
+    ## @return Pivoted DataFrame.
+    func pivotTable(indexCol: str, pivotCol: str, valueCol: str, agg: str) -> DataFrame {
+        return dfPivotAgg(this, indexCol, pivotCol, valueCol, agg)
+    }
+
+    ## Compute a contingency frequency crosstab between rowCol and colCol.
+    ##
+    ## @param rowCol Row category column.
+    ## @param colCol Column category column.
+    ## @return Frequency crosstab DataFrame.
+    func crosstab(rowCol: str, colCol: str) -> DataFrame {
+        return dfCrosstab(this, rowCol, colCol)
+    }
+
+    ## Compute whole-frame summary aggregations for a numeric column as a 1-row DataFrame.
+    ##
+    ## @param colName Numeric column name.
+    ## @param metrics Metric names ("count", "sum", "mean", "min", "max", "std", "median").
+    ## @return Single-row DataFrame with one column per metric.
+    func aggCol(colName: str, metrics: List<str>) -> DataFrame {
+        col = this.col(colName)
+        outCols = List<Series>()
+        for i in range(len(metrics)) {
+            m = metrics[i]
+            if m == "count" { outCols.push(seriesInt("count", [col.len() - col.nullCount()])) }
+            else if m == "sum" { outCols.push(seriesFloat("sum", [col.sum()])) }
+            else if m == "mean" { outCols.push(seriesFloat("mean", [col.mean()])) }
+            else if m == "min" { outCols.push(seriesFloat("min", [col.min()])) }
+            else if m == "max" { outCols.push(seriesFloat("max", [col.max()])) }
+            else if m == "std" { outCols.push(seriesFloat("std", [col.std()])) }
+            else if m == "median" { outCols.push(seriesFloat("median", [col.median()])) }
+        }
+        return DataFrame(outCols)
+    }
+
+    ## Enter a deferred Polars-style LazyFrame pipeline (`df.lazy().query(...).collect()`).
+    ##
+    ## @return LazyFrame wrapping this DataFrame.
+    func lazy() -> LazyFrame {
+        return scanFrame(this)
+    }
+
+    ## Split this DataFrame into a Dask-style parallel PartitionedFrame (`df.repartition(4).sumPar("rev")`).
+    ##
+    ## @param npartitions Desired partition count (>= 1).
+    ## @return PartitionedFrame handle.
+    func repartition(npartitions: int) -> PartitionedFrame {
+        return dfPartition(this, npartitions)
+    }
+
+    ## Alias for repartition(npartitions) converting to a PartitionedFrame.
+    ##
+    ## @param npartitions Desired partition count (>= 1).
+    ## @return PartitionedFrame handle.
+    func toPartitioned(npartitions: int) -> PartitionedFrame {
+        return dfPartition(this, npartitions)
+    }
+
+    ## Serialize this DataFrame to an RFC 4180 CSV string.
+    ##
+    ## @return CSV text.
+    func toCsv() -> str {
+        return dfToCsv(this)
+    }
+
+    ## Serialize this DataFrame to a tab-separated TSV string.
+    ##
+    ## @return TSV text.
+    func toTsv() -> str {
+        return dfToTsv(this)
+    }
+
+    ## Serialize this DataFrame to a JSON array of row objects.
+    ##
+    ## @return JSON text.
+    func toJson() -> str {
+        return dfToJson(this)
+    }
+
+    ## Serialize this DataFrame to newline-delimited JSON (JSONL).
+    ##
+    ## @return JSONL text.
+    func toJsonl() -> str {
+        return dfToJsonl(this)
+    }
+
+    ## Encode this DataFrame into the compact parallel-striped `.updf` binary format.
+    ##
+    ## @return Encoded UPDF Bytes.
+    func toUpdf() -> Bytes {
+        return encodeUpdf(this)
+    }
+
+    ## Write this DataFrame as a CSV file and return `this` for continued fluent chaining.
+    ##
+    ## @param path Destination .csv path.
+    ## @return This DataFrame.
+    func writeCsv(path: str) -> DataFrame {
+        writeCsv(path, this)
+        return this
+    }
+
+    ## Write this DataFrame as a TSV file and return `this` for continued fluent chaining.
+    ##
+    ## @param path Destination .tsv path.
+    ## @return This DataFrame.
+    func writeTsv(path: str) -> DataFrame {
+        writeTsv(path, this)
+        return this
+    }
+
+    ## Write this DataFrame as a JSON file and return `this` for continued fluent chaining.
+    ##
+    ## @param path Destination .json path.
+    ## @return This DataFrame.
+    func writeJson(path: str) -> DataFrame {
+        writeJson(path, this)
+        return this
+    }
+
+    ## Write this DataFrame as a JSONL file and return `this` for continued fluent chaining.
+    ##
+    ## @param path Destination .jsonl path.
+    ## @return This DataFrame.
+    func writeJsonl(path: str) -> DataFrame {
+        writeJsonl(path, this)
+        return this
+    }
+
+    ## Write this DataFrame as a binary `.updf` file and return `this` for continued fluent chaining.
+    ##
+    ## @param path Destination .updf path.
+    ## @return This DataFrame.
+    func writeUpdf(path: str) -> DataFrame {
+        writeUpdf(path, this)
+        return this
+    }
+
+    ## Render this DataFrame as a Unicode box-drawing terminal table.
+    ##
+    ## @param maxRows Maximum rows to display.
+    ## @param ansi Enable ANSI color highlighting when true.
+    ## @return Rendered terminal table string.
+    func toTable(maxRows: int, ansi: bool) -> str {
+        return renderTerminalTable(this, maxRows, ansi)
+    }
+
+    ## Serialize this DataFrame into the upnote structured table MIME JSON payload.
+    ##
+    ## @return JSON payload string.
+    func toUpnoteTableJson() -> str {
+        return toUpnoteTableJson(this)
+    }
+
+    ## Print a formatted terminal preview of up to maxRows and return `this` for mid-chain debugging.
+    ##
+    ## @param maxRows Maximum rows to display.
+    ## @return This DataFrame.
+    func show(maxRows: int) -> DataFrame {
+        print(renderTerminalTable(this, maxRows, false))
+        return this
+    }
+}
+
+## Construct a DataFrame from a `List<DataRow>` produced by native `upquery` (`from r in df.rows() where ... select r`).
+##
+## @param rows Ordered list of DataRow views.
+## @return Materialized DataFrame preserving column dtypes and null masks.
+func dfFromRows(rows: List<DataRow>) -> DataFrame {
+    nr = len(rows)
+    if nr == 0 { return dfEmpty() }
+    base = rows[0].df
+    nc = base.ncols()
+    outCols = List<Series>()
+    for j in range(nc) {
+        scol = base.cols[j]
+        cname = scol.name
+        dt = scol.dtype
+        if dt == DTYPE_FLOAT {
+            fv = listFill(nr, 0.0)
+            nv = listFill(nr, false)
+            for i in range(nr) {
+                r = rows[i]
+                rc = r.df.col(cname)
+                if rc.isValidAt(r.rowIdx) { fv[i] = rc.atFloat(r.rowIdx); nv[i] = true }
+            }
+            outCols.push(Series(cname, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv))
+        } else if dt == DTYPE_INT {
+            iv = listFill(nr, 0)
+            nv = listFill(nr, false)
+            for i in range(nr) {
+                r = rows[i]
+                rc = r.df.col(cname)
+                if rc.isValidAt(r.rowIdx) { iv[i] = rc.atInt(r.rowIdx); nv[i] = true }
+            }
+            outCols.push(Series(cname, DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), nv))
+        } else if dt == DTYPE_BOOL {
+            bv = listFill(nr, false)
+            nv = listFill(nr, false)
+            for i in range(nr) {
+                r = rows[i]
+                rc = r.df.col(cname)
+                if rc.isValidAt(r.rowIdx) { bv[i] = rc.atBool(r.rowIdx); nv[i] = true }
+            }
+            outCols.push(Series(cname, DTYPE_BOOL, List<float>(), List<int>(), List<str>(), bv, nv))
+        } else {
+            sv = listFill(nr, "")
+            nv = listFill(nr, false)
+            for i in range(nr) {
+                r = rows[i]
+                rc = r.df.col(cname)
+                if rc.isValidAt(r.rowIdx) { sv[i] = rc.atStr(r.rowIdx); nv[i] = true }
+            }
+            outCols.push(Series(cname, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv))
+        }
+    }
+    return DataFrame(outCols)
+}
+
+## Construct a typed DataFrame from a list of string-valued record maps (e.g. from `upquery` map projections).
+##
+## @param records Ordered list of column-to-value maps.
+## @return Constructed DataFrame with automatic column type inference.
+func dfFromRecords(records: List<Map<str, str>>) -> DataFrame {
+    nr = len(records)
+    if nr == 0 { return dfEmpty() }
+    colOrder = List<str>()
+    seen = Map<str, bool>()
+    for i in range(nr) {
+        ks = records[i].keys()
+        for j in range(len(ks)) {
+            k = ks[j]
+            if !seen.has(k) { seen.set(k, true); colOrder.push(k) }
+        }
+    }
+    cols = List<Series>()
+    for j in range(len(colOrder)) {
+        cname = colOrder[j]
+        cells = listFill(nr, "")
+        for i in range(nr) {
+            if records[i].has(cname) { cells[i] = records[i][cname] }
+        }
+        cols.push(buildInferredSeries(cname, cells))
+    }
+    return DataFrame(cols)
 }
 
 ## Construct an empty DataFrame with zero columns.

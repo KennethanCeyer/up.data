@@ -35,8 +35,14 @@ const MODULE_META = [
   {
     "id": "dataframe",
     "file": "dataframe.up",
-    "title": "DataFrame",
-    "summary": "Tabular container supporting selection, filtering, sorting, melting, pivoting, correlation, and parallel upflow reductions."
+    "title": "DataFrame & DataRow",
+    "summary": "Fluent chainable tabular container, DataRow upquery views, filtering, sorting, reshaping, stats, joins, I/O, and parallel reductions."
+  },
+  {
+    "id": "query",
+    "file": "query.up",
+    "title": "Declarative Query & Eval Engine",
+    "summary": "Vectorized Pandas-style boolean query filtering (`df.query`), computed column expressions (`df.assignExpr`), and multi-statement scripts (`df.eval`)."
   },
   {
     "id": "groupby",

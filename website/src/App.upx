@@ -99,23 +99,23 @@ const ECOSYSTEM = [
 ]
 const HIGHLIGHTS = [
     {
-        "title": "Typed Series & Dictionary Compression",
-        "desc": "f64, i64, bool, and u8/i32 dictionary-encoded str vectors with zero-overhead null masks, parallel O(n) rolling windows, expanding stats, rank, pctRank, zscore, cut, and qcut."
+        "title": "Fluent Chaining, df.query & Native upquery",
+        "desc": "Pandas/Polars/Dask-grade fluent chaining across DataFrame, Series, GroupBy, LazyFrame, and PartitionedFrame — seamlessly mixable with vectorized df.query/df.eval and native upquery (from r in df.rows() / .queryRows)."
     },
     {
         "title": "Parallel GroupBy, Radix Sort & Flat Joins",
-        "desc": "Multi-threaded GroupBy.agg, parallel bucket + IEEE-754 radix multi-key sort, pivot, crosstab, explode, flat-table hash joins, and as-of joins."
+        "desc": "Multi-threaded GroupBy.agg/aggMulti/transformMean, parallel bucket + IEEE-754 radix multi-key sort, pivotTable, crosstab, explode, flat-table hash joins, and as-of joins."
     },
     {
-        "title": "Lazy Pushdown & Parallel Shards",
-        "desc": "Deferred LazyFrame optimizer with predicate & projection pushdown plus Dask-style PartitionedFrame reductions over upflow."
+        "title": "Lazy Pushdown & Dask-Style Partitions",
+        "desc": "Deferred LazyFrame optimizer with predicate & projection pushdown plus Dask-style PartitionedFrame (mapPartitions, query, groupByAggPar, head) over upflow."
     },
     {
         "title": "Parallel SWAR CSV & Striped LZ4 .updf",
         "desc": "Multi-threaded 64-bit SWAR CSV/TSV with projection pushdown, JSON/JSONL codecs, and xxhash64-verified striped LZ4 columnar .updf containers."
     }
 ]
-const HERO_CODE = "import { dfGroupBy, dfPartition, readCsv, renderTerminalTable, scanFrame } from up.data\n\nfunc main() {\n    df = readCsv(\"sales.csv\")\n    plan = scanFrame(df).filterGt(\"revenue\", 100.0).sortBy(\"revenue\", false)\n    summary = dfGroupBy(plan.collect(), \"region\").summary(\"revenue\")\n    print(renderTerminalTable(summary, 10, true))\n    print(\"4 thread total:\", dfPartition(df, 4).sumPar(\"revenue\"))\n}"
+const HERO_CODE = "import { readCsv } from up.data\n\nfunc main() {\n    summary = readCsv(\"sales.csv\")\n        .query(\"revenue > 100 and region in ('west', 'east')\")\n        .eval(\"margin = revenue - cost\")\n        .queryRows(rows => from r in rows where r.f(\"margin\") > 40.0 orderby r.f(\"revenue\") desc select r)\n        .groupBy(\"region\")\n        .aggMulti([[\"revenue\", \"sum\", \"total\"], [\"margin\", \"mean\", \"avg_margin\"]])\n        .sortDesc(\"total\")\n    print(summary.toTable(10, true))\n}"
 const COMPARISON_ROWS = [
     {
         "feature": "Runtime",

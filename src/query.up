@@ -1,0 +1,674 @@
+# up.data: Vectorized Pandas-style declarative query and column-expression evaluation engine
+
+import math
+import {
+    DTYPE_BOOL, DTYPE_FLOAT, DTYPE_STR, Series,
+    dataStrCmp, seriesBool, seriesFloat, seriesStr
+} from series
+import { DataFrame } from dataframe
+
+## Query token kind: end of input.
+const QTOK_EOF: int = 0
+
+## Query token kind: identifier or keyword.
+const QTOK_IDENT: int = 1
+
+## Query token kind: numeric literal.
+const QTOK_NUM: int = 2
+
+## Query token kind: quoted string literal.
+const QTOK_STR: int = 3
+
+## Query token kind: operator symbol.
+const QTOK_OP: int = 4
+
+## Query token kind: left parenthesis.
+const QTOK_LPAREN: int = 5
+
+## Query token kind: right parenthesis.
+const QTOK_RPAREN: int = 6
+
+## Query token kind: comma separator.
+const QTOK_COMMA: int = 7
+
+## Single lexical token emitted by the query expression tokenizer.
+class QueryTok {
+    kind: int
+    text: str
+
+    ## Construct a query token with its kind tag and lexeme text.
+    ##
+    ## @param kind Token kind constant (QTOK_*).
+    ## @param text Raw token text.
+    func init(kind: int, text: str) {
+        this.kind = kind
+        this.text = text
+    }
+}
+
+## Check whether an ASCII byte is a valid identifier start character.
+##
+## @param b ASCII byte code.
+## @return True for letters and underscore.
+func queryIsIdentStart(b: int) -> bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+## Check whether an ASCII byte is an ASCII decimal digit.
+##
+## @param b ASCII byte code.
+## @return True for '0'..'9'.
+func queryIsDigit(b: int) -> bool {
+    return b >= 48 && b <= 57
+}
+
+## Tokenize a declarative query or column expression string.
+##
+## @param expr Expression text.
+## @return Sequence of QueryTok tokens ending with QTOK_EOF.
+func queryTokenize(expr: str) -> List<QueryTok> {
+    toks = List<QueryTok>()
+    n = len(expr)
+    i = 0
+    while i < n {
+        b = expr.byteAt(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            i += 1
+            continue
+        }
+        if b == 40 {
+            toks.push(QueryTok(QTOK_LPAREN, "("))
+            i += 1
+            continue
+        }
+        if b == 41 {
+            toks.push(QueryTok(QTOK_RPAREN, ")"))
+            i += 1
+            continue
+        }
+        if b == 44 {
+            toks.push(QueryTok(QTOK_COMMA, ","))
+            i += 1
+            continue
+        }
+        if b == 39 || b == 34 {
+            q = b
+            i += 1
+            sb = StrBuf()
+            while i < n && expr.byteAt(i) != q {
+                if expr.byteAt(i) == 92 && i + 1 < n {
+                    i += 1
+                }
+                sb.appendByte(byte(expr.byteAt(i)))
+                i += 1
+            }
+            if i < n { i += 1 }
+            toks.push(QueryTok(QTOK_STR, sb.str()))
+            continue
+        }
+        if queryIsDigit(b) {
+            start = i
+            while i < n && (queryIsDigit(expr.byteAt(i)) || expr.byteAt(i) == 46) {
+                i += 1
+            }
+            sb = StrBuf()
+            sb.append(expr.readN(start, i - start))
+            toks.push(QueryTok(QTOK_NUM, sb.str()))
+            continue
+        }
+        if queryIsIdentStart(b) {
+            start = i
+            while i < n && (queryIsIdentStart(expr.byteAt(i)) || queryIsDigit(expr.byteAt(i))) {
+                i += 1
+            }
+            sb = StrBuf()
+            sb.append(expr.readN(start, i - start))
+            toks.push(QueryTok(QTOK_IDENT, sb.str()))
+            continue
+        }
+        if i + 1 < n {
+            b2 = expr.byteAt(i + 1)
+            if (b == 61 && b2 == 61) || (b == 33 && b2 == 61) || (b == 60 && b2 == 61) || (b == 62 && b2 == 61) || (b == 38 && b2 == 38) || (b == 124 && b2 == 124) {
+                sb = StrBuf()
+                sb.appendByte(byte(b))
+                sb.appendByte(byte(b2))
+                toks.push(QueryTok(QTOK_OP, sb.str()))
+                i += 2
+                continue
+            }
+        }
+        sb = StrBuf()
+        sb.appendByte(byte(b))
+        toks.push(QueryTok(QTOK_OP, sb.str()))
+        i += 1
+    }
+    toks.push(QueryTok(QTOK_EOF, ""))
+    return toks
+}
+
+## Compare two aligned Series elementwise using a relational operator.
+##
+## @param a Left operand Series.
+## @param b Right operand Series.
+## @param op Comparison operator ("==", "!=", "<", "<=", ">", ">=").
+## @return Boolean mask list of length a.len().
+func queryCompareSeries(a: Series, b: Series, op: str) -> List<bool> {
+    n = a.len()
+    out = listFill(n, false)
+    isStr = a.dtype == DTYPE_STR || b.dtype == DTYPE_STR
+    isBool = !isStr && a.dtype == DTYPE_BOOL && b.dtype == DTYPE_BOOL
+    for i in range(n) {
+        if !a.isValidAt(i) || !b.isValidAt(i) { continue }
+        if isStr {
+            sa = a.atStr(i)
+            sb = b.atStr(i)
+            if op == "==" { out[i] = sa == sb }
+            else if op == "!=" { out[i] = sa != sb }
+            else {
+                cmp = dataStrCmp(sa, sb)
+                if op == "<" { out[i] = cmp < 0 }
+                else if op == "<=" { out[i] = cmp <= 0 }
+                else if op == ">" { out[i] = cmp > 0 }
+                else if op == ">=" { out[i] = cmp >= 0 }
+            }
+        } else if isBool {
+            ba = a.atBool(i)
+            bb = b.atBool(i)
+            if op == "==" { out[i] = ba == bb }
+            else if op == "!=" { out[i] = ba != bb }
+        } else {
+            fa = a.atFloat(i)
+            fb = b.atFloat(i)
+            if op == "==" { out[i] = fa == fb }
+            else if op == "!=" { out[i] = fa != fb }
+            else if op == "<" { out[i] = fa < fb }
+            else if op == "<=" { out[i] = fa <= fb }
+            else if op == ">" { out[i] = fa > fb }
+            else if op == ">=" { out[i] = fa >= fb }
+        }
+    }
+    return out
+}
+
+## Vectorized recursive-descent evaluator for DataFrame query and eval expressions.
+class QueryEvaluator {
+    df: DataFrame
+    toks: List<QueryTok>
+    pos: int
+
+    ## Construct an evaluator bound to a DataFrame and token stream.
+    ##
+    ## @param df Target DataFrame.
+    ## @param toks Tokenized expression.
+    func init(df: DataFrame, toks: List<QueryTok>) {
+        this.df = df
+        this.toks = toks
+        this.pos = 0
+    }
+
+    ## Return the current token without advancing.
+    ##
+    ## @return Current QueryTok.
+    func cur() -> QueryTok {
+        if this.pos >= len(this.toks) { return this.toks[len(this.toks) - 1] }
+        return this.toks[this.pos]
+    }
+
+    ## Consume and return the current token.
+    ##
+    ## @return Consumed QueryTok.
+    func next() -> QueryTok {
+        t = this.cur()
+        if this.pos < len(this.toks) - 1 { this.pos += 1 }
+        return t
+    }
+
+    ## Check whether a keyword matches the current identifier (case-insensitive).
+    ##
+    ## @param kw Lowercase keyword to check.
+    ## @return True when current token is an identifier equal to kw.
+    func isKw(kw: str) -> bool {
+        t = this.cur()
+        return t.kind == QTOK_IDENT && t.text.toLower() == kw
+    }
+
+    ## Broadcast a scalar float across all rows of the bound DataFrame.
+    ##
+    ## @param v Scalar float64 value.
+    ## @return Constant float64 Series of length df.nrows().
+    func scalarFloat(v: float) -> Series {
+        return seriesFloat("_lit", listFill(this.df.nrows(), v))
+    }
+
+    ## Broadcast a scalar string across all rows of the bound DataFrame.
+    ##
+    ## @param s Scalar string value.
+    ## @return Constant string Series of length df.nrows().
+    func scalarStr(s: str) -> Series {
+        return seriesStr("_lit", listFill(this.df.nrows(), s))
+    }
+
+    ## Broadcast a scalar boolean across all rows of the bound DataFrame.
+    ##
+    ## @param b Scalar bool value.
+    ## @return Constant boolean Series of length df.nrows().
+    func scalarBool(b: bool) -> Series {
+        return seriesBool("_lit", listFill(this.df.nrows(), b))
+    }
+
+    ## Inspect tokens past a balanced '(' ... ')' group to determine if it forms a value expression.
+    ##
+    ## @return True when the parenthesized group is the left-hand side of arithmetic or a comparison.
+    func parenIsValueExpr() -> bool {
+        depth = 0
+        j = this.pos
+        nt = len(this.toks)
+        while j < nt {
+            tk = this.toks[j].kind
+            if tk == QTOK_LPAREN { depth += 1 }
+            else if tk == QTOK_RPAREN {
+                depth -= 1
+                if depth == 0 {
+                    j += 1
+                    break
+                }
+            }
+            j += 1
+        }
+        if j >= nt { return false }
+        ntok = this.toks[j]
+        if ntok.kind == QTOK_OP {
+            op = ntok.text
+            return op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">="
+        }
+        if ntok.kind == QTOK_IDENT {
+            lw = ntok.text.toLower()
+            return lw == "in" || lw == "between" || lw == "contains" || lw == "startswith" || lw == "endswith"
+        }
+        return false
+    }
+
+    ## Parse logical OR disjunction (`or`, `||`).
+    ##
+    ## @return Boolean mask list.
+    func parseBoolOr() -> List<bool> {
+        left = this.parseBoolAnd()
+        while this.isKw("or") || (this.cur().kind == QTOK_OP && this.cur().text == "||") {
+            _ = this.next()
+            right = this.parseBoolAnd()
+            for i in range(len(left)) { left[i] = left[i] || right[i] }
+        }
+        return left
+    }
+
+    ## Parse logical AND conjunction (`and`, `&&`).
+    ##
+    ## @return Boolean mask list.
+    func parseBoolAnd() -> List<bool> {
+        left = this.parseBoolNot()
+        while this.isKw("and") || (this.cur().kind == QTOK_OP && this.cur().text == "&&") {
+            _ = this.next()
+            right = this.parseBoolNot()
+            for i in range(len(left)) { left[i] = left[i] && right[i] }
+        }
+        return left
+    }
+
+    ## Parse logical negation (`not`, `!`).
+    ##
+    ## @return Boolean mask list.
+    func parseBoolNot() -> List<bool> {
+        if this.isKw("not") || (this.cur().kind == QTOK_OP && this.cur().text == "!") {
+            _ = this.next()
+            sub = this.parseBoolNot()
+            for i in range(len(sub)) { sub[i] = !sub[i] }
+            return sub
+        }
+        return this.parsePredicate()
+    }
+
+    ## Parse a single predicate: parenthesized boolean, null check, comparison, membership, between, or string match.
+    ##
+    ## @return Boolean mask list.
+    func parsePredicate() -> List<bool> {
+        if this.cur().kind == QTOK_LPAREN && !this.parenIsValueExpr() {
+            _ = this.next()
+            inner = this.parseBoolOr()
+            if this.cur().kind == QTOK_RPAREN { _ = this.next() }
+            return inner
+        }
+        if this.isKw("isnull") || this.isKw("isna") || this.isKw("notnull") || this.isKw("isnotnull") || this.isKw("notna") {
+            wantNull = this.isKw("isnull") || this.isKw("isna")
+            _ = this.next()
+            if this.cur().kind == QTOK_LPAREN { _ = this.next() }
+            colTok = this.next()
+            if this.cur().kind == QTOK_RPAREN { _ = this.next() }
+            s = this.df.col(colTok.text)
+            if wantNull { return s.isna() }
+            return s.notna()
+        }
+        lhs = this.parseAddSub()
+        t = this.cur()
+        if t.kind == QTOK_OP && (t.text == "==" || t.text == "!=" || t.text == "<" || t.text == "<=" || t.text == ">" || t.text == ">=") {
+            op = this.next().text
+            rhs = this.parseAddSub()
+            return queryCompareSeries(lhs, rhs, op)
+        }
+        negIn = false
+        if this.isKw("not") {
+            _ = this.next()
+            negIn = true
+        }
+        if this.isKw("in") {
+            _ = this.next()
+            if this.cur().kind == QTOK_LPAREN { _ = this.next() }
+            items = List<str>()
+            while this.cur().kind != QTOK_RPAREN && this.cur().kind != QTOK_EOF {
+                itemTok = this.next()
+                items.push(itemTok.text)
+                if this.cur().kind == QTOK_COMMA { _ = this.next() }
+            }
+            if this.cur().kind == QTOK_RPAREN { _ = this.next() }
+            mask = lhs.isin(items)
+            if negIn {
+                for i in range(len(mask)) { mask[i] = !mask[i] }
+            }
+            return mask
+        }
+        if this.isKw("between") {
+            _ = this.next()
+            lo = this.parseAddSub()
+            if this.isKw("and") { _ = this.next() }
+            hi = this.parseAddSub()
+            m1 = queryCompareSeries(lhs, lo, ">=")
+            m2 = queryCompareSeries(lhs, hi, "<=")
+            for i in range(len(m1)) { m1[i] = m1[i] && m2[i] }
+            return m1
+        }
+        if this.isKw("contains") || this.isKw("startswith") || this.isKw("endswith") {
+            opKw = this.next().text.toLower()
+            pat = this.next().text
+            if opKw == "contains" { return lhs.strContains(pat) }
+            if opKw == "startswith" { return lhs.strStartsWith(pat) }
+            return lhs.strEndsWith(pat)
+        }
+        n = lhs.len()
+        out = listFill(n, false)
+        for i in range(n) {
+            if lhs.isValidAt(i) && lhs.atBool(i) { out[i] = true }
+        }
+        return out
+    }
+
+    ## Parse additive column expression (`+`, `-`).
+    ##
+    ## @return Evaluated Series.
+    func parseAddSub() -> Series {
+        left = this.parseMulDiv()
+        while this.cur().kind == QTOK_OP && (this.cur().text == "+" || this.cur().text == "-") {
+            op = this.next().text
+            right = this.parseMulDiv()
+            if op == "+" { left = left.add(right) }
+            else { left = left.sub(right) }
+        }
+        return left
+    }
+
+    ## Parse multiplicative column expression (`*`, `/`, `%`).
+    ##
+    ## @return Evaluated Series.
+    func parseMulDiv() -> Series {
+        left = this.parseUnary()
+        while this.cur().kind == QTOK_OP && (this.cur().text == "*" || this.cur().text == "/" || this.cur().text == "%") {
+            op = this.next().text
+            right = this.parseUnary()
+            if op == "*" { left = left.mul(right) }
+            else if op == "/" { left = left.div(right) }
+            else {
+                n = left.len()
+                fv = listFill(n, 0.0)
+                nv = listFill(n, false)
+                for i in range(n) {
+                    if left.isValidAt(i) && right.isValidAt(i) {
+                        d = right.atFloat(i)
+                        if d != 0.0 {
+                            a = left.atFloat(i)
+                            fv[i] = a - math.floor(a / d) * d
+                            nv[i] = true
+                        }
+                    }
+                }
+                left = Series(left.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+            }
+        }
+        return left
+    }
+
+    ## Parse unary negation (`-x`).
+    ##
+    ## @return Evaluated Series.
+    func parseUnary() -> Series {
+        if this.cur().kind == QTOK_OP && this.cur().text == "-" {
+            _ = this.next()
+            return this.parseUnary().mulScalar(-1.0)
+        }
+        return this.parsePrimary()
+    }
+
+    ## Parse primary column expression: literal, parenthesized sub-expression, built-in function call, or column reference.
+    ##
+    ## @return Evaluated Series.
+    func parsePrimary() -> Series {
+        t = this.cur()
+        if t.kind == QTOK_NUM {
+            _ = this.next()
+            return this.scalarFloat(float(t.text))
+        }
+        if t.kind == QTOK_STR {
+            _ = this.next()
+            return this.scalarStr(t.text)
+        }
+        if t.kind == QTOK_LPAREN {
+            _ = this.next()
+            inner = this.parseAddSub()
+            if this.cur().kind == QTOK_RPAREN { _ = this.next() }
+            return inner
+        }
+        if t.kind == QTOK_IDENT {
+            _ = this.next()
+            lw = t.text.toLower()
+            if lw == "true" { return this.scalarBool(true) }
+            if lw == "false" { return this.scalarBool(false) }
+            if this.cur().kind == QTOK_LPAREN {
+                _ = this.next()
+                if lw == "if" {
+                    cond = this.parseBoolOr()
+                    if this.cur().kind == QTOK_COMMA { _ = this.next() }
+                    thenS = this.parseAddSub()
+                    if this.cur().kind == QTOK_COMMA { _ = this.next() }
+                    elseS = this.parseAddSub()
+                    if this.cur().kind == QTOK_RPAREN { _ = this.next() }
+                    n = this.df.nrows()
+                    if thenS.dtype == DTYPE_STR || elseS.dtype == DTYPE_STR {
+                        sv = listFill(n, "")
+                        nv = listFill(n, false)
+                        for i in range(n) {
+                            if cond[i] {
+                                if thenS.isValidAt(i) { sv[i] = thenS.atStr(i); nv[i] = true }
+                            } else {
+                                if elseS.isValidAt(i) { sv[i] = elseS.atStr(i); nv[i] = true }
+                            }
+                        }
+                        return Series("_if", DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+                    }
+                    fv = listFill(n, 0.0)
+                    nv = listFill(n, false)
+                    for i in range(n) {
+                        if cond[i] {
+                            if thenS.isValidAt(i) { fv[i] = thenS.atFloat(i); nv[i] = true }
+                        } else {
+                            if elseS.isValidAt(i) { fv[i] = elseS.atFloat(i); nv[i] = true }
+                        }
+                    }
+                    return Series("_if", DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+                }
+                args = List<Series>()
+                while this.cur().kind != QTOK_RPAREN && this.cur().kind != QTOK_EOF {
+                    args.push(this.parseAddSub())
+                    if this.cur().kind == QTOK_COMMA { _ = this.next() }
+                }
+                if this.cur().kind == QTOK_RPAREN { _ = this.next() }
+                return this.evalFunc(lw, args)
+            }
+            return this.df.col(t.text)
+        }
+        throw Error("Unexpected token in expression: " + t.text)
+    }
+
+    ## Evaluate a built-in vectorized column function (`abs`, `sqrt`, `log`, `exp`, `floor`, `ceil`, `round`, `min`, `max`, `clip`, `coalesce`).
+    ##
+    ## @param fname Lowercase function name.
+    ## @param args Evaluated argument Series list.
+    ## @return Result Series.
+    func evalFunc(fname: str, args: List<Series>) -> Series {
+        n = this.df.nrows()
+        if fname == "abs" { return args[0].abs() }
+        if fname == "sqrt" { return args[0].sqrt() }
+        if fname == "log" { return args[0].log() }
+        if fname == "exp" {
+            a = args[0]
+            fv = listFill(n, 0.0)
+            nv = listFill(n, false)
+            for i in range(n) {
+                if a.isValidAt(i) { fv[i] = math.exp(a.atFloat(i)); nv[i] = true }
+            }
+            return Series(a.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+        }
+        if fname == "floor" || fname == "ceil" {
+            a = args[0]
+            fv = listFill(n, 0.0)
+            nv = listFill(n, false)
+            for i in range(n) {
+                if a.isValidAt(i) {
+                    if fname == "floor" { fv[i] = math.floor(a.atFloat(i)) }
+                    else { fv[i] = math.ceil(a.atFloat(i)) }
+                    nv[i] = true
+                }
+            }
+            return Series(a.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+        }
+        if fname == "round" {
+            dec = 0
+            if len(args) >= 2 && n > 0 { dec = args[1].atInt(0) }
+            return args[0].round(dec)
+        }
+        if fname == "min" || fname == "max" {
+            a = args[0]
+            b = args[1]
+            fv = listFill(n, 0.0)
+            nv = listFill(n, false)
+            for i in range(n) {
+                if a.isValidAt(i) && b.isValidAt(i) {
+                    fa = a.atFloat(i)
+                    fb = b.atFloat(i)
+                    if (fname == "min" && fa <= fb) || (fname == "max" && fa >= fb) { fv[i] = fa }
+                    else { fv[i] = fb }
+                    nv[i] = true
+                }
+            }
+            return Series(a.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+        }
+        if fname == "clip" {
+            lo = 0.0
+            hi = 0.0
+            if n > 0 {
+                lo = args[1].atFloat(0)
+                hi = args[2].atFloat(0)
+            }
+            return args[0].clip(lo, hi)
+        }
+        if fname == "coalesce" {
+            a = args[0]
+            b = args[1]
+            if a.dtype == DTYPE_STR {
+                sv = listFill(n, "")
+                nv = listFill(n, false)
+                for i in range(n) {
+                    if a.isValidAt(i) { sv[i] = a.atStr(i); nv[i] = true }
+                    else if b.isValidAt(i) { sv[i] = b.atStr(i); nv[i] = true }
+                }
+                return Series(a.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+            }
+            fv = listFill(n, 0.0)
+            nv = listFill(n, false)
+            for i in range(n) {
+                if a.isValidAt(i) { fv[i] = a.atFloat(i); nv[i] = true }
+                else if b.isValidAt(i) { fv[i] = b.atFloat(i); nv[i] = true }
+            }
+            return Series(a.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+        }
+        throw Error("Unknown query function: " + fname)
+    }
+}
+
+## Evaluate a declarative boolean query expression against a DataFrame and return a row mask.
+##
+## @param df Target DataFrame.
+## @param expr Boolean expression (e.g. "revenue > 250 and region in ('apac', 'eu')").
+## @return Boolean mask list of length df.nrows().
+func dfQueryMask(df: DataFrame, expr: str) -> List<bool> {
+    toks = queryTokenize(expr)
+    ev = QueryEvaluator(df, toks)
+    return ev.parseBoolOr()
+}
+
+## Filter a DataFrame using a Pandas-style declarative query expression.
+##
+## @param df Target DataFrame.
+## @param expr Boolean query expression.
+## @return Filtered DataFrame.
+func dfQuery(df: DataFrame, expr: str) -> DataFrame {
+    return df.filterMask(dfQueryMask(df, expr))
+}
+
+## Evaluate a column arithmetic/function expression into a named Series.
+##
+## @param df Target DataFrame.
+## @param outName Name assigned to the resulting Series.
+## @param expr Column expression (e.g. "revenue - cost" or "if(revenue > 200, 'high', 'low')").
+## @return Computed Series.
+func dfEvalExpr(df: DataFrame, outName: str, expr: str) -> Series {
+    toks = queryTokenize(expr)
+    ev = QueryEvaluator(df, toks)
+    return ev.parseAddSub().rename(outName)
+}
+
+## Compute a new or replacement column via expression and attach it to the DataFrame.
+##
+## @param df Target DataFrame.
+## @param outName Destination column name.
+## @param expr Column expression.
+## @return New DataFrame with outName attached.
+func dfAssignExpr(df: DataFrame, outName: str, expr: str) -> DataFrame {
+    return df.withCol(dfEvalExpr(df, outName, expr))
+}
+
+## Evaluate one or more semicolon/newline-separated `name = expr` assignments sequentially on a DataFrame.
+##
+## @param df Target DataFrame.
+## @param script Assignment script (e.g. "margin = revenue - cost; margin_pct = margin / revenue * 100").
+## @return New DataFrame with all computed columns attached.
+func dfEval(df: DataFrame, script: str) -> DataFrame {
+    cur = df
+    stmts = script.replace("\n", ";").split(";")
+    for i in range(len(stmts)) {
+        st = stmts[i].trim()
+        if len(st) == 0 { continue }
+        eqIdx = st.indexOf("=")
+        if eqIdx <= 0 { throw Error("dfEval expects 'col = expr' assignment: " + st) }
+        lhs = st.readN(0, eqIdx).toStr().trim()
+        rhs = st.readN(eqIdx + 1, len(st) - eqIdx - 1).toStr().trim()
+        cur = dfAssignExpr(cur, lhs, rhs)
+    }
+    return cur
+}

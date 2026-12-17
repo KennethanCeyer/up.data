@@ -2,6 +2,7 @@
 
 import series
 import dataframe
+import query
 import groupby
 import join
 import codec

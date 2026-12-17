@@ -1619,6 +1619,14 @@ func dfToJson(df: DataFrame) -> str {
     return sb.str()
 }
 
+## Write a DataFrame to disk as a JSON array of row objects.
+##
+## @param path Destination .json file path.
+## @param df DataFrame to write.
+func writeJson(path: str, df: DataFrame) {
+    file.writeAll(path, dfToJson(df))
+}
+
 ## Serialize a DataFrame to newline-delimited JSON (JSONL / NDJSON).
 ##
 ## @param df Input DataFrame.

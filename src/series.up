@@ -2642,6 +2642,396 @@ class Series {
         }
         return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
     }
+
+    ## Elementwise addition with another numeric Series (fluent chaining wrapper).
+    ##
+    ## @param other Right-hand numeric Series.
+    ## @return Sum float64 Series retaining this column's name.
+    func add(other: Series) -> Series {
+        return seriesAdd(this, other, this.name)
+    }
+
+    ## Elementwise subtraction with another numeric Series (fluent chaining wrapper).
+    ##
+    ## @param other Right-hand numeric Series.
+    ## @return Difference float64 Series retaining this column's name.
+    func sub(other: Series) -> Series {
+        return seriesSub(this, other, this.name)
+    }
+
+    ## Elementwise multiplication with another numeric Series (fluent chaining wrapper).
+    ##
+    ## @param other Right-hand numeric Series.
+    ## @return Product float64 Series retaining this column's name.
+    func mul(other: Series) -> Series {
+        return seriesMul(this, other, this.name)
+    }
+
+    ## Elementwise division by another numeric Series (fluent chaining wrapper).
+    ##
+    ## @param other Denominator numeric Series.
+    ## @return Quotient float64 Series retaining this column's name.
+    func div(other: Series) -> Series {
+        return seriesDiv(this, other, this.name)
+    }
+
+    ## Compute Pearson correlation coefficient against another numeric Series.
+    ##
+    ## @param other Comparison numeric Series.
+    ## @return Pearson r in [-1, 1].
+    func corr(other: Series) -> float {
+        return seriesCorr(this, other)
+    }
+
+    ## Add a constant scalar offset to every valid numeric entry.
+    ##
+    ## @param v Scalar offset to add.
+    ## @return Shifted float64 Series.
+    func addScalar(v: float) -> Series {
+        return this.scale(1.0, v)
+    }
+
+    ## Subtract a constant scalar from every valid numeric entry.
+    ##
+    ## @param v Scalar to subtract.
+    ## @return Shifted float64 Series.
+    func subScalar(v: float) -> Series {
+        return this.scale(1.0, 0.0 - v)
+    }
+
+    ## Multiply every valid numeric entry by a scalar factor.
+    ##
+    ## @param v Scalar multiplier.
+    ## @return Scaled float64 Series.
+    func mulScalar(v: float) -> Series {
+        return this.scale(v, 0.0)
+    }
+
+    ## Divide every valid numeric entry by a scalar divisor (zero yields all nulls).
+    ##
+    ## @param v Scalar divisor.
+    ## @return Scaled float64 Series.
+    func divScalar(v: float) -> Series {
+        if v == 0.0 {
+            return Series(this.name, DTYPE_FLOAT, listFill(this.nrows, 0.0), List<int>(), List<str>(), List<bool>(), listFill(this.nrows, false))
+        }
+        return this.scale(1.0 / v, 0.0)
+    }
+
+    ## Raise every valid numeric entry to power exp.
+    ##
+    ## @param exp Exponent value.
+    ## @return Float64 Series of pow(x, exp).
+    func pow(exp: float) -> Series {
+        n = this.nrows
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.isValidAt(i) {
+                fv[i] = math.pow(this.atFloat(i), exp)
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Compute elementwise square root for non-negative valid numeric entries (negative yields null).
+    ##
+    ## @return Float64 Series of sqrt(x).
+    func sqrt() -> Series {
+        n = this.nrows
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.isValidAt(i) {
+                v = this.atFloat(i)
+                if v >= 0.0 {
+                    fv[i] = math.sqrt(v)
+                    nv[i] = true
+                }
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Compute natural logarithm for positive valid numeric entries (non-positive yields null).
+    ##
+    ## @return Float64 Series of ln(x).
+    func log() -> Series {
+        n = this.nrows
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.isValidAt(i) {
+                v = this.atFloat(i)
+                if v > 0.0 {
+                    fv[i] = math.log(v)
+                    nv[i] = true
+                }
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Round valid numeric entries to the specified number of decimal places.
+    ##
+    ## @param decimals Decimal places (0 rounds to nearest integer float).
+    ## @return Rounded float64 Series.
+    func round(decimals: int) -> Series {
+        scale = 1.0
+        for _ in range(decimals) { scale *= 10.0 }
+        n = this.nrows
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.isValidAt(i) {
+                fv[i] = math.round(this.atFloat(i) * scale) / scale
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Return boolean mask where valid numeric values are strictly greater than v.
+    ##
+    ## @param v Threshold value.
+    ## @return Boolean mask list.
+    func gt(v: float) -> List<bool> {
+        n = this.nrows
+        out = listFill(n, false)
+        for i in range(n) { if this.isValidAt(i) && this.atFloat(i) > v { out[i] = true } }
+        return out
+    }
+
+    ## Return boolean mask where valid numeric values are greater than or equal to v.
+    ##
+    ## @param v Threshold value.
+    ## @return Boolean mask list.
+    func ge(v: float) -> List<bool> {
+        n = this.nrows
+        out = listFill(n, false)
+        for i in range(n) { if this.isValidAt(i) && this.atFloat(i) >= v { out[i] = true } }
+        return out
+    }
+
+    ## Return boolean mask where valid numeric values are strictly less than v.
+    ##
+    ## @param v Threshold value.
+    ## @return Boolean mask list.
+    func lt(v: float) -> List<bool> {
+        n = this.nrows
+        out = listFill(n, false)
+        for i in range(n) { if this.isValidAt(i) && this.atFloat(i) < v { out[i] = true } }
+        return out
+    }
+
+    ## Return boolean mask where valid numeric values are less than or equal to v.
+    ##
+    ## @param v Threshold value.
+    ## @return Boolean mask list.
+    func le(v: float) -> List<bool> {
+        n = this.nrows
+        out = listFill(n, false)
+        for i in range(n) { if this.isValidAt(i) && this.atFloat(i) <= v { out[i] = true } }
+        return out
+    }
+
+    ## Return boolean mask where valid numeric values equal v.
+    ##
+    ## @param v Target value.
+    ## @return Boolean mask list.
+    func eqFloat(v: float) -> List<bool> {
+        n = this.nrows
+        out = listFill(n, false)
+        for i in range(n) { if this.isValidAt(i) && this.atFloat(i) == v { out[i] = true } }
+        return out
+    }
+
+    ## Return boolean mask where valid string representations equal target.
+    ##
+    ## @param target Target string.
+    ## @return Boolean mask list.
+    func eqStr(target: str) -> List<bool> {
+        n = this.nrows
+        out = listFill(n, false)
+        for i in range(n) { if this.isValidAt(i) && this.atStr(i) == target { out[i] = true } }
+        return out
+    }
+
+    ## Return boolean mask where valid numeric values fall within [lo, hi] inclusive.
+    ##
+    ## @param lo Inclusive lower bound.
+    ## @param hi Inclusive upper bound.
+    ## @return Boolean mask list.
+    func between(lo: float, hi: float) -> List<bool> {
+        n = this.nrows
+        out = listFill(n, false)
+        for i in range(n) {
+            if this.isValidAt(i) {
+                x = this.atFloat(i)
+                if x >= lo && x <= hi { out[i] = true }
+            }
+        }
+        return out
+    }
+
+    ## Cast Series values to 64-bit signed integer preserving null positions.
+    ##
+    ## @return Converted int64 Series.
+    func astypeInt() -> Series {
+        n = this.nrows
+        iv = listFill(n, 0)
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.isValidAt(i) {
+                iv[i] = this.atInt(i)
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), nv)
+    }
+
+    ## Export non-null values as a native List<int> (ready for upquery `from x in s.toIntList()`).
+    ##
+    ## @return List of integer values.
+    func toIntList() -> List<int> {
+        out = List<int>()
+        for i in range(this.nrows) {
+            if this.isValidAt(i) { out.push(this.atInt(i)) }
+        }
+        return out
+    }
+
+    ## Export non-null values as a native List<bool> (ready for upquery `from b in s.toBoolList()`).
+    ##
+    ## @return List of boolean values.
+    func toBoolList() -> List<bool> {
+        out = List<bool>()
+        for i in range(this.nrows) {
+            if this.isValidAt(i) { out.push(this.atBool(i)) }
+        }
+        return out
+    }
+
+    ## Transform every valid numeric entry with a user closure while preserving nulls.
+    ##
+    ## @param fn Transformation closure taking float and returning float.
+    ## @return Transformed float64 Series.
+    func mapFloat(fn: (float) -> float) -> Series {
+        n = this.nrows
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.isValidAt(i) {
+                fv[i] = fn(this.atFloat(i))
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Transform every valid string entry with a user closure while preserving nulls.
+    ##
+    ## @param fn Transformation closure taking str and returning str.
+    ## @return Transformed string Series.
+    func mapStr(fn: (str) -> str) -> Series {
+        n = this.nrows
+        sv = listFill(n, "")
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.isValidAt(i) {
+                sv[i] = fn(this.atStr(i))
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+    }
+
+    ## Filter Series entries using a numeric predicate closure.
+    ##
+    ## @param pred Predicate closure taking float and returning bool.
+    ## @return Filtered Series containing only matching non-null entries.
+    func filterFloat(pred: (float) -> bool) -> Series {
+        n = this.nrows
+        mask = listFill(n, false)
+        for i in range(n) {
+            if this.isValidAt(i) && pred(this.atFloat(i)) { mask[i] = true }
+        }
+        return this.filterMask(mask)
+    }
+
+    ## Filter Series entries using a string predicate closure.
+    ##
+    ## @param pred Predicate closure taking str and returning bool.
+    ## @return Filtered Series containing only matching non-null entries.
+    func filterStr(pred: (str) -> bool) -> Series {
+        n = this.nrows
+        mask = listFill(n, false)
+        for i in range(n) {
+            if this.isValidAt(i) && pred(this.atStr(i)) { mask[i] = true }
+        }
+        return this.filterMask(mask)
+    }
+
+    ## Return true if any valid entry is truthy.
+    ##
+    ## @return True when at least one valid entry evaluates true.
+    func any() -> bool {
+        for i in range(this.nrows) {
+            if this.isValidAt(i) && this.atBool(i) { return true }
+        }
+        return false
+    }
+
+    ## Return true if every valid entry is truthy (and at least one valid entry exists).
+    ##
+    ## @return True when all valid entries evaluate true.
+    func all() -> bool {
+        seen = false
+        for i in range(this.nrows) {
+            if this.isValidAt(i) {
+                seen = true
+                if !this.atBool(i) { return false }
+            }
+        }
+        return seen
+    }
+
+    ## Return the zero-based row index of the first maximum valid numeric value (-1 if none).
+    ##
+    ## @return Index of maximum value or -1.
+    func argmax() -> int {
+        bestIdx = -1
+        bestVal = 0.0
+        for i in range(this.nrows) {
+            if this.isValidAt(i) {
+                v = this.atFloat(i)
+                if bestIdx < 0 || v > bestVal {
+                    bestVal = v
+                    bestIdx = i
+                }
+            }
+        }
+        return bestIdx
+    }
+
+    ## Return the zero-based row index of the first minimum valid numeric value (-1 if none).
+    ##
+    ## @return Index of minimum value or -1.
+    func argmin() -> int {
+        bestIdx = -1
+        bestVal = 0.0
+        for i in range(this.nrows) {
+            if this.isValidAt(i) {
+                v = this.atFloat(i)
+                if bestIdx < 0 || v < bestVal {
+                    bestVal = v
+                    bestIdx = i
+                }
+            }
+        }
+        return bestIdx
+    }
 }
 
 ## Create a non-null float64 Series (zero-overhead omitted validity bitmap).

@@ -1,0 +1,469 @@
+# Comprehensive tests for fluent DataFrame/Series/GroupBy/LazyFrame/PartitionedFrame chaining,
+# Pandas-style declarative df.query/df.eval, and bidirectional native upquery integration.
+
+import file
+import math
+import {
+    DataFrame, DataRow, Series,
+    dfEmpty, dfFromRecords, dfFromRows, dfQueryMask, parseCsv, readCsv, readJson, readJsonl, readTsv, readUpdf,
+    seriesBool, seriesFloat, seriesInt, seriesNullableFloat, seriesNullableStr, seriesStr
+} from mod
+
+func approxEq(a: float, b: float, eps: float) -> bool {
+    d = a - b
+    if d < 0.0 { d = 0.0 - d }
+    return d <= eps
+}
+
+test "series fluent chaining: arithmetic, math, comparisons, closures, and upquery export" {
+    a = seriesFloat("a", [4.0, 9.0, 16.0, 25.0])
+    b = seriesFloat("b", [2.0, 3.0, 4.0, 5.0])
+
+    chain = a.add(b).sub(b).mul(b).div(b).addScalar(1.0).subScalar(1.0).mulScalar(2.0).divScalar(2.0)
+    assert(approxEq(chain.atFloat(0), 4.0, 0.0001))
+    assert(approxEq(chain.atFloat(3), 25.0, 0.0001))
+    assertEq(a.divScalar(0.0).nullCount(), 4)
+    assert(approxEq(a.corr(b), 0.9958, 0.01))
+
+    sq = a.sqrt()
+    assert(approxEq(sq.atFloat(0), 2.0, 0.0001))
+    assert(approxEq(sq.atFloat(3), 5.0, 0.0001))
+    pw = b.pow(2.0)
+    assert(approxEq(pw.atFloat(2), 16.0, 0.0001))
+    lg = seriesFloat("x", [1.0, math.exp(2.0), -1.0]).log()
+    assert(approxEq(lg.atFloat(0), 0.0, 0.0001))
+    assert(approxEq(lg.atFloat(1), 2.0, 0.0001))
+    assert(lg.isNull(2))
+    assert(seriesFloat("neg", [-4.0]).sqrt().isNull(0))
+
+    rd = seriesFloat("r", [1.234, 5.678]).round(1)
+    assert(approxEq(rd.atFloat(0), 1.2, 0.0001))
+    assert(approxEq(rd.atFloat(1), 5.7, 0.0001))
+
+    assertEq(a.gt(9.0)[2], true)
+    assertEq(a.ge(9.0)[1], true)
+    assertEq(a.lt(9.0)[0], true)
+    assertEq(a.le(9.0)[1], true)
+    assertEq(a.eqFloat(16.0)[2], true)
+    assertEq(a.between(9.0, 16.0)[1], true)
+    assertEq(a.between(9.0, 16.0)[3], false)
+
+    tags = seriesStr("t", ["apac", "eu", "us", "apac"])
+    assertEq(tags.eqStr("apac")[0], true)
+    assertEq(tags.eqStr("apac")[1], false)
+
+    ints = a.astypeInt().toIntList()
+    assertEq(len(ints), 4)
+    assertEq(ints[2], 16)
+    # Native upquery directly over Series exported lists
+    bigInts = from x in ints where x >= 9 orderby x desc select x
+    assertEq(len(bigInts), 3)
+    assertEq(bigInts[0], 25)
+
+    flags = seriesBool("f", [true, false, true])
+    blist = flags.toBoolList()
+    assertEq(len(blist), 3)
+    assert(flags.any())
+    assert(!flags.all())
+    assert(seriesBool("allT", [true, true]).all())
+    assert(!seriesBool("allF", [false, false]).any())
+
+    assertEq(a.argmax(), 3)
+    assertEq(a.argmin(), 0)
+
+    mappedF = a.mapFloat(v => v + 10.0).filterFloat(v => v >= 19.0)
+    assertEq(mappedF.len(), 3)
+    assert(approxEq(mappedF.atFloat(0), 19.0, 0.0001))
+    mappedS = tags.mapStr(s => s.toUpper()).filterStr(s => s == "APAC")
+    assertEq(mappedS.len(), 2)
+    assertEq(mappedS.atStr(0), "APAC")
+}
+
+test "declarative df.query, df.assignExpr, and df.eval vectorized engine" {
+    csv = """id,region,revenue,cost,active,note
+1,apac,300.0,120.0,true,alpha
+2,eu,150.0,90.0,false,beta
+3,apac,420.0,180.0,true,alphabet
+4,us,90.0,80.0,true,gamma
+5,north,260.0,200.0,false,
+"""
+    df = parseCsv(csv)
+
+    # Boolean operators, comparisons, membership, range, string predicates, null checks
+    q1 = df.query("revenue > 200 and region in ('apac', 'north')")
+    assertEq(q1.nrows(), 3)
+
+    q2 = df.query("(revenue >= 300 || cost < 85) && not region == 'north'")
+    assertEq(q2.nrows(), 3)
+
+    q3 = df.query("revenue between 100 and 350 and region not in ('north')")
+    assertEq(q3.nrows(), 2)
+
+    q4 = df.query("note contains 'alph' and note startswith 'al'")
+    assertEq(q4.nrows(), 2)
+
+    q5 = df.query("note endswith 'bet' or isnull(note)")
+    assertEq(q5.nrows(), 2)
+
+    q6 = df.query("notnull(note) and active == true and active != false")
+    assertEq(q6.nrows(), 3)
+
+    q7 = df.query("active and (revenue - cost) * 2 >= 200")
+    assertEq(q7.nrows(), 2)
+
+    # String lexicographic comparisons in query
+    q8 = df.query("region < 'eu' or region >= 'us' or region <= 'apac' or region > 'north'")
+    assert(q8.nrows() >= 3)
+
+    # Bare bool mask helper & negation with '!'
+    mNot = dfQueryMask(df, "!active")
+    assertEq(mNot[0], false)
+    assertEq(mNot[1], true)
+
+    # Column expressions & multi-statement df.eval
+    enriched = df
+        .assignExpr("margin", "revenue - cost")
+        .eval("margin_pct = round(margin / revenue * 100, 1); neg = -cost; rem = revenue % 100; tier = if(margin >= 150, 'high', 'low'); score = if(active, 1.0, 0.0)")
+    assert(approxEq(enriched.col("margin").atFloat(0), 180.0, 0.001))
+    assert(approxEq(enriched.col("margin_pct").atFloat(0), 60.0, 0.01))
+    assert(approxEq(enriched.col("neg").atFloat(0), -120.0, 0.001))
+    assert(approxEq(enriched.col("rem").atFloat(2), 20.0, 0.001))
+    assertEq(enriched.col("tier").atStr(0), "high")
+    assertEq(enriched.col("tier").atStr(1), "low")
+    assert(approxEq(enriched.col("score").atFloat(0), 1.0, 0.001))
+    assert(approxEq(enriched.col("score").atFloat(1), 0.0, 0.001))
+
+    # Built-in vectorized functions: abs, sqrt, log, exp, floor, ceil, min, max, clip, coalesce
+    mathDf = df
+        .eval("a = abs(-cost); b = sqrt(a); c = floor(b); d = ceil(b); e = exp(log(2.0)); f = min(revenue, 200); g = max(cost, 150); h = clip(revenue, 100, 300); safe_note = coalesce(note, 'missing'); safe_num = coalesce(revenue, 0)")
+    assert(approxEq(mathDf.col("a").atFloat(0), 120.0, 0.001))
+    assert(approxEq(mathDf.col("e").atFloat(0), 2.0, 0.001))
+    assert(approxEq(mathDf.col("f").atFloat(0), 200.0, 0.001))
+    assert(approxEq(mathDf.col("g").atFloat(1), 150.0, 0.001))
+    assert(approxEq(mathDf.col("h").atFloat(2), 300.0, 0.001))
+    assertEq(mathDf.col("safe_note").atStr(4), "missing")
+    assert(approxEq(mathDf.col("safe_num").atFloat(0), 300.0, 0.001))
+
+    # Escaped quote in query string literal
+    escDf = DataFrame([seriesStr("txt", ["a'b", "plain"])])
+    assertEq(escDf.query("txt == 'a\\'b'").nrows(), 1)
+
+    # Error handling coverage for invalid eval / unknown func / bad token
+    badEval = false
+    try { _ = df.eval("no_equals_sign") } catch e { badEval = true }
+    assert(badEval)
+    badFn = false
+    try { _ = df.assignExpr("x", "bogus_fn(revenue)") } catch e { badFn = true }
+    assert(badFn)
+    badTok = false
+    try { _ = df.assignExpr("x", ")") } catch e { badTok = true }
+    assert(badTok)
+}
+
+test "native upquery standalone, inline queryRows, and simultaneous mixed chaining" {
+    df = DataFrame([
+        seriesInt("id", [1, 2, 3, 4, 5]),
+        seriesStr("region", ["apac", "eu", "apac", "us", "eu"]),
+        seriesFloat("revenue", [300.0, 150.0, 420.0, 90.0, 260.0]),
+        seriesBool("vip", [true, false, true, false, true])
+    ])
+
+    # 1. DataRow typed accessors & negative indexing
+    last = df.row(-1)
+    assertEq(last.index(), 4)
+    assertEq(last.int("id"), 5)
+    assertEq(last.i("id"), 5)
+    assertEq(last.str("region"), "eu")
+    assertEq(last.s("region"), "eu")
+    assert(approxEq(last.float("revenue"), 260.0, 0.001))
+    assert(approxEq(last.f("revenue"), 260.0, 0.001))
+    assertEq(last.bool("vip"), true)
+    assertEq(last.b("vip"), true)
+    assert(!last.isNull("revenue"))
+    assert(last.has("region"))
+    assertEq(len(last.columns()), 4)
+    assert(last.toStr().contains("region: eu"))
+    rmap = last.toMap()
+    assertEq(rmap["region"], "eu")
+    oob = false
+    try { _ = df.row(99) } catch e { oob = true }
+    assert(oob)
+
+    # 2. Pure standalone native upquery -> dfFromRows & scalar projection
+    picked = from r in df.rows()
+             where r.f("revenue") >= 200.0 && r.b("vip")
+             orderby r.f("revenue") desc
+             take 2
+             select r
+    topDf = dfFromRows(picked)
+    assertEq(topDf.nrows(), 2)
+    assertEq(topDf.col("id").atInt(0), 3)
+    assertEq(topDf.col("id").atInt(1), 1)
+    assertEq(dfFromRows(List<DataRow>()).nrows(), 0)
+
+    # Fast index takeRows on same DataFrame
+    fastTop = df.takeRows(picked)
+    assertEq(fastTop.nrows(), 2)
+    assertEq(fastTop.col("id").atInt(0), 3)
+
+    # Pure upquery projecting Maps -> dfFromRecords
+    recs = from r in df.rows()
+           where r.s("region") == "apac"
+           orderby r.i("id") asc
+           select r.toMap()
+    recDf = dfFromRecords(recs)
+    assertEq(recDf.nrows(), 2)
+    assertEq(recDf.col("id").atInt(0), 1)
+    assertEq(dfFromRecords(List<Map<str, str>>()).nrows(), 0)
+    assertEq(len(df.toRecords()), 5)
+
+    # 3. MIXED & SIMULTANEOUS: Fluent chaining + df.query + inline upquery (.queryRows) + GroupBy chaining!
+    mixed = df
+        .query("revenue >= 150")
+        .assignExpr("bonus", "revenue * 0.1")
+        .queryRows(rows =>
+            from r in rows
+            where r.b("vip")
+            orderby r.f("bonus") desc
+            select r
+        )
+        .groupBy("region")
+        .aggMulti([
+            ["revenue", "sum", "rev_sum"],
+            ["bonus", "mean", "avg_bonus"],
+            ["id", "count", "cnt"],
+            ["revenue", "first"],
+            ["revenue", "last"],
+            ["revenue", "nunique"],
+            ["revenue", "median"]
+        ])
+        .sortDesc("rev_sum")
+
+    assertEq(mixed.nrows(), 2)
+    assertEq(mixed.col("region").atStr(0), "apac")
+    assert(approxEq(mixed.col("rev_sum").atFloat(0), 720.0, 0.001))
+    assert(approxEq(mixed.col("avg_bonus").atFloat(0), 36.0, 0.001))
+    assertEq(mixed.col("cnt").atInt(0), 2)
+}
+
+test "pandas-grade DataFrame fluent chaining, GroupBy transforms, joins, reshapes, and I/O chaining" {
+    df = DataFrame([
+        seriesInt("id", [1, 2, 3, 4, 4]),
+        seriesStr("region", ["apac", "eu", "apac", "us", "us"]),
+        seriesFloat("rev", [100.0, 200.0, 300.0, 400.0, 400.0]),
+        seriesNullableStr("tag", ["pro_a", "std_b", "pro_c", "ent_d", "ent_d"], [true, true, true, true, false])
+    ])
+
+    assert(!df.isEmpty())
+    assert(dfEmpty().isEmpty())
+    sh = df.shape()
+    assertEq(sh[0], 5)
+    assertEq(sh[1], 4)
+    assertEq(df.nunique("region"), 3)
+    assertEq(len(df.unique("region")), 3)
+    assertEq(df.nullCounts().col("nulls").atInt(3), 1)
+    dups = df.duplicated(["id"])
+    assertEq(dups[3], false)
+    assertEq(dups[4], true)
+    assertEq(df.duplicated(List<str>())[4], false)
+
+    # Clean, dedup, closure filter/keep, closure assigns, column maps, casts, windows, pipe/tap
+    seenRows = [0]
+    cleaned = df
+        .dropnaCols(["tag"])
+        .distinct()
+        .filter(r => r.f("rev") >= 100.0)
+        .keep(r => r.s("region") != "none")
+        .filterLe("rev", 400.0)
+        .filterEq("id", 1.0)
+        .concat(df.dropnaCols(["tag"]).distinct().filterNe("id", 1.0))
+        .filterContains("tag", "_")
+        .filterStartsWith("tag", "")
+        .filterEndsWith("tag", "")
+        .assignFloat("tax", r => r.f("rev") * 0.1)
+        .assignInt("bucket", r => r.i("id") % 2)
+        .assignStr("label", r => r.s("region") + ":" + r.s("tag"))
+        .assignBool("big", r => r.f("rev") >= 250.0)
+        .mapColFloat("rev", "rev2", v => v * 2.0)
+        .mapColStr("region", "reg_up", s => s.toUpper())
+        .withCols([seriesFloat("ones", [1.0, 1.0, 1.0, 1.0])])
+        .renameCols({"ones": "unit"})
+        .exclude(["bucket"])
+        .castFloat("id")
+        .castInt("id")
+        .castStr("big")
+        .clipCol("rev", 120.0, 350.0)
+        .rollingMeanCol("rev", 2, "rmean")
+        .rollingSumCol("rev", 2, "rsum")
+        .cumsumCol("rev", "csum")
+        .rankCol("rev", "rk", true)
+        .zscoreCol("rev", "zrev")
+        .pipe(d => d.sortAsc("id"))
+        .tap(d => { seenRows[0] = d.nrows() })
+        .skip(0)
+        .limit(4)
+
+    assertEq(seenRows[0], 4)
+    assertEq(cleaned.nrows(), 4)
+    assert(cleaned.hasCol("unit"))
+    assert(!cleaned.hasCol("bucket"))
+    assertEq(cleaned.col("reg_up").atStr(0), "APAC")
+    assert(approxEq(cleaned.col("rev").atFloat(0), 120.0, 0.001))
+    assert(approxEq(cleaned.col("rev").atFloat(3), 350.0, 0.001))
+
+    # Fillna helpers & sampleFrac
+    withNulls = DataFrame([
+        seriesNullableFloat("x", [1.0, 0.0, 3.0], [true, false, true]),
+        seriesNullableStr("s", ["a", "", "c"], [true, false, true])
+    ])
+    filled = withNulls.fillnaAllFloat(9.0).fillnaStr("s", "z")
+    assert(approxEq(filled.col("x").atFloat(1), 9.0, 0.001))
+    assertEq(filled.col("s").atStr(1), "z")
+    assertEq(cleaned.sampleFrac(0.5, 42).nrows(), 2)
+
+    # GroupBy keys, getGroup, head, transformMean, transformSum, groupByMulti
+    gb = df.dropnaCols(["tag"]).distinct().groupBy("region")
+    assertEq(len(gb.keys()), 3)
+    assertEq(gb.getGroup("apac").nrows(), 2)
+    assertEq(gb.getGroup("missing").nrows(), 0)
+    assertEq(gb.head(1).nrows(), 3)
+    tr = gb.transformMean("rev", "reg_mean").groupBy("region").transformSum("rev", "reg_sum")
+    assert(approxEq(tr.col("reg_mean").atFloat(0), 200.0, 0.001))
+    assert(approxEq(tr.col("reg_sum").atFloat(0), 400.0, 0.001))
+    gbm = df.dropnaCols(["tag"]).distinct().groupByMulti(["region", "tag"]).count()
+    assertEq(gbm.nrows(), 4)
+
+    # Fluent joins, concatCols, melt, pivot, pivotTable, crosstab, aggCol
+    dim = DataFrame([seriesInt("id", [1, 2, 3]), seriesStr("mgr", ["Kim", "Lee", "Park"])])
+    dim2 = DataFrame([seriesInt("store_id", [1, 2]), seriesStr("tier", ["A", "B"])])
+    j1 = cleaned.select(["id", "region", "rev"]).join(dim, "id", "inner")
+    assertEq(j1.nrows(), 3)
+    j2 = cleaned.select(["id", "region"]).joinOn(dim2, "id", "store_id", "inner")
+    assertEq(j2.nrows(), 2)
+    j3 = cleaned.select(["id", "region"]).merge(dim2, "id", "store_id", "left")
+    assertEq(j3.nrows(), 4)
+
+    tsL = DataFrame([seriesInt("ts", [10, 25]), seriesFloat("px", [1.0, 2.0])])
+    tsR = DataFrame([seriesInt("ts", [5, 20]), seriesFloat("bid", [0.9, 1.9])])
+    ja = tsL.joinAsof(tsR, "ts", "backward")
+    assert(approxEq(ja.col("bid").atFloat(1), 1.9, 0.001))
+
+    cc = tsL.concatCols(DataFrame([seriesStr("sym", ["A", "B"])]))
+    assertEq(cc.ncols(), 3)
+
+    wide = DataFrame([seriesStr("id", ["r1", "r2"]), seriesFloat("q1", [10.0, 20.0]), seriesFloat("q2", [30.0, 40.0])])
+    melted = wide.melt(["id"], ["q1", "q2"])
+    assertEq(melted.nrows(), 4)
+    piv = melted.pivot("id", "variable", "value")
+    assertEq(piv.nrows(), 2)
+    pivT = melted.pivotTable("id", "variable", "value", "mean")
+    assertEq(pivT.nrows(), 2)
+    ct = df.dropnaCols(["tag"]).crosstab("region", "tag")
+    assert(ct.nrows() >= 3)
+
+    ag = wide.aggCol("q1", ["count", "sum", "mean", "min", "max", "std", "median"])
+    assertEq(ag.nrows(), 1)
+    assert(approxEq(ag.col("sum").atFloat(0), 30.0, 0.001))
+
+    # Fluent I/O and display methods (write* return this for unbroken chaining!)
+    base = "/tmp/updata_chain_io"
+    chainedIo = wide
+        .writeCsv(base + ".csv")
+        .writeTsv(base + ".tsv")
+        .writeJson(base + ".json")
+        .writeJsonl(base + ".jsonl")
+        .writeUpdf(base + ".updf")
+        .show(2)
+    assertEq(chainedIo.nrows(), 2)
+    assert(len(chainedIo.toCsv()) > 0)
+    assert(len(chainedIo.toTsv()) > 0)
+    assert(len(chainedIo.toJson()) > 0)
+    assert(len(chainedIo.toJsonl()) > 0)
+    assert(chainedIo.toUpdf().len() > 0)
+    assert(chainedIo.toTable(5, false).contains("r1"))
+    assert(chainedIo.toUpnoteTableJson().contains("columns"))
+    assertEq(readCsv(base + ".csv").nrows(), 2)
+    assertEq(readTsv(base + ".tsv").nrows(), 2)
+    assertEq(readJson(base + ".json").nrows(), 2)
+    assertEq(readJsonl(base + ".jsonl").nrows(), 2)
+    assertEq(readUpdf(base + ".updf").nrows(), 2)
+    file.remove(base + ".csv")
+    file.remove(base + ".tsv")
+    file.remove(base + ".json")
+    file.remove(base + ".jsonl")
+    file.remove(base + ".updf")
+}
+
+test "LazyFrame and Dask-style PartitionedFrame full chaining with query and upquery interop" {
+    df = DataFrame([
+        seriesInt("id", [1, 2, 3, 4, 5, 6]),
+        seriesStr("region", ["apac", "eu", "apac", "us", "eu", "apac"]),
+        seriesFloat("rev", [100.0, 220.0, 310.0, 80.0, 260.0, 410.0]),
+        seriesFloat("cost", [50.0, 120.0, 150.0, 70.0, 140.0, 200.0])
+    ])
+    dim = DataFrame([seriesStr("region", ["apac", "eu", "us"]), seriesFloat("tax", [0.1, 0.2, 0.15])])
+
+    # LazyFrame full chain with query, assignExpr, eval, filters, rename, dropna, dropDuplicates, join, sort, skip, head, pipe
+    lf = df.lazy()
+        .query("rev >= 100")
+        .filterLe("rev", 450.0)
+        .filterNeStr("region", "unknown")
+        .filterNotNull("rev")
+        .assignExpr("margin", "rev - cost")
+        .eval("margin2 = margin * 2")
+        .rename("margin2", "double_margin")
+        .dropna()
+        .dropDuplicates(["id"])
+        .join(dim, "region", "inner")
+        .pipe(l => l.sortDesc("rev").skip(0).head(4))
+
+    planTxt = lf.explain()
+    assert(planTxt.contains("QUERY"))
+    assert(planTxt.contains("ASSIGN"))
+    assert(planTxt.contains("JOIN(inner)"))
+
+    collected = lf.collect()
+    assertEq(collected.nrows(), 4)
+    assert(approxEq(collected.col("rev").atFloat(0), 410.0, 0.001))
+
+    # LazyFrame -> filterEq & sortAsc & direct upquery via .rows() and .queryRows(...)
+    lf2 = df.lazy().filterEq("id", 3.0).sortAsc("id")
+    assertEq(lf2.collect().nrows(), 1)
+    assertEq(len(lf.rows()), 4)
+    lfPicked = lf.queryRows(rows => from r in rows where r.s("region") == "apac" orderby r.f("rev") desc select r)
+    assertEq(lfPicked.nrows(), 2)
+    assert(approxEq(lfPicked.col("rev").atFloat(0), 410.0, 0.001))
+
+    # LazyFrame -> collectToPartitioned -> Dask-style PartitionedFrame chaining -> upquery -> LazyFrame!
+    pf = df.toPartitioned(3)
+        .query("rev >= 100")
+        .filter(r => r.f("cost") > 40.0)
+        .assignExpr("margin", "rev - cost")
+        .eval("net = margin * 0.9")
+        .select(["id", "region", "rev", "margin", "net"])
+        .dropCols(["net"])
+        .dropna()
+        .repartition(2)
+
+    assertEq(pf.npartitions(), 2)
+    assertEq(pf.countPar("rev"), 5)
+    assert(approxEq(pf.minPar("rev"), 100.0, 0.001))
+    assert(approxEq(pf.maxPar("rev"), 410.0, 0.001))
+    assert(approxEq(pf.meanPar("rev"), 260.0, 0.001))
+    assertEq(pf.head(2).nrows(), 2)
+    assertEq(pf.head(0).nrows(), 0)
+
+    pAgg = pf.groupByAggPar("region", "margin", ["count", "sum", "mean"]).sortDesc("sum")
+    assertEq(pAgg.nrows(), 2)
+    assertEq(pAgg.col("region").atStr(0), "apac")
+
+    pSorted = pf.sortByPar("rev", false)
+    assert(approxEq(pSorted.col("rev").atFloat(0), 410.0, 0.001))
+
+    # PartitionedFrame -> upquery & lazy interop
+    assertEq(len(pf.rows()), 5)
+    pfUpq = pf.queryRows(rows => from r in rows where r.f("margin") >= 150.0 orderby r.f("margin") desc select r)
+    assertEq(pfUpq.nrows(), 2)
+    assertEq(pf.lazy().limit(3).collect().nrows(), 3)
+    assertEq(lf.collectToPartitioned(2).npartitions(), 2)
+}

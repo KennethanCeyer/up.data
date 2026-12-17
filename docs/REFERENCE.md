@@ -1,18 +1,19 @@
 # up.data API Reference
 
-Complete API reference for `up.data` covering 316 exported symbols across 8 modules.
+Complete API reference for `up.data` covering 538 exported symbols across 9 modules.
 
 ## Modules
 
 | Module | Source | Symbols | Description |
 | --- | --- | ---: | --- |
 | [Package Entry Point](#mod) | `src/mod.up` | 1 | Unified re-export of all up.data subsystems and package version metadata. |
-| [Typed Series](#series) | `src/series.up` | 120 | Columnar vectors with null masks, arithmetic, statistics, string ops, rolling windows, and sorting. |
-| [DataFrame](#dataframe) | `src/dataframe.up` | 65 | Tabular container supporting selection, filtering, sorting, melting, pivoting, correlation, and parallel upflow reductions. |
-| [GroupBy Aggregations](#groupby) | `src/groupby.up` | 22 | Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, and multi-metric summary). |
+| [Typed Series](#series) | `src/series.up` | 151 | Columnar vectors with null masks, arithmetic, statistics, string ops, rolling windows, and sorting. |
+| [DataFrame & DataRow](#dataframe) | `src/dataframe.up` | 163 | Fluent chainable tabular container, DataRow upquery views, filtering, sorting, reshaping, stats, joins, I/O, and parallel reductions. |
+| [Declarative Query & Eval Engine](#query) | `src/query.up` | 37 | Vectorized Pandas-style boolean query filtering (`df.query`), computed column expressions (`df.assignExpr`), and multi-statement scripts (`df.eval`). |
+| [GroupBy Aggregations](#groupby) | `src/groupby.up` | 28 | Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, and multi-metric summary). |
 | [Relational Hash Joins](#join) | `src/join.up` | 6 | Inner, left, right, outer, semi, anti, and cross joins with automatic column collision suffixes. |
-| [CSV, TSV, JSON, JSONL, and .updf I/O](#codec) | `src/codec.up` | 49 | RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files. |
-| [Lazy Query Planner and Partitioned Frames](#lazy) | `src/lazy.up` | 49 | Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame parallel reductions via upflow. |
+| [CSV, TSV, JSON, JSONL, and .updf I/O](#codec) | `src/codec.up` | 50 | RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files. |
+| [Lazy Query Planner and Partitioned Frames](#lazy) | `src/lazy.up` | 98 | Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame parallel reductions via upflow. |
 | [Terminal & upnote Display](#terminal) | `src/terminal.up` | 4 | Unicode box-drawing terminal table renderer and upnote structured MIME serializer. |
 
 <a id="mod"></a>
@@ -1353,6 +1354,383 @@ Parameters:
 
 Returns: Sliced string Series.
 
+### `Series.add`
+
+```up
+func Series.add(other: Series) -> Series
+```
+
+Elementwise addition with another numeric Series (fluent chaining wrapper).
+
+Parameters:
+- `other`: Right-hand numeric Series.
+
+Returns: Sum float64 Series retaining this column's name.
+
+### `Series.sub`
+
+```up
+func Series.sub(other: Series) -> Series
+```
+
+Elementwise subtraction with another numeric Series (fluent chaining wrapper).
+
+Parameters:
+- `other`: Right-hand numeric Series.
+
+Returns: Difference float64 Series retaining this column's name.
+
+### `Series.mul`
+
+```up
+func Series.mul(other: Series) -> Series
+```
+
+Elementwise multiplication with another numeric Series (fluent chaining wrapper).
+
+Parameters:
+- `other`: Right-hand numeric Series.
+
+Returns: Product float64 Series retaining this column's name.
+
+### `Series.div`
+
+```up
+func Series.div(other: Series) -> Series
+```
+
+Elementwise division by another numeric Series (fluent chaining wrapper).
+
+Parameters:
+- `other`: Denominator numeric Series.
+
+Returns: Quotient float64 Series retaining this column's name.
+
+### `Series.corr`
+
+```up
+func Series.corr(other: Series) -> float
+```
+
+Compute Pearson correlation coefficient against another numeric Series.
+
+Parameters:
+- `other`: Comparison numeric Series.
+
+Returns: Pearson r in [-1, 1].
+
+### `Series.addScalar`
+
+```up
+func Series.addScalar(v: float) -> Series
+```
+
+Add a constant scalar offset to every valid numeric entry.
+
+Parameters:
+- `v`: Scalar offset to add.
+
+Returns: Shifted float64 Series.
+
+### `Series.subScalar`
+
+```up
+func Series.subScalar(v: float) -> Series
+```
+
+Subtract a constant scalar from every valid numeric entry.
+
+Parameters:
+- `v`: Scalar to subtract.
+
+Returns: Shifted float64 Series.
+
+### `Series.mulScalar`
+
+```up
+func Series.mulScalar(v: float) -> Series
+```
+
+Multiply every valid numeric entry by a scalar factor.
+
+Parameters:
+- `v`: Scalar multiplier.
+
+Returns: Scaled float64 Series.
+
+### `Series.divScalar`
+
+```up
+func Series.divScalar(v: float) -> Series
+```
+
+Divide every valid numeric entry by a scalar divisor (zero yields all nulls).
+
+Parameters:
+- `v`: Scalar divisor.
+
+Returns: Scaled float64 Series.
+
+### `Series.pow`
+
+```up
+func Series.pow(exp: float) -> Series
+```
+
+Raise every valid numeric entry to power exp.
+
+Parameters:
+- `exp`: Exponent value.
+
+Returns: Float64 Series of pow(x, exp).
+
+### `Series.sqrt`
+
+```up
+func Series.sqrt() -> Series
+```
+
+Compute elementwise square root for non-negative valid numeric entries (negative yields null).
+
+Returns: Float64 Series of sqrt(x).
+
+### `Series.log`
+
+```up
+func Series.log() -> Series
+```
+
+Compute natural logarithm for positive valid numeric entries (non-positive yields null).
+
+Returns: Float64 Series of ln(x).
+
+### `Series.round`
+
+```up
+func Series.round(decimals: int) -> Series
+```
+
+Round valid numeric entries to the specified number of decimal places.
+
+Parameters:
+- `decimals`: Decimal places (0 rounds to nearest integer float).
+
+Returns: Rounded float64 Series.
+
+### `Series.gt`
+
+```up
+func Series.gt(v: float) -> List<bool>
+```
+
+Return boolean mask where valid numeric values are strictly greater than v.
+
+Parameters:
+- `v`: Threshold value.
+
+Returns: Boolean mask list.
+
+### `Series.ge`
+
+```up
+func Series.ge(v: float) -> List<bool>
+```
+
+Return boolean mask where valid numeric values are greater than or equal to v.
+
+Parameters:
+- `v`: Threshold value.
+
+Returns: Boolean mask list.
+
+### `Series.lt`
+
+```up
+func Series.lt(v: float) -> List<bool>
+```
+
+Return boolean mask where valid numeric values are strictly less than v.
+
+Parameters:
+- `v`: Threshold value.
+
+Returns: Boolean mask list.
+
+### `Series.le`
+
+```up
+func Series.le(v: float) -> List<bool>
+```
+
+Return boolean mask where valid numeric values are less than or equal to v.
+
+Parameters:
+- `v`: Threshold value.
+
+Returns: Boolean mask list.
+
+### `Series.eqFloat`
+
+```up
+func Series.eqFloat(v: float) -> List<bool>
+```
+
+Return boolean mask where valid numeric values equal v.
+
+Parameters:
+- `v`: Target value.
+
+Returns: Boolean mask list.
+
+### `Series.eqStr`
+
+```up
+func Series.eqStr(target: str) -> List<bool>
+```
+
+Return boolean mask where valid string representations equal target.
+
+Parameters:
+- `target`: Target string.
+
+Returns: Boolean mask list.
+
+### `Series.between`
+
+```up
+func Series.between(lo: float, hi: float) -> List<bool>
+```
+
+Return boolean mask where valid numeric values fall within [lo, hi] inclusive.
+
+Parameters:
+- `lo`: Inclusive lower bound.
+- `hi`: Inclusive upper bound.
+
+Returns: Boolean mask list.
+
+### `Series.astypeInt`
+
+```up
+func Series.astypeInt() -> Series
+```
+
+Cast Series values to 64-bit signed integer preserving null positions.
+
+Returns: Converted int64 Series.
+
+### `Series.toIntList`
+
+```up
+func Series.toIntList() -> List<int>
+```
+
+Export non-null values as a native List<int> (ready for upquery `from x in s.toIntList()`).
+
+Returns: List of integer values.
+
+### `Series.toBoolList`
+
+```up
+func Series.toBoolList() -> List<bool>
+```
+
+Export non-null values as a native List<bool> (ready for upquery `from b in s.toBoolList()`).
+
+Returns: List of boolean values.
+
+### `Series.mapFloat`
+
+```up
+func Series.mapFloat(fn: (float) -> float) -> Series
+```
+
+Transform every valid numeric entry with a user closure while preserving nulls.
+
+Parameters:
+- `fn`: Transformation closure taking float and returning float.
+
+Returns: Transformed float64 Series.
+
+### `Series.mapStr`
+
+```up
+func Series.mapStr(fn: (str) -> str) -> Series
+```
+
+Transform every valid string entry with a user closure while preserving nulls.
+
+Parameters:
+- `fn`: Transformation closure taking str and returning str.
+
+Returns: Transformed string Series.
+
+### `Series.filterFloat`
+
+```up
+func Series.filterFloat(pred: (float) -> bool) -> Series
+```
+
+Filter Series entries using a numeric predicate closure.
+
+Parameters:
+- `pred`: Predicate closure taking float and returning bool.
+
+Returns: Filtered Series containing only matching non-null entries.
+
+### `Series.filterStr`
+
+```up
+func Series.filterStr(pred: (str) -> bool) -> Series
+```
+
+Filter Series entries using a string predicate closure.
+
+Parameters:
+- `pred`: Predicate closure taking str and returning bool.
+
+Returns: Filtered Series containing only matching non-null entries.
+
+### `Series.any`
+
+```up
+func Series.any() -> bool
+```
+
+Return true if any valid entry is truthy.
+
+Returns: True when at least one valid entry evaluates true.
+
+### `Series.all`
+
+```up
+func Series.all() -> bool
+```
+
+Return true if every valid entry is truthy (and at least one valid entry exists).
+
+Returns: True when all valid entries evaluate true.
+
+### `Series.argmax`
+
+```up
+func Series.argmax() -> int
+```
+
+Return the zero-based row index of the first maximum valid numeric value (-1 if none).
+
+Returns: Index of maximum value or -1.
+
+### `Series.argmin`
+
+```up
+func Series.argmin() -> int
+```
+
+Return the zero-based row index of the first minimum valid numeric value (-1 if none).
+
+Returns: Index of minimum value or -1.
+
 ### `seriesFloat`
 
 ```up
@@ -1564,9 +1942,203 @@ Parameters:
 Returns: Pearson r in [-1, 1] (0.0 when degenerate).
 
 <a id="dataframe"></a>
-## DataFrame
+## DataFrame & DataRow
 
-Tabular container supporting selection, filtering, sorting, melting, pivoting, correlation, and parallel upflow reductions.
+Fluent chainable tabular container, DataRow upquery views, filtering, sorting, reshaping, stats, joins, I/O, and parallel reductions.
+
+### `DataRow`
+
+```up
+class DataRow
+```
+
+Zero-copy typed row view into a DataFrame for native upquery (`from r in df.rows()`) and closure pipelines.
+
+Fields:
+- `df: DataFrame`
+- `rowIdx: int`
+
+### `DataRow.init`
+
+```up
+func DataRow.init(df: DataFrame, rowIdx: int) -> DataRow
+```
+
+Construct a row view bound to a DataFrame and zero-based row index.
+
+Parameters:
+- `df`: Parent DataFrame.
+- `rowIdx`: Zero-based row index.
+
+### `DataRow.index`
+
+```up
+func DataRow.index() -> int
+```
+
+Return the zero-based row index inside the parent DataFrame.
+
+Returns: Row index.
+
+### `DataRow.float`
+
+```up
+func DataRow.float(colName: str) -> float
+```
+
+Read a column value at this row as float64.
+
+Parameters:
+- `colName`: Column name.
+
+Returns: Float64 cell value.
+
+### `DataRow.f`
+
+```up
+func DataRow.f(colName: str) -> float
+```
+
+Short alias for float(colName) for concise upquery and lambda expressions.
+
+Parameters:
+- `colName`: Column name.
+
+Returns: Float64 cell value.
+
+### `DataRow.int`
+
+```up
+func DataRow.int(colName: str) -> int
+```
+
+Read a column value at this row as int64.
+
+Parameters:
+- `colName`: Column name.
+
+Returns: Int64 cell value.
+
+### `DataRow.i`
+
+```up
+func DataRow.i(colName: str) -> int
+```
+
+Short alias for int(colName) for concise upquery and lambda expressions.
+
+Parameters:
+- `colName`: Column name.
+
+Returns: Int64 cell value.
+
+### `DataRow.str`
+
+```up
+func DataRow.str(colName: str) -> str
+```
+
+Read a column value at this row as string.
+
+Parameters:
+- `colName`: Column name.
+
+Returns: String cell representation.
+
+### `DataRow.s`
+
+```up
+func DataRow.s(colName: str) -> str
+```
+
+Short alias for str(colName) for concise upquery and lambda expressions.
+
+Parameters:
+- `colName`: Column name.
+
+Returns: String cell representation.
+
+### `DataRow.bool`
+
+```up
+func DataRow.bool(colName: str) -> bool
+```
+
+Read a column value at this row as boolean.
+
+Parameters:
+- `colName`: Column name.
+
+Returns: Boolean cell value.
+
+### `DataRow.b`
+
+```up
+func DataRow.b(colName: str) -> bool
+```
+
+Short alias for bool(colName) for concise upquery and lambda expressions.
+
+Parameters:
+- `colName`: Column name.
+
+Returns: Boolean cell value.
+
+### `DataRow.isNull`
+
+```up
+func DataRow.isNull(colName: str) -> bool
+```
+
+Return true when the specified column cell at this row is null.
+
+Parameters:
+- `colName`: Column name.
+
+Returns: True when null.
+
+### `DataRow.has`
+
+```up
+func DataRow.has(colName: str) -> bool
+```
+
+Check whether a column exists on the parent DataFrame.
+
+Parameters:
+- `colName`: Column name.
+
+Returns: True when present.
+
+### `DataRow.columns`
+
+```up
+func DataRow.columns() -> List<str>
+```
+
+Return ordered column names available on this row.
+
+Returns: List of column names.
+
+### `DataRow.toMap`
+
+```up
+func DataRow.toMap() -> Map<str,
+```
+
+Materialize this row as a Map<str, str> of column names to string values.
+
+Returns: Column-to-value string map.
+
+### `DataRow.toStr`
+
+```up
+func DataRow.toStr() -> str
+```
+
+Format this row as a compact key-value summary string.
+
+Returns: Human-readable row string.
 
 ### `dfSliceCol`
 
@@ -2335,6 +2907,1079 @@ Render the DataFrame as a clean semantic HTML table.
 
 Returns: HTML table markup.
 
+### `DataFrame.isEmpty`
+
+```up
+func DataFrame.isEmpty() -> bool
+```
+
+Return true when the DataFrame has zero rows or zero columns.
+
+Returns: True if empty.
+
+### `DataFrame.shape`
+
+```up
+func DataFrame.shape() -> List<int>
+```
+
+Return the `[nrows, ncols]` shape tuple as a 2-element List<int>.
+
+Returns: Two-element list `[nrows, ncols]`.
+
+### `DataFrame.row`
+
+```up
+func DataFrame.row(i: int) -> DataRow
+```
+
+Return a zero-copy typed DataRow view at row index i (supports negative indexing such as -1).
+
+Parameters:
+- `i`: Row index (negative indices count from the end).
+
+Returns: DataRow handle.
+
+### `DataFrame.rows`
+
+```up
+func DataFrame.rows() -> List<DataRow>
+```
+
+Export all rows as List<DataRow> for native `upquery` (`from r in df.rows() where ... orderby ... select r`).
+
+Returns: List of DataRow views over this DataFrame.
+
+### `DataFrame.takeRows`
+
+```up
+func DataFrame.takeRows(picked: List<DataRow>) -> DataFrame
+```
+
+Materialize a new DataFrame by taking row indices from a `List<DataRow>` produced by `upquery` on this frame.
+
+Parameters:
+- `picked`: List of DataRow views originating from this DataFrame.
+
+Returns: DataFrame containing the selected rows in order.
+
+### `DataFrame.queryRows`
+
+```up
+func DataFrame.queryRows(fn: (List<DataRow>) -> List<DataRow>) -> DataFrame
+```
+
+Embed a native `upquery` expression directly inside a fluent DataFrame chain without breaking the pipeline.
+
+Parameters:
+- `fn`: Closure mapping `List<DataRow>` to `List<DataRow>` (e.g. `rows => from r in rows where ... select r`).
+
+Returns: Resulting DataFrame ready for further chaining.
+
+### `DataFrame.toRecords`
+
+```up
+func DataFrame.toRecords() -> List<Map<str,
+```
+
+Export all rows as a list of column-to-string maps (Pandas `df.to_dict("records")` equivalent).
+
+Returns: List of row maps.
+
+### `DataFrame.query`
+
+```up
+func DataFrame.query(expr: str) -> DataFrame
+```
+
+Filter rows using a Pandas-style declarative boolean query expression (e.g. "revenue > 250 and region == 'apac'").
+
+Parameters:
+- `expr`: Boolean query expression.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.assignExpr`
+
+```up
+func DataFrame.assignExpr(colName: str, expr: str) -> DataFrame
+```
+
+Compute and attach a column using a vectorized arithmetic/function expression.
+
+Parameters:
+- `colName`: Destination column name.
+- `expr`: Column expression (e.g. "revenue - cost").
+
+Returns: New DataFrame with colName attached.
+
+### `DataFrame.eval`
+
+```up
+func DataFrame.eval(script: str) -> DataFrame
+```
+
+Evaluate one or more semicolon/newline-separated `col = expr` assignments sequentially (Pandas `df.eval`).
+
+Parameters:
+- `script`: Assignment script (e.g. "margin = revenue - cost; pct = margin / revenue * 100").
+
+Returns: New DataFrame with all computed columns attached.
+
+### `DataFrame.filter`
+
+```up
+func DataFrame.filter(pred: (DataRow) -> bool) -> DataFrame
+```
+
+Filter rows using a user-supplied row predicate closure (`df.filter(r => r.f("revenue") > 100.0)`).
+
+Parameters:
+- `pred`: Predicate closure taking DataRow and returning bool.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.keep`
+
+```up
+func DataFrame.keep(pred: (DataRow) -> bool) -> DataFrame
+```
+
+Concise alias for filter(pred) keeping rows matching the predicate closure.
+
+Parameters:
+- `pred`: Predicate closure taking DataRow and returning bool.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.filterLe`
+
+```up
+func DataFrame.filterLe(colName: str, threshold: float) -> DataFrame
+```
+
+Filter rows where numeric column colName <= threshold.
+
+Parameters:
+- `colName`: Target numeric column name.
+- `threshold`: Inclusive upper bound.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.filterEq`
+
+```up
+func DataFrame.filterEq(colName: str, value: float) -> DataFrame
+```
+
+Filter rows where numeric column colName == value.
+
+Parameters:
+- `colName`: Target numeric column name.
+- `value`: Target numeric value.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.filterNe`
+
+```up
+func DataFrame.filterNe(colName: str, value: float) -> DataFrame
+```
+
+Filter rows where numeric column colName != value (and non-null).
+
+Parameters:
+- `colName`: Target numeric column name.
+- `value`: Excluded numeric value.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.filterContains`
+
+```up
+func DataFrame.filterContains(colName: str, needle: str) -> DataFrame
+```
+
+Filter rows where string column colName contains substring needle.
+
+Parameters:
+- `colName`: Target string column name.
+- `needle`: Substring to match.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.filterStartsWith`
+
+```up
+func DataFrame.filterStartsWith(colName: str, prefix: str) -> DataFrame
+```
+
+Filter rows where string column colName starts with prefix.
+
+Parameters:
+- `colName`: Target string column name.
+- `prefix`: Required prefix.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.filterEndsWith`
+
+```up
+func DataFrame.filterEndsWith(colName: str, suffix: str) -> DataFrame
+```
+
+Filter rows where string column colName ends with suffix.
+
+Parameters:
+- `colName`: Target string column name.
+- `suffix`: Required suffix.
+
+Returns: Filtered DataFrame.
+
+### `DataFrame.assignFloat`
+
+```up
+func DataFrame.assignFloat(colName: str, fn: (DataRow) -> float) -> DataFrame
+```
+
+Compute and attach a float64 column from a row closure (`df.assignFloat("net", r => r.f("rev") - r.f("cost"))`).
+
+Parameters:
+- `colName`: Destination column name.
+- `fn`: Row closure returning float64.
+
+Returns: New DataFrame with colName attached.
+
+### `DataFrame.assignInt`
+
+```up
+func DataFrame.assignInt(colName: str, fn: (DataRow) -> int) -> DataFrame
+```
+
+Compute and attach an int64 column from a row closure.
+
+Parameters:
+- `colName`: Destination column name.
+- `fn`: Row closure returning int64.
+
+Returns: New DataFrame with colName attached.
+
+### `DataFrame.assignStr`
+
+```up
+func DataFrame.assignStr(colName: str, fn: (DataRow) -> str) -> DataFrame
+```
+
+Compute and attach a string column from a row closure.
+
+Parameters:
+- `colName`: Destination column name.
+- `fn`: Row closure returning str.
+
+Returns: New DataFrame with colName attached.
+
+### `DataFrame.assignBool`
+
+```up
+func DataFrame.assignBool(colName: str, fn: (DataRow) -> bool) -> DataFrame
+```
+
+Compute and attach a boolean column from a row closure.
+
+Parameters:
+- `colName`: Destination column name.
+- `fn`: Row closure returning bool.
+
+Returns: New DataFrame with colName attached.
+
+### `DataFrame.mapColFloat`
+
+```up
+func DataFrame.mapColFloat(colName: str, outName: str, fn: (float) -> float) -> DataFrame
+```
+
+Transform a numeric column elementwise with a closure and attach it as outName.
+
+Parameters:
+- `colName`: Source numeric column name.
+- `outName`: Destination column name.
+- `fn`: Float transformation closure.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.mapColStr`
+
+```up
+func DataFrame.mapColStr(colName: str, outName: str, fn: (str) -> str) -> DataFrame
+```
+
+Transform a string column elementwise with a closure and attach it as outName.
+
+Parameters:
+- `colName`: Source string column name.
+- `outName`: Destination column name.
+- `fn`: String transformation closure.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.withCols`
+
+```up
+func DataFrame.withCols(seriesList: List<Series>) -> DataFrame
+```
+
+Attach or replace multiple Series columns in a single fluent step.
+
+Parameters:
+- `seriesList`: Ordered list of Series to add or replace.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.renameCols`
+
+```up
+func DataFrame.renameCols(mapping: Map<str, str>) -> DataFrame
+```
+
+Rename multiple columns simultaneously via a mapping (Pandas `df.rename(columns={...})`).
+
+Parameters:
+- `mapping`: Map from old column names to new column names.
+
+Returns: DataFrame with renamed columns.
+
+### `DataFrame.exclude`
+
+```up
+func DataFrame.exclude(names: List<str>) -> DataFrame
+```
+
+Concise alias for dropCols(names) excluding the specified columns.
+
+Parameters:
+- `names`: Column names to exclude.
+
+Returns: DataFrame excluding the specified columns.
+
+### `DataFrame.castFloat`
+
+```up
+func DataFrame.castFloat(colName: str) -> DataFrame
+```
+
+Cast column colName to float64 in-place within the returned DataFrame.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.castInt`
+
+```up
+func DataFrame.castInt(colName: str) -> DataFrame
+```
+
+Cast column colName to int64 in-place within the returned DataFrame.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.castStr`
+
+```up
+func DataFrame.castStr(colName: str) -> DataFrame
+```
+
+Cast column colName to string in-place within the returned DataFrame.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.fillnaStr`
+
+```up
+func DataFrame.fillnaStr(colName: str, val: str) -> DataFrame
+```
+
+Fill nulls in string column colName with val.
+
+Parameters:
+- `colName`: Target column name.
+- `val`: Replacement string.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.fillnaAllFloat`
+
+```up
+func DataFrame.fillnaAllFloat(val: float) -> DataFrame
+```
+
+Fill nulls across every numeric (float/int) column with val.
+
+Parameters:
+- `val`: Replacement numeric value.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.dropnaCols`
+
+```up
+func DataFrame.dropnaCols(subset: List<str>) -> DataFrame
+```
+
+Drop rows where any column in subset is null (Pandas `df.dropna(subset=[...])`).
+
+Parameters:
+- `subset`: Column names to inspect for nulls.
+
+Returns: Cleaned DataFrame.
+
+### `DataFrame.clipCol`
+
+```up
+func DataFrame.clipCol(colName: str, lo: float, hi: float) -> DataFrame
+```
+
+Clip values in numeric column colName to [lo, hi].
+
+Parameters:
+- `colName`: Target numeric column name.
+- `lo`: Inclusive lower bound.
+- `hi`: Inclusive upper bound.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.rollingMeanCol`
+
+```up
+func DataFrame.rollingMeanCol(colName: str, window: int, outName: str) -> DataFrame
+```
+
+Compute rolling arithmetic mean over colName and attach as outName.
+
+Parameters:
+- `colName`: Source numeric column name.
+- `window`: Window size (>= 1).
+- `outName`: Destination column name.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.rollingSumCol`
+
+```up
+func DataFrame.rollingSumCol(colName: str, window: int, outName: str) -> DataFrame
+```
+
+Compute rolling sum over colName and attach as outName.
+
+Parameters:
+- `colName`: Source numeric column name.
+- `window`: Window size (>= 1).
+- `outName`: Destination column name.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.cumsumCol`
+
+```up
+func DataFrame.cumsumCol(colName: str, outName: str) -> DataFrame
+```
+
+Compute cumulative sum over colName and attach as outName.
+
+Parameters:
+- `colName`: Source numeric column name.
+- `outName`: Destination column name.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.rankCol`
+
+```up
+func DataFrame.rankCol(colName: str, outName: str, ascending: bool) -> DataFrame
+```
+
+Compute rank over colName and attach as outName.
+
+Parameters:
+- `colName`: Source numeric column name.
+- `outName`: Destination column name.
+- `ascending`: Rank smallest first when true.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.zscoreCol`
+
+```up
+func DataFrame.zscoreCol(colName: str, outName: str) -> DataFrame
+```
+
+Compute z-score standardization over colName and attach as outName.
+
+Parameters:
+- `colName`: Source numeric column name.
+- `outName`: Destination column name.
+
+Returns: Updated DataFrame.
+
+### `DataFrame.pipe`
+
+```up
+func DataFrame.pipe(fn: (DataFrame) -> DataFrame) -> DataFrame
+```
+
+Pass this DataFrame into a reusable transformation closure (Pandas `df.pipe(fn)`).
+
+Parameters:
+- `fn`: Transformation closure taking DataFrame and returning DataFrame.
+
+Returns: Transformed DataFrame.
+
+### `DataFrame.tap`
+
+```up
+func DataFrame.tap(fn: (DataFrame) -> nil) -> DataFrame
+```
+
+Inspect or log this DataFrame mid-chain without breaking the fluent pipeline.
+
+Parameters:
+- `fn`: Side-effect closure receiving this DataFrame.
+
+Returns: Unmodified this DataFrame.
+
+### `DataFrame.unique`
+
+```up
+func DataFrame.unique(colName: str) -> List<str>
+```
+
+Return distinct non-null string representations from column colName.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Ordered unique values list.
+
+### `DataFrame.nunique`
+
+```up
+func DataFrame.nunique(colName: str) -> int
+```
+
+Return count of distinct non-null values in column colName.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Distinct value count.
+
+### `DataFrame.nullCounts`
+
+```up
+func DataFrame.nullCounts() -> DataFrame
+```
+
+Return a two-column DataFrame (`column`, `nulls`) summarizing missing values per column.
+
+Returns: Null-count summary DataFrame.
+
+### `DataFrame.duplicated`
+
+```up
+func DataFrame.duplicated(subset: List<str>) -> List<bool>
+```
+
+Return a boolean mask marking duplicate rows (true for second and subsequent occurrences) on subset columns.
+
+Parameters:
+- `subset`: Key columns (all columns when empty).
+
+Returns: Boolean duplicate indicator list.
+
+### `DataFrame.distinct`
+
+```up
+func DataFrame.distinct() -> DataFrame
+```
+
+Deduplicate rows across all columns.
+
+Returns: Deduplicated DataFrame.
+
+### `DataFrame.sampleFrac`
+
+```up
+func DataFrame.sampleFrac(frac: float, seed: int) -> DataFrame
+```
+
+Sample a fraction frac in (0, 1] of rows deterministically using seed (Pandas/Dask `sample(frac=...)`).
+
+Parameters:
+- `frac`: Sampling fraction in [0.0, 1.0].
+- `seed`: Deterministic PRNG seed.
+
+Returns: Sampled DataFrame.
+
+### `DataFrame.sortAsc`
+
+```up
+func DataFrame.sortAsc(colName: str) -> DataFrame
+```
+
+Sort rows ascending by colName.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Sorted DataFrame.
+
+### `DataFrame.sortDesc`
+
+```up
+func DataFrame.sortDesc(colName: str) -> DataFrame
+```
+
+Sort rows descending by colName.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Sorted DataFrame.
+
+### `DataFrame.limit`
+
+```up
+func DataFrame.limit(k: int) -> DataFrame
+```
+
+SQL/Polars-style alias for head(k).
+
+Parameters:
+- `k`: Maximum rows to return.
+
+Returns: Leading rows DataFrame.
+
+### `DataFrame.skip`
+
+```up
+func DataFrame.skip(k: int) -> DataFrame
+```
+
+Skip the leading k rows and return the remainder.
+
+Parameters:
+- `k`: Number of rows to skip.
+
+Returns: Remaining rows DataFrame.
+
+### `DataFrame.groupBy`
+
+```up
+func DataFrame.groupBy(keyCol: str) -> GroupBy
+```
+
+Partition this DataFrame into groups by keyCol for fluent GroupBy chaining (`df.groupBy("region").sum("rev")`).
+
+Parameters:
+- `keyCol`: Grouping key column name.
+
+Returns: GroupBy handle.
+
+### `DataFrame.groupByMulti`
+
+```up
+func DataFrame.groupByMulti(keyCols: List<str>) -> GroupBy
+```
+
+Partition this DataFrame into groups by multiple key columns joined with "|".
+
+Parameters:
+- `keyCols`: Ordered list of grouping column names.
+
+Returns: GroupBy handle.
+
+### `DataFrame.join`
+
+```up
+func DataFrame.join(right: DataFrame, keyCol: str, how: str) -> DataFrame
+```
+
+Perform a fluent relational hash join on a shared key column (`df.join(other, "id", "inner")`).
+
+Parameters:
+- `right`: Right-hand DataFrame.
+- `keyCol`: Shared join key column name.
+- `how`: Join type ("inner", "left", "right", "outer", "semi", "anti", "cross").
+
+Returns: Joined DataFrame.
+
+### `DataFrame.joinOn`
+
+```up
+func DataFrame.joinOn(right: DataFrame, leftKey: str, rightKey: str, how: str) -> DataFrame
+```
+
+Perform a fluent relational hash join on differently named left and right key columns.
+
+Parameters:
+- `right`: Right-hand DataFrame.
+- `leftKey`: Join key column in this DataFrame.
+- `rightKey`: Join key column in right DataFrame.
+- `how`: Join type ("inner", "left", "right", "outer", "semi", "anti", "cross").
+
+Returns: Joined DataFrame.
+
+### `DataFrame.merge`
+
+```up
+func DataFrame.merge(right: DataFrame, leftKey: str, rightKey: str, how: str) -> DataFrame
+```
+
+Pandas-style alias for joinOn(right, leftKey, rightKey, how).
+
+Parameters:
+- `right`: Right-hand DataFrame.
+- `leftKey`: Left join key column name.
+- `rightKey`: Right join key column name.
+- `how`: Join type ("inner", "left", "right", "outer", "semi", "anti", "cross").
+
+Returns: Joined DataFrame.
+
+### `DataFrame.joinAsof`
+
+```up
+func DataFrame.joinAsof(right: DataFrame, keyCol: str, direction: str) -> DataFrame
+```
+
+Perform a fluent nearest-key as-of join against right on keyCol.
+
+Parameters:
+- `right`: Sorted right-hand DataFrame.
+- `keyCol`: Numeric timestamp/order key column name.
+- `direction`: Match direction ("backward", "forward", "nearest").
+
+Returns: As-of joined DataFrame.
+
+### `DataFrame.concat`
+
+```up
+func DataFrame.concat(other: DataFrame) -> DataFrame
+```
+
+Vertically concatenate another DataFrame with matching schema.
+
+Parameters:
+- `other`: Bottom DataFrame to append.
+
+Returns: Combined DataFrame.
+
+### `DataFrame.concatCols`
+
+```up
+func DataFrame.concatCols(other: DataFrame) -> DataFrame
+```
+
+Horizontally concatenate another DataFrame with equal row count.
+
+Parameters:
+- `other`: Right-hand DataFrame columns to append.
+
+Returns: Combined DataFrame.
+
+### `DataFrame.melt`
+
+```up
+func DataFrame.melt(idCols: List<str>, valueCols: List<str>) -> DataFrame
+```
+
+Unpivot wide value columns into long format (`variable`, `value`).
+
+Parameters:
+- `idCols`: Identifier columns preserved verbatim.
+- `valueCols`: Value columns stacked into long rows.
+
+Returns: Melted DataFrame.
+
+### `DataFrame.pivot`
+
+```up
+func DataFrame.pivot(indexCol: str, pivotCol: str, valueCol: str) -> DataFrame
+```
+
+Pivot long rows into wide format using sum aggregation.
+
+Parameters:
+- `indexCol`: Row key column name.
+- `pivotCol`: Category column whose distinct values become output columns.
+- `valueCol`: Numeric column to aggregate.
+
+Returns: Pivoted DataFrame.
+
+### `DataFrame.pivotTable`
+
+```up
+func DataFrame.pivotTable(indexCol: str, pivotCol: str, valueCol: str, agg: str) -> DataFrame
+```
+
+Pivot long rows into wide format using a configurable aggregation ("sum", "mean", "min", "max", "count").
+
+Parameters:
+- `indexCol`: Row key column name.
+- `pivotCol`: Category column whose distinct values become output columns.
+- `valueCol`: Numeric column to aggregate.
+- `agg`: Aggregation method ("sum", "mean", "min", "max", "count").
+
+Returns: Pivoted DataFrame.
+
+### `DataFrame.crosstab`
+
+```up
+func DataFrame.crosstab(rowCol: str, colCol: str) -> DataFrame
+```
+
+Compute a contingency frequency crosstab between rowCol and colCol.
+
+Parameters:
+- `rowCol`: Row category column.
+- `colCol`: Column category column.
+
+Returns: Frequency crosstab DataFrame.
+
+### `DataFrame.aggCol`
+
+```up
+func DataFrame.aggCol(colName: str, metrics: List<str>) -> DataFrame
+```
+
+Compute whole-frame summary aggregations for a numeric column as a 1-row DataFrame.
+
+Parameters:
+- `colName`: Numeric column name.
+- `metrics`: Metric names ("count", "sum", "mean", "min", "max", "std", "median").
+
+Returns: Single-row DataFrame with one column per metric.
+
+### `DataFrame.lazy`
+
+```up
+func DataFrame.lazy() -> LazyFrame
+```
+
+Enter a deferred Polars-style LazyFrame pipeline (`df.lazy().query(...).collect()`).
+
+Returns: LazyFrame wrapping this DataFrame.
+
+### `DataFrame.repartition`
+
+```up
+func DataFrame.repartition(npartitions: int) -> PartitionedFrame
+```
+
+Split this DataFrame into a Dask-style parallel PartitionedFrame (`df.repartition(4).sumPar("rev")`).
+
+Parameters:
+- `npartitions`: Desired partition count (>= 1).
+
+Returns: PartitionedFrame handle.
+
+### `DataFrame.toPartitioned`
+
+```up
+func DataFrame.toPartitioned(npartitions: int) -> PartitionedFrame
+```
+
+Alias for repartition(npartitions) converting to a PartitionedFrame.
+
+Parameters:
+- `npartitions`: Desired partition count (>= 1).
+
+Returns: PartitionedFrame handle.
+
+### `DataFrame.toCsv`
+
+```up
+func DataFrame.toCsv() -> str
+```
+
+Serialize this DataFrame to an RFC 4180 CSV string.
+
+Returns: CSV text.
+
+### `DataFrame.toTsv`
+
+```up
+func DataFrame.toTsv() -> str
+```
+
+Serialize this DataFrame to a tab-separated TSV string.
+
+Returns: TSV text.
+
+### `DataFrame.toJson`
+
+```up
+func DataFrame.toJson() -> str
+```
+
+Serialize this DataFrame to a JSON array of row objects.
+
+Returns: JSON text.
+
+### `DataFrame.toJsonl`
+
+```up
+func DataFrame.toJsonl() -> str
+```
+
+Serialize this DataFrame to newline-delimited JSON (JSONL).
+
+Returns: JSONL text.
+
+### `DataFrame.toUpdf`
+
+```up
+func DataFrame.toUpdf() -> Bytes
+```
+
+Encode this DataFrame into the compact parallel-striped `.updf` binary format.
+
+Returns: Encoded UPDF Bytes.
+
+### `DataFrame.writeCsv`
+
+```up
+func DataFrame.writeCsv(path: str) -> DataFrame
+```
+
+Write this DataFrame as a CSV file and return `this` for continued fluent chaining.
+
+Parameters:
+- `path`: Destination .csv path.
+
+Returns: This DataFrame.
+
+### `DataFrame.writeTsv`
+
+```up
+func DataFrame.writeTsv(path: str) -> DataFrame
+```
+
+Write this DataFrame as a TSV file and return `this` for continued fluent chaining.
+
+Parameters:
+- `path`: Destination .tsv path.
+
+Returns: This DataFrame.
+
+### `DataFrame.writeJson`
+
+```up
+func DataFrame.writeJson(path: str) -> DataFrame
+```
+
+Write this DataFrame as a JSON file and return `this` for continued fluent chaining.
+
+Parameters:
+- `path`: Destination .json path.
+
+Returns: This DataFrame.
+
+### `DataFrame.writeJsonl`
+
+```up
+func DataFrame.writeJsonl(path: str) -> DataFrame
+```
+
+Write this DataFrame as a JSONL file and return `this` for continued fluent chaining.
+
+Parameters:
+- `path`: Destination .jsonl path.
+
+Returns: This DataFrame.
+
+### `DataFrame.writeUpdf`
+
+```up
+func DataFrame.writeUpdf(path: str) -> DataFrame
+```
+
+Write this DataFrame as a binary `.updf` file and return `this` for continued fluent chaining.
+
+Parameters:
+- `path`: Destination .updf path.
+
+Returns: This DataFrame.
+
+### `DataFrame.toTable`
+
+```up
+func DataFrame.toTable(maxRows: int, ansi: bool) -> str
+```
+
+Render this DataFrame as a Unicode box-drawing terminal table.
+
+Parameters:
+- `maxRows`: Maximum rows to display.
+- `ansi`: Enable ANSI color highlighting when true.
+
+Returns: Rendered terminal table string.
+
+### `DataFrame.toUpnoteTableJson`
+
+```up
+func DataFrame.toUpnoteTableJson() -> str
+```
+
+Serialize this DataFrame into the upnote structured table MIME JSON payload.
+
+Returns: JSON payload string.
+
+### `DataFrame.show`
+
+```up
+func DataFrame.show(maxRows: int) -> DataFrame
+```
+
+Print a formatted terminal preview of up to maxRows and return `this` for mid-chain debugging.
+
+Parameters:
+- `maxRows`: Maximum rows to display.
+
+Returns: This DataFrame.
+
+### `dfFromRows`
+
+```up
+func dfFromRows(rows: List<DataRow>) -> DataFrame
+```
+
+Construct a DataFrame from a `List<DataRow>` produced by native `upquery` (`from r in df.rows() where ... select r`).
+
+Parameters:
+- `rows`: Ordered list of DataRow views.
+
+Returns: Materialized DataFrame preserving column dtypes and null masks.
+
+### `dfFromRecords`
+
+```up
+func dfFromRecords(records: List<Map<str, str>>) -> DataFrame
+```
+
+Construct a typed DataFrame from a list of string-valued record maps (e.g. from `upquery` map projections).
+
+Parameters:
+- `records`: Ordered list of column-to-value maps.
+
+Returns: Constructed DataFrame with automatic column type inference.
+
 ### `dfEmpty`
 
 ```up
@@ -2448,6 +4093,426 @@ Parameters:
 - `valueCol`: Numeric column whose values fill the pivoted cells.
 
 Returns: Pivoted wide DataFrame.
+
+<a id="query"></a>
+## Declarative Query & Eval Engine
+
+Vectorized Pandas-style boolean query filtering (`df.query`), computed column expressions (`df.assignExpr`), and multi-statement scripts (`df.eval`).
+
+### `QTOK_EOF`
+
+```up
+const QTOK_EOF: int = 0
+```
+
+Query token kind: end of input.
+
+### `QTOK_IDENT`
+
+```up
+const QTOK_IDENT: int = 1
+```
+
+Query token kind: identifier or keyword.
+
+### `QTOK_NUM`
+
+```up
+const QTOK_NUM: int = 2
+```
+
+Query token kind: numeric literal.
+
+### `QTOK_STR`
+
+```up
+const QTOK_STR: int = 3
+```
+
+Query token kind: quoted string literal.
+
+### `QTOK_OP`
+
+```up
+const QTOK_OP: int = 4
+```
+
+Query token kind: operator symbol.
+
+### `QTOK_LPAREN`
+
+```up
+const QTOK_LPAREN: int = 5
+```
+
+Query token kind: left parenthesis.
+
+### `QTOK_RPAREN`
+
+```up
+const QTOK_RPAREN: int = 6
+```
+
+Query token kind: right parenthesis.
+
+### `QTOK_COMMA`
+
+```up
+const QTOK_COMMA: int = 7
+```
+
+Query token kind: comma separator.
+
+### `QueryTok`
+
+```up
+class QueryTok
+```
+
+Single lexical token emitted by the query expression tokenizer.
+
+Fields:
+- `kind: int`
+- `text: str`
+
+### `QueryTok.init`
+
+```up
+func QueryTok.init(kind: int, text: str) -> QueryTok
+```
+
+Construct a query token with its kind tag and lexeme text.
+
+Parameters:
+- `kind`: Token kind constant (QTOK_*).
+- `text`: Raw token text.
+
+### `queryIsIdentStart`
+
+```up
+func queryIsIdentStart(b: int) -> bool
+```
+
+Check whether an ASCII byte is a valid identifier start character.
+
+Parameters:
+- `b`: ASCII byte code.
+
+Returns: True for letters and underscore.
+
+### `queryIsDigit`
+
+```up
+func queryIsDigit(b: int) -> bool
+```
+
+Check whether an ASCII byte is an ASCII decimal digit.
+
+Parameters:
+- `b`: ASCII byte code.
+
+Returns: True for '0'..'9'.
+
+### `queryTokenize`
+
+```up
+func queryTokenize(expr: str) -> List<QueryTok>
+```
+
+Tokenize a declarative query or column expression string.
+
+Parameters:
+- `expr`: Expression text.
+
+Returns: Sequence of QueryTok tokens ending with QTOK_EOF.
+
+### `queryCompareSeries`
+
+```up
+func queryCompareSeries(a: Series, b: Series, op: str) -> List<bool>
+```
+
+Compare two aligned Series elementwise using a relational operator.
+
+Parameters:
+- `a`: Left operand Series.
+- `b`: Right operand Series.
+- `op`: Comparison operator ("==", "!=", "<", "<=", ">", ">=").
+
+Returns: Boolean mask list of length a.len().
+
+### `QueryEvaluator`
+
+```up
+class QueryEvaluator
+```
+
+Vectorized recursive-descent evaluator for DataFrame query and eval expressions.
+
+Fields:
+- `df: DataFrame`
+- `toks: List<QueryTok>`
+- `pos: int`
+
+### `QueryEvaluator.init`
+
+```up
+func QueryEvaluator.init(df: DataFrame, toks: List<QueryTok>) -> QueryEvaluator
+```
+
+Construct an evaluator bound to a DataFrame and token stream.
+
+Parameters:
+- `df`: Target DataFrame.
+- `toks`: Tokenized expression.
+
+### `QueryEvaluator.cur`
+
+```up
+func QueryEvaluator.cur() -> QueryTok
+```
+
+Return the current token without advancing.
+
+Returns: Current QueryTok.
+
+### `QueryEvaluator.next`
+
+```up
+func QueryEvaluator.next() -> QueryTok
+```
+
+Consume and return the current token.
+
+Returns: Consumed QueryTok.
+
+### `QueryEvaluator.isKw`
+
+```up
+func QueryEvaluator.isKw(kw: str) -> bool
+```
+
+Check whether a keyword matches the current identifier (case-insensitive).
+
+Parameters:
+- `kw`: Lowercase keyword to check.
+
+Returns: True when current token is an identifier equal to kw.
+
+### `QueryEvaluator.scalarFloat`
+
+```up
+func QueryEvaluator.scalarFloat(v: float) -> Series
+```
+
+Broadcast a scalar float across all rows of the bound DataFrame.
+
+Parameters:
+- `v`: Scalar float64 value.
+
+Returns: Constant float64 Series of length df.nrows().
+
+### `QueryEvaluator.scalarStr`
+
+```up
+func QueryEvaluator.scalarStr(s: str) -> Series
+```
+
+Broadcast a scalar string across all rows of the bound DataFrame.
+
+Parameters:
+- `s`: Scalar string value.
+
+Returns: Constant string Series of length df.nrows().
+
+### `QueryEvaluator.scalarBool`
+
+```up
+func QueryEvaluator.scalarBool(b: bool) -> Series
+```
+
+Broadcast a scalar boolean across all rows of the bound DataFrame.
+
+Parameters:
+- `b`: Scalar bool value.
+
+Returns: Constant boolean Series of length df.nrows().
+
+### `QueryEvaluator.parenIsValueExpr`
+
+```up
+func QueryEvaluator.parenIsValueExpr() -> bool
+```
+
+Inspect tokens past a balanced '(' ... ')' group to determine if it forms a value expression.
+
+Returns: True when the parenthesized group is the left-hand side of arithmetic or a comparison.
+
+### `QueryEvaluator.parseBoolOr`
+
+```up
+func QueryEvaluator.parseBoolOr() -> List<bool>
+```
+
+Parse logical OR disjunction (`or`, `||`).
+
+Returns: Boolean mask list.
+
+### `QueryEvaluator.parseBoolAnd`
+
+```up
+func QueryEvaluator.parseBoolAnd() -> List<bool>
+```
+
+Parse logical AND conjunction (`and`, `&&`).
+
+Returns: Boolean mask list.
+
+### `QueryEvaluator.parseBoolNot`
+
+```up
+func QueryEvaluator.parseBoolNot() -> List<bool>
+```
+
+Parse logical negation (`not`, `!`).
+
+Returns: Boolean mask list.
+
+### `QueryEvaluator.parsePredicate`
+
+```up
+func QueryEvaluator.parsePredicate() -> List<bool>
+```
+
+Parse a single predicate: parenthesized boolean, null check, comparison, membership, between, or string match.
+
+Returns: Boolean mask list.
+
+### `QueryEvaluator.parseAddSub`
+
+```up
+func QueryEvaluator.parseAddSub() -> Series
+```
+
+Parse additive column expression (`+`, `-`).
+
+Returns: Evaluated Series.
+
+### `QueryEvaluator.parseMulDiv`
+
+```up
+func QueryEvaluator.parseMulDiv() -> Series
+```
+
+Parse multiplicative column expression (`*`, `/`, `%`).
+
+Returns: Evaluated Series.
+
+### `QueryEvaluator.parseUnary`
+
+```up
+func QueryEvaluator.parseUnary() -> Series
+```
+
+Parse unary negation (`-x`).
+
+Returns: Evaluated Series.
+
+### `QueryEvaluator.parsePrimary`
+
+```up
+func QueryEvaluator.parsePrimary() -> Series
+```
+
+Parse primary column expression: literal, parenthesized sub-expression, built-in function call, or column reference.
+
+Returns: Evaluated Series.
+
+### `QueryEvaluator.evalFunc`
+
+```up
+func QueryEvaluator.evalFunc(fname: str, args: List<Series>) -> Series
+```
+
+Evaluate a built-in vectorized column function (`abs`, `sqrt`, `log`, `exp`, `floor`, `ceil`, `round`, `min`, `max`, `clip`, `coalesce`).
+
+Parameters:
+- `fname`: Lowercase function name.
+- `args`: Evaluated argument Series list.
+
+Returns: Result Series.
+
+### `dfQueryMask`
+
+```up
+func dfQueryMask(df: DataFrame, expr: str) -> List<bool>
+```
+
+Evaluate a declarative boolean query expression against a DataFrame and return a row mask.
+
+Parameters:
+- `df`: Target DataFrame.
+- `expr`: Boolean expression (e.g. "revenue > 250 and region in ('apac', 'eu')").
+
+Returns: Boolean mask list of length df.nrows().
+
+### `dfQuery`
+
+```up
+func dfQuery(df: DataFrame, expr: str) -> DataFrame
+```
+
+Filter a DataFrame using a Pandas-style declarative query expression.
+
+Parameters:
+- `df`: Target DataFrame.
+- `expr`: Boolean query expression.
+
+Returns: Filtered DataFrame.
+
+### `dfEvalExpr`
+
+```up
+func dfEvalExpr(df: DataFrame, outName: str, expr: str) -> Series
+```
+
+Evaluate a column arithmetic/function expression into a named Series.
+
+Parameters:
+- `df`: Target DataFrame.
+- `outName`: Name assigned to the resulting Series.
+- `expr`: Column expression (e.g. "revenue - cost" or "if(revenue > 200, 'high', 'low')").
+
+Returns: Computed Series.
+
+### `dfAssignExpr`
+
+```up
+func dfAssignExpr(df: DataFrame, outName: str, expr: str) -> DataFrame
+```
+
+Compute a new or replacement column via expression and attach it to the DataFrame.
+
+Parameters:
+- `df`: Target DataFrame.
+- `outName`: Destination column name.
+- `expr`: Column expression.
+
+Returns: New DataFrame with outName attached.
+
+### `dfEval`
+
+```up
+func dfEval(df: DataFrame, script: str) -> DataFrame
+```
+
+Evaluate one or more semicolon/newline-separated `name = expr` assignments sequentially on a DataFrame.
+
+Parameters:
+- `df`: Target DataFrame.
+- `script`: Assignment script (e.g. "margin = revenue - cost; margin_pct = margin / revenue * 100").
+
+Returns: New DataFrame with all computed columns attached.
 
 <a id="groupby"></a>
 ## GroupBy Aggregations
@@ -2718,6 +4783,83 @@ Parameters:
 - `q`: Quantile level in [0, 1].
 
 Returns: DataFrame with keyCol and valCol quantile columns.
+
+### `GroupBy.keys`
+
+```up
+func GroupBy.keys() -> List<str>
+```
+
+Return the ordered list of distinct group key strings.
+
+Returns: List of group keys in appearance order.
+
+### `GroupBy.getGroup`
+
+```up
+func GroupBy.getGroup(key: str) -> DataFrame
+```
+
+Extract all rows belonging to a specific group key as a DataFrame.
+
+Parameters:
+- `key`: Target group key string.
+
+Returns: DataFrame containing rows in the matching group (empty if absent).
+
+### `GroupBy.head`
+
+```up
+func GroupBy.head(k: int) -> DataFrame
+```
+
+Take up to the first k rows from each group (Pandas `gb.head(k)` equivalent).
+
+Parameters:
+- `k`: Maximum rows to keep per group.
+
+Returns: DataFrame containing leading rows from every group.
+
+### `GroupBy.aggMulti`
+
+```up
+func GroupBy.aggMulti(specs: List<List<str>>) -> DataFrame
+```
+
+Compute multiple column-metric aggregations in a single result DataFrame (Pandas `gb.agg({...})` equivalent).
+
+Parameters:
+- `specs`: List of `[colName, metric]` or `[colName, metric, alias]` specs (metrics: count, sum, mean, min, max, std, median, first, last, nunique).
+
+Returns: Aggregated DataFrame with keyCol followed by one column per spec.
+
+### `GroupBy.transformMean`
+
+```up
+func GroupBy.transformMean(valCol: str, outName: str) -> DataFrame
+```
+
+Broadcast each group's arithmetic mean back onto every row of the source DataFrame (Pandas `gb.transform("mean")`).
+
+Parameters:
+- `valCol`: Numeric column name to average per group.
+- `outName`: Destination column name attached to the DataFrame.
+
+Returns: DataFrame with the broadcast group-mean column attached.
+
+### `GroupBy.transformSum`
+
+```up
+func GroupBy.transformSum(valCol: str, outName: str) -> DataFrame
+```
+
+Broadcast each group's sum back onto every row of the source DataFrame (Pandas `gb.transform("sum")`).
+
+Parameters:
+- `valCol`: Numeric column name to sum per group.
+- `outName`: Destination column name attached to the DataFrame.
+
+Returns: DataFrame with the broadcast group-sum column attached.
 
 ### `dfGroupBy`
 
@@ -3368,6 +5510,18 @@ Parameters:
 
 Returns: JSON string.
 
+### `writeJson`
+
+```up
+func writeJson(path: str, df: DataFrame) -> nil
+```
+
+Write a DataFrame to disk as a JSON array of row objects.
+
+Parameters:
+- `path`: Destination .json file path.
+- `df`: DataFrame to write.
+
 ### `dfToJsonl`
 
 ```up
@@ -3646,6 +5800,102 @@ const LAZY_GROUPBY_AGG: int = 11
 
 Lazy plan operation: GroupBy multi-metric aggregation.
 
+### `LAZY_QUERY`
+
+```up
+const LAZY_QUERY: int = 12
+```
+
+Lazy plan operation: declarative query expression filter.
+
+### `LAZY_ASSIGN_EXPR`
+
+```up
+const LAZY_ASSIGN_EXPR: int = 13
+```
+
+Lazy plan operation: assign a computed column via expression.
+
+### `LAZY_EVAL`
+
+```up
+const LAZY_EVAL: int = 14
+```
+
+Lazy plan operation: evaluate a multi-assignment expression script.
+
+### `LAZY_FILTER_LE`
+
+```up
+const LAZY_FILTER_LE: int = 15
+```
+
+Lazy plan operation: filter numeric column less than or equal to threshold.
+
+### `LAZY_FILTER_EQ`
+
+```up
+const LAZY_FILTER_EQ: int = 16
+```
+
+Lazy plan operation: filter numeric column equal to threshold.
+
+### `LAZY_FILTER_NE_STR`
+
+```up
+const LAZY_FILTER_NE_STR: int = 17
+```
+
+Lazy plan operation: filter string column not equal to value.
+
+### `LAZY_FILTER_NOT_NULL`
+
+```up
+const LAZY_FILTER_NOT_NULL: int = 18
+```
+
+Lazy plan operation: filter non-null rows on a column.
+
+### `LAZY_RENAME`
+
+```up
+const LAZY_RENAME: int = 19
+```
+
+Lazy plan operation: rename a column.
+
+### `LAZY_DROPNA`
+
+```up
+const LAZY_DROPNA: int = 20
+```
+
+Lazy plan operation: drop rows with nulls.
+
+### `LAZY_DROP_DUPS`
+
+```up
+const LAZY_DROP_DUPS: int = 21
+```
+
+Lazy plan operation: drop duplicate rows on subset columns.
+
+### `LAZY_SKIP`
+
+```up
+const LAZY_SKIP: int = 22
+```
+
+Lazy plan operation: skip leading k rows.
+
+### `LAZY_JOIN`
+
+```up
+const LAZY_JOIN: int = 23
+```
+
+Lazy plan operation: relational hash join with a right-hand DataFrame.
+
 ### `LazyOp`
 
 ```up
@@ -3664,6 +5914,7 @@ Fields:
 - `asc: bool`
 - `ascList: List<bool>`
 - `limitN: int`
+- `rightDf: DataFrame`
 
 ### `LazyOp.init`
 
@@ -3674,13 +5925,13 @@ func LazyOp.init(kind: int, col: str, numVal: float, strVal: str, colList: List<
 Construct a logical plan operator node.
 
 Parameters:
-- `kind`: Operator tag (LAZY_FILTER_GT .. LAZY_GROUPBY_AGG).
+- `kind`: Operator tag (LAZY_*).
 - `col`: Target column name when applicable.
 - `numVal`: Numeric predicate threshold when applicable.
-- `strVal`: String predicate value or secondary column name when applicable.
+- `strVal`: String predicate value, expression text, or secondary column name.
 - `colList`: Column projection, drop, sort, or metric list when applicable.
 - `asc`: Sort direction flag for LAZY_SORT.
-- `limitN`: Row limit for LAZY_LIMIT.
+- `limitN`: Row limit or skip offset when applicable.
 
 ### `LazyOp.describe`
 
@@ -3698,7 +5949,7 @@ Returns: Operator description string.
 class LazyFrame
 ```
 
-Deferred tabular query plan supporting predicate pushdown, projection pushdown, plan inspection, and collection.
+Deferred tabular query plan supporting predicate pushdown, projection pushdown, expression queries, and collection.
 
 Fields:
 - `sourceDf: DataFrame`
@@ -3732,6 +5983,46 @@ Parameters:
 - `op`: Operator to append.
 
 Returns: New LazyFrame containing the appended operator.
+
+### `LazyFrame.query`
+
+```up
+func LazyFrame.query(expr: str) -> LazyFrame
+```
+
+Queue a declarative Pandas-style boolean query expression.
+
+Parameters:
+- `expr`: Boolean query string (e.g. "revenue > 250 and region == 'apac'").
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.assignExpr`
+
+```up
+func LazyFrame.assignExpr(colName: str, expr: str) -> LazyFrame
+```
+
+Queue a computed column expression assignment.
+
+Parameters:
+- `colName`: Destination column name.
+- `expr`: Column expression string (e.g. "revenue - cost").
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.eval`
+
+```up
+func LazyFrame.eval(script: str) -> LazyFrame
+```
+
+Queue a multi-assignment expression script (`a = ...; b = ...`).
+
+Parameters:
+- `script`: Semicolon- or newline-separated assignments.
+
+Returns: Updated LazyFrame.
 
 ### `LazyFrame.filterGt`
 
@@ -3775,6 +6066,34 @@ Parameters:
 
 Returns: Updated LazyFrame.
 
+### `LazyFrame.filterLe`
+
+```up
+func LazyFrame.filterLe(colName: str, threshold: float) -> LazyFrame
+```
+
+Queue a numeric less-or-equal predicate.
+
+Parameters:
+- `colName`: Target numeric column.
+- `threshold`: Inclusive upper bound.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.filterEq`
+
+```up
+func LazyFrame.filterEq(colName: str, value: float) -> LazyFrame
+```
+
+Queue a numeric equality predicate.
+
+Parameters:
+- `colName`: Target numeric column.
+- `value`: Target numeric value.
+
+Returns: Updated LazyFrame.
+
 ### `LazyFrame.filterEqStr`
 
 ```up
@@ -3786,6 +6105,33 @@ Queue an exact string equality predicate.
 Parameters:
 - `colName`: Target string column.
 - `value`: Exact match string.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.filterNeStr`
+
+```up
+func LazyFrame.filterNeStr(colName: str, value: str) -> LazyFrame
+```
+
+Queue a string inequality predicate.
+
+Parameters:
+- `colName`: Target string column.
+- `value`: Excluded string value.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.filterNotNull`
+
+```up
+func LazyFrame.filterNotNull(colName: str) -> LazyFrame
+```
+
+Queue a non-null filter on a column.
+
+Parameters:
+- `colName`: Target column name.
 
 Returns: Updated LazyFrame.
 
@@ -3830,6 +6176,58 @@ Parameters:
 
 Returns: Updated LazyFrame.
 
+### `LazyFrame.rename`
+
+```up
+func LazyFrame.rename(oldName: str, newName: str) -> LazyFrame
+```
+
+Queue renaming a column.
+
+Parameters:
+- `oldName`: Existing column name.
+- `newName`: Replacement column name.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.dropna`
+
+```up
+func LazyFrame.dropna() -> LazyFrame
+```
+
+Queue dropping rows containing any null value.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.dropDuplicates`
+
+```up
+func LazyFrame.dropDuplicates(subset: List<str>) -> LazyFrame
+```
+
+Queue deduplicating rows across subset columns.
+
+Parameters:
+- `subset`: Key columns defining duplicates.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.join`
+
+```up
+func LazyFrame.join(right: DataFrame, keyCol: str, how: str) -> LazyFrame
+```
+
+Queue a relational hash join against a right-hand DataFrame.
+
+Parameters:
+- `right`: Right-hand DataFrame.
+- `keyCol`: Shared join key column name.
+- `how`: Join type ("inner", "left", "right", "outer", "semi", "anti", "cross").
+
+Returns: Updated LazyFrame.
+
 ### `LazyFrame.sortBy`
 
 ```up
@@ -3841,6 +6239,32 @@ Queue a single-column sort.
 Parameters:
 - `colName`: Column to sort by.
 - `ascending`: Sort ascending when true, descending when false.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.sortAsc`
+
+```up
+func LazyFrame.sortAsc(colName: str) -> LazyFrame
+```
+
+Queue an ascending sort on colName.
+
+Parameters:
+- `colName`: Column to sort ascending.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.sortDesc`
+
+```up
+func LazyFrame.sortDesc(colName: str) -> LazyFrame
+```
+
+Queue a descending sort on colName.
+
+Parameters:
+- `colName`: Column to sort descending.
 
 Returns: Updated LazyFrame.
 
@@ -3886,6 +6310,45 @@ Parameters:
 
 Returns: Updated LazyFrame.
 
+### `LazyFrame.head`
+
+```up
+func LazyFrame.head(k: int) -> LazyFrame
+```
+
+Queue taking the leading k rows (fluent alias for limit).
+
+Parameters:
+- `k`: Maximum rows to retain.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.skip`
+
+```up
+func LazyFrame.skip(k: int) -> LazyFrame
+```
+
+Queue skipping the leading k rows.
+
+Parameters:
+- `k`: Number of rows to skip.
+
+Returns: Updated LazyFrame.
+
+### `LazyFrame.pipe`
+
+```up
+func LazyFrame.pipe(fn: (LazyFrame) -> LazyFrame) -> LazyFrame
+```
+
+Apply a reusable LazyFrame transformation closure inside a fluent chain.
+
+Parameters:
+- `fn`: Transformation closure taking LazyFrame and returning LazyFrame.
+
+Returns: Transformed LazyFrame.
+
 ### `LazyFrame.pushedProjection`
 
 ```up
@@ -3902,7 +6365,7 @@ Returns: List of required source column names for projection pushdown, or empty 
 func LazyFrame.optimizedOps() -> List<LazyOp>
 ```
 
-Optimize the operator queue by pushing pre-aggregation filter predicates ahead of sorts and projections where safe.
+Optimize the operator queue by pushing pre-barrier filter predicates ahead of sorts and projections where safe.
 
 Returns: Optimized operator list.
 
@@ -3925,6 +6388,42 @@ func LazyFrame.collect() -> DataFrame
 Materialize the optimized query plan into a concrete DataFrame (applies projection & predicate pushdown).
 
 Returns: Executed DataFrame result.
+
+### `LazyFrame.rows`
+
+```up
+func LazyFrame.rows() -> List<DataRow>
+```
+
+Materialize the optimized query plan and return rows directly for native upquery (`from r in lf.rows()`).
+
+Returns: List of DataRow views over the collected DataFrame.
+
+### `LazyFrame.queryRows`
+
+```up
+func LazyFrame.queryRows(fn: (List<DataRow>) -> List<DataRow>) -> DataFrame
+```
+
+Materialize the optimized query plan and apply an inline native upquery closure.
+
+Parameters:
+- `fn`: Closure mapping List<DataRow> -> List<DataRow> (e.g. `rows => from r in rows where ... select r`).
+
+Returns: Resulting DataFrame.
+
+### `LazyFrame.collectToPartitioned`
+
+```up
+func LazyFrame.collectToPartitioned(npartitions: int) -> PartitionedFrame
+```
+
+Materialize the optimized query plan and split into a Dask-style PartitionedFrame.
+
+Parameters:
+- `npartitions`: Desired partition count.
+
+Returns: PartitionedFrame over the collected result.
 
 ### `scanFrame`
 
@@ -4052,6 +6551,108 @@ Return total row count across all partitions.
 
 Returns: Combined row count.
 
+### `PartitionedFrame.mapPartitions`
+
+```up
+func PartitionedFrame.mapPartitions(fn: (DataFrame) -> DataFrame) -> PartitionedFrame
+```
+
+Apply a DataFrame transformation closure to every partition (Dask `map_partitions` equivalent).
+
+Parameters:
+- `fn`: Transformation closure taking a partition DataFrame and returning a DataFrame.
+
+Returns: Transformed PartitionedFrame.
+
+### `PartitionedFrame.query`
+
+```up
+func PartitionedFrame.query(expr: str) -> PartitionedFrame
+```
+
+Filter every partition using a declarative Pandas-style query expression.
+
+Parameters:
+- `expr`: Boolean query expression.
+
+Returns: Filtered PartitionedFrame.
+
+### `PartitionedFrame.filter`
+
+```up
+func PartitionedFrame.filter(pred: (DataRow) -> bool) -> PartitionedFrame
+```
+
+Filter every partition using a row predicate closure.
+
+Parameters:
+- `pred`: Row predicate closure.
+
+Returns: Filtered PartitionedFrame.
+
+### `PartitionedFrame.assignExpr`
+
+```up
+func PartitionedFrame.assignExpr(colName: str, expr: str) -> PartitionedFrame
+```
+
+Attach a computed expression column across all partitions.
+
+Parameters:
+- `colName`: Destination column name.
+- `expr`: Column expression string.
+
+Returns: Updated PartitionedFrame.
+
+### `PartitionedFrame.eval`
+
+```up
+func PartitionedFrame.eval(script: str) -> PartitionedFrame
+```
+
+Evaluate a multi-assignment expression script across all partitions.
+
+Parameters:
+- `script`: Semicolon- or newline-separated assignments.
+
+Returns: Updated PartitionedFrame.
+
+### `PartitionedFrame.select`
+
+```up
+func PartitionedFrame.select(cols: List<str>) -> PartitionedFrame
+```
+
+Project a subset of columns across all partitions.
+
+Parameters:
+- `cols`: Ordered column names to keep.
+
+Returns: Projected PartitionedFrame.
+
+### `PartitionedFrame.dropCols`
+
+```up
+func PartitionedFrame.dropCols(cols: List<str>) -> PartitionedFrame
+```
+
+Drop specified columns across all partitions.
+
+Parameters:
+- `cols`: Column names to exclude.
+
+Returns: Updated PartitionedFrame.
+
+### `PartitionedFrame.dropna`
+
+```up
+func PartitionedFrame.dropna() -> PartitionedFrame
+```
+
+Drop rows with nulls across all partitions.
+
+Returns: Cleaned PartitionedFrame.
+
 ### `PartitionedFrame.filterGtPar`
 
 ```up
@@ -4092,6 +6693,45 @@ Parameters:
 
 Returns: Global arithmetic mean (0.0 when no valid entries exist).
 
+### `PartitionedFrame.countPar`
+
+```up
+func PartitionedFrame.countPar(colName: str) -> int
+```
+
+Count non-null values in colName across all partitions.
+
+Parameters:
+- `colName`: Target column name.
+
+Returns: Total non-null entry count.
+
+### `PartitionedFrame.minPar`
+
+```up
+func PartitionedFrame.minPar(colName: str) -> float
+```
+
+Compute the global minimum of a numeric column across all partitions.
+
+Parameters:
+- `colName`: Target numeric column name.
+
+Returns: Global minimum (0.0 when empty).
+
+### `PartitionedFrame.maxPar`
+
+```up
+func PartitionedFrame.maxPar(colName: str) -> float
+```
+
+Compute the global maximum of a numeric column across all partitions.
+
+Parameters:
+- `colName`: Target numeric column name.
+
+Returns: Global maximum (0.0 when empty).
+
 ### `PartitionedFrame.groupBySumPar`
 
 ```up
@@ -4106,6 +6746,61 @@ Parameters:
 
 Returns: Combined DataFrame with one row per global key.
 
+### `PartitionedFrame.groupByAggPar`
+
+```up
+func PartitionedFrame.groupByAggPar(keyCol: str, valCol: str, metrics: List<str>) -> DataFrame
+```
+
+Compute multi-metric GroupBy aggregations across all partitions.
+
+Parameters:
+- `keyCol`: Grouping key column name.
+- `valCol`: Numeric column name to aggregate.
+- `metrics`: Metrics list ("count", "sum", "mean", "min", "max", "std", "median").
+
+Returns: Combined aggregated DataFrame.
+
+### `PartitionedFrame.sortByPar`
+
+```up
+func PartitionedFrame.sortByPar(colName: str, ascending: bool) -> DataFrame
+```
+
+Sort all partitions globally by colName.
+
+Parameters:
+- `colName`: Column to sort by.
+- `ascending`: Sort ascending when true, descending when false.
+
+Returns: Globally sorted DataFrame.
+
+### `PartitionedFrame.head`
+
+```up
+func PartitionedFrame.head(k: int) -> DataFrame
+```
+
+Take up to the first k rows scanning only leading partitions until satisfied (Dask `ddf.head(k)`).
+
+Parameters:
+- `k`: Maximum rows to return.
+
+Returns: Leading rows DataFrame.
+
+### `PartitionedFrame.repartition`
+
+```up
+func PartitionedFrame.repartition(newN: int) -> PartitionedFrame
+```
+
+Rebalance all rows into a new partition count (Dask `ddf.repartition(n)`).
+
+Parameters:
+- `newN`: Target partition count (>= 1).
+
+Returns: Repartitioned PartitionedFrame.
+
 ### `PartitionedFrame.compute`
 
 ```up
@@ -4115,6 +6810,39 @@ func PartitionedFrame.compute() -> DataFrame
 Concatenate all partitions back into a single concrete DataFrame.
 
 Returns: Materialized DataFrame.
+
+### `PartitionedFrame.rows`
+
+```up
+func PartitionedFrame.rows() -> List<DataRow>
+```
+
+Compute and expose rows for native upquery (`from r in pf.rows()`).
+
+Returns: List of DataRow views.
+
+### `PartitionedFrame.queryRows`
+
+```up
+func PartitionedFrame.queryRows(fn: (List<DataRow>) -> List<DataRow>) -> DataFrame
+```
+
+Compute and apply an inline native upquery closure.
+
+Parameters:
+- `fn`: Closure mapping List<DataRow> -> List<DataRow>.
+
+Returns: Resulting DataFrame.
+
+### `PartitionedFrame.lazy`
+
+```up
+func PartitionedFrame.lazy() -> LazyFrame
+```
+
+Convert the partitioned frame into a deferred LazyFrame.
+
+Returns: LazyFrame backed by the computed DataFrame.
 
 ### `dfPartitionSlice`
 
