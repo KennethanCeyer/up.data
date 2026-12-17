@@ -2989,21 +2989,6 @@ Parameters:
 
 Returns: True if boolean literal.
 
-### `csvHashSlice`
-
-```up
-func csvHashSlice(p: Ptr, s: int, e: int) -> int
-```
-
-Compute a fast 64-bit FNV-1a hash of a raw byte slice [s, e).
-
-Parameters:
-- `p`: Raw byte buffer pointer.
-- `s`: Inclusive start offset.
-- `e`: Exclusive end offset.
-
-Returns: 64-bit hash value.
-
 ### `csvSliceEq`
 
 ```up
@@ -3027,14 +3012,14 @@ Returns: True when byte sequences are identical.
 func csvCountLinesWorker(p: Ptr, start: int, end: int) -> int
 ```
 
-Worker helper counting non-empty unquoted lines in a byte chunk [start, end) using 8-byte SWAR acceleration (returns -1 if any quote byte '"' is seen).
+Worker helper counting lines in a byte chunk [start, end) using pure branchless 64-bit SWAR (returns -1 if any quote byte '"' is seen).
 
 Parameters:
 - `p`: Raw CSV bytes pointer.
 - `start`: Inclusive byte offset.
 - `end`: Exclusive byte offset.
 
-Returns: Line count, or -1 if a quote byte is encountered.
+Returns: Newline/line count, or -1 if a quote byte is encountered.
 
 ### `csvPackKey64`
 
@@ -3042,33 +3027,45 @@ Returns: Line count, or -1 if a quote byte is encountered.
 func csvPackKey64(p: Ptr, s: int, n: int) -> int
 ```
 
-Pack up to 8 bytes of a raw byte slice into a single int64 key for O(1) dictionary comparison.
+Pack up to 8 bytes of a raw byte slice in little-endian order into a single int64 key matching readI64().
 
 Parameters:
 - `p`: Raw byte buffer pointer.
 - `s`: Inclusive start offset.
 - `n`: Byte length (1..8).
 
-Returns: Packed 64-bit key.
+Returns: Packed little-endian 64-bit key.
+
+### `csvHashKey64`
+
+```up
+func csvHashKey64(key64: int) -> int
+```
+
+Compute a fast 64-bit hash for a string slice using its packed 8-byte little-endian prefix key64.
+
+Parameters:
+- `key64`: Packed first min(sLen, 8) bytes of the string.
+
+Returns: Mixed 64-bit hash value.
 
 ### `csvParseChunkWorker`
 
 ```up
-func csvParseChunkWorker(p: Ptr, start: int, end: int, sepByte: int, nc: int, rowStart: int, pColTypes: Ptr, pColPtrs: Ptr, pDictTables: Ptr, dictMask: int) -> int
+func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: int, nc: int, rowStart: int, pColDesc: Ptr, dictMask: int) -> int
 ```
 
-Worker helper parsing an unquoted byte chunk [start, end) directly into pre-allocated typed column buffers in a single left-to-right pass.
+Worker helper parsing an unquoted byte chunk [start, end) directly into pre-allocated typed column buffers using 64-bit SWAR fast paths.
 
 Parameters:
-- `p`: Raw CSV bytes pointer.
+- `p`: Raw CSV bytes pointer (guaranteed NUL-terminated at file end).
 - `start`: Inclusive chunk byte offset.
 - `end`: Exclusive chunk byte offset.
+- `safeEnd8`: Highest byte offset where readI64(pos) stays strictly inside the allocated buffer (totalLen - 8).
 - `sepByte`: Delimiter ASCII byte.
 - `nc`: Total column count.
 - `rowStart`: Starting output row index for this chunk.
-- `pColTypes`: Int64 array of column dtypes (0=f64, 1=i64, 2=str_dict_u8, 3=bool, -1=skip/unprojected).
-- `pColPtrs`: Int64 array of destination buffer pointers (fvals/ivals/codes/bvals).
-- `pDictTables`: Int64 array of read-only seed dictionary hash table pointers for DTYPE_STR columns.
+- `pColDesc`: Contiguous column descriptor array (nc * 24 bytes: [dtype:i64, dstPtr:Ptr, dTab:Ptr]).
 - `dictMask`: Hash table mask (cap - 1, where each slot is 32 bytes: [off:i64, len:i64, code:i64, key64:i64]).
 
 Returns: Number of rows parsed, or negative error code (-1=null/parse fail, -2=unseen dict string).

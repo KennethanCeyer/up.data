@@ -302,12 +302,12 @@ func csvSliceEq(p: Ptr, s1: int, n1: int, s2: int, n2: int) -> bool {
     return true
 }
 
-## Worker helper counting non-empty unquoted lines in a byte chunk [start, end) using 8-byte SWAR acceleration (returns -1 if any quote byte '"' is seen).
+## Worker helper counting lines in a byte chunk [start, end) using pure branchless 64-bit SWAR (returns -1 if any quote byte '"' is seen).
 ##
 ## @param p Raw CSV bytes pointer.
 ## @param start Inclusive byte offset.
 ## @param end Exclusive byte offset.
-## @return Line count, or -1 if a quote byte is encountered.
+## @return Newline/line count, or -1 if a quote byte is encountered.
 func csvCountLinesWorker(p: Ptr, start: int, end: int) -> int {
     cnt = 0
     pos = start
@@ -316,42 +316,34 @@ func csvCountLinesWorker(p: Ptr, start: int, end: int) -> int {
     mNl = 723401728380766730
     mQt = 2459565876494606882
     limit8 = end - 8
-    hasNonWs = false
     while pos <= limit8 {
         w = p.readI64(pos)
         xq = w ^ mQt
         if (((xq - m01) & (-1 ^ xq)) & m80) != 0 { return -1 }
         xn = w ^ mNl
-        if (((xn - m01) & (-1 ^ xn)) & m80) == 0 {
-            if !hasNonWs && w != 2314885530818453536 { hasNonWs = true }
-            pos += 8
-            continue
+        hitNl = ((xn - m01) & (-1 ^ xn)) & m80
+        if hitNl != 0 {
+            b01 = (hitNl >> 7) & m01
+            cnt += ((b01 * m01) >> 56) & 255
         }
-        # Newline present inside this 8-byte word: inspect 8 bytes
-        stop = pos + 8
-        while pos < stop {
-            b = p.readU8(pos)
-            pos += 1
-            if b == 10 {
-                if hasNonWs { cnt += 1 }
-                hasNonWs = false
-            } else if b > 32 {
-                hasNonWs = true
-            }
-        }
+        pos += 8
     }
     while pos < end {
         b = p.readU8(pos)
-        pos += 1
         if b == 34 { return -1 }
-        if b == 10 {
-            if hasNonWs { cnt += 1 }
-            hasNonWs = false
-        } else if b > 32 {
-            hasNonWs = true
+        if b == 10 { cnt += 1 }
+        pos += 1
+    }
+    # If chunk has trailing non-whitespace data without a final '\n', count that final line
+    if end > start && p.readU8(end - 1) != 10 {
+        k = end - 1
+        while k >= start {
+            b = p.readU8(k)
+            if b == 10 { break }
+            if b > 32 { cnt += 1; break }
+            k -= 1
         }
     }
-    if hasNonWs { cnt += 1 }
     return cnt
 }
 
@@ -377,31 +369,6 @@ func csvHashKey64(key64: int) -> int {
     return (key64 * 7046029254386353131) >> 24
 }
 
-## Worker helper copying one parsed chunk's typed column slabs into the final DataFrame column buffers.
-##
-## @param pSrcDesc Source chunk column descriptor array (nc * 24 bytes: [dtype:i64, srcPtr:Ptr, unused]).
-## @param pDstDesc Final column descriptor array (nc * 24 bytes: [dtype:i64, dstPtr:Ptr, unused]).
-## @param nc Column count.
-## @param rowOff Destination starting row offset.
-## @param rowCnt Number of rows parsed in this chunk.
-## @return Number of rows copied.
-func csvCopyChunkWorker(pSrcDesc: Ptr, pDstDesc: Ptr, nc: int, rowOff: int, rowCnt: int) -> int {
-    if rowCnt <= 0 { return 0 }
-    for col in range(nc) {
-        dBase = col * 24
-        dt = pDstDesc.readI64(dBase)
-        if dt < 0 { continue }
-        pSrc = pSrcDesc.readPtr(dBase + 8)
-        pDst = pDstDesc.readPtr(dBase + 8)
-        if dt == DTYPE_STR {
-            pDst.offset(rowOff).copyFrom(pSrc, rowCnt)
-        } else {
-            pDst.offset(rowOff * 8).copyFrom(pSrc, rowCnt * 8)
-        }
-    }
-    return rowCnt
-}
-
 ## Worker helper parsing an unquoted byte chunk [start, end) directly into pre-allocated typed column buffers using 64-bit SWAR fast paths.
 ##
 ## @param p Raw CSV bytes pointer (guaranteed NUL-terminated at file end).
@@ -411,11 +378,10 @@ func csvCopyChunkWorker(pSrcDesc: Ptr, pDstDesc: Ptr, nc: int, rowOff: int, rowC
 ## @param sepByte Delimiter ASCII byte.
 ## @param nc Total column count.
 ## @param rowStart Starting output row index for this chunk.
-## @param rowLimit Exclusive maximum row index allowed in destination buffers (-1 for unlimited).
 ## @param pColDesc Contiguous column descriptor array (nc * 24 bytes: [dtype:i64, dstPtr:Ptr, dTab:Ptr]).
 ## @param dictMask Hash table mask (cap - 1, where each slot is 32 bytes: [off:i64, len:i64, code:i64, key64:i64]).
-## @return Number of rows parsed, or negative error code (-1=null/parse fail, -2=unseen dict string, -3=capacity exceeded).
-func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: int, nc: int, rowStart: int, rowLimit: int, pColDesc: Ptr, dictMask: int) -> int {
+## @return Number of rows parsed, or negative error code (-1=null/parse fail, -2=unseen dict string).
+func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: int, nc: int, rowStart: int, pColDesc: Ptr, dictMask: int) -> int {
     pos = start
     row = rowStart
     lastCol = nc - 1
@@ -443,7 +409,6 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: i
                 continue
             }
         }
-        if rowLimit >= 0 && row >= rowLimit { return -3 }
 
         for col in range(nc) {
             dBase = col * 24
@@ -480,7 +445,7 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: i
                         adv = 1
                         w = w >> 8
                         ch = w & 255
-                        while adv < 8 && ch >= 48 && ch <= 57 {
+                        while ch >= 48 && ch <= 57 {
                             val = val * 10 + (ch - 48)
                             adv += 1
                             w = w >> 8
@@ -589,7 +554,7 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: i
                         adv = 1
                         w = w >> 8
                         ch = w & 255
-                        while adv < 8 && ch >= 48 && ch <= 57 {
+                        while ch >= 48 && ch <= 57 {
                             intPart = intPart * 10 + (ch - 48)
                             adv += 1
                             w = w >> 8
@@ -603,7 +568,7 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: i
                             ch = w & 255
                             fracPart = 0
                             fracScale = 1
-                            while adv < 8 && ch >= 48 && ch <= 57 {
+                            while ch >= 48 && ch <= 57 {
                                 fracPart = fracPart * 10 + (ch - 48)
                                 fracScale *= 10
                                 adv += 1
@@ -724,25 +689,11 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: i
                     hit = (((xs - m01) & (-1 ^ xs)) | ((xn - m01) & (-1 ^ xn)) | ((xr - m01) & (-1 ^ xr))) & m80
                     if hit != 0 {
                         lowBit = hit & (0 - hit)
-                        mask = 0
-                        if lowBit < 0 {
-                            sLen = 7
-                            mask = 72057594037927935
-                            ch = (w >> 56) & 255
-                        } else {
-                            mask = (lowBit >> 7) - 1
-                            if lowBit <= 32768 {
-                                if lowBit == 128 { sLen = 0 } else { sLen = 1 }
-                            } else if lowBit <= 2147483648 {
-                                if lowBit == 8388608 { sLen = 2 } else { sLen = 3 }
-                            } else {
-                                if lowBit == 549755813888 { sLen = 4 }
-                                else if lowBit == 140737488355328 { sLen = 5 }
-                                else { sLen = 6 }
-                            }
-                            ch = (w >> (sLen * 8)) & 255
-                        }
+                        mask = 72057594037927935
+                        if lowBit > 0 { mask = (lowBit >> 7) - 1 }
+                        sLen = (((mask & m01) * m01) >> 56) & 255
                         if sLen == 0 { return -1 }
+                        ch = (w >> (sLen * 8)) & 255
                         key64 = w & mask
                         pos += sLen
                         slot = ((key64 * 7046029254386353131) >> 24) & dictMask
@@ -1229,147 +1180,7 @@ func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataF
     nw = len(cStarts)
     safeEnd8 = totalLen - 8
 
-    # Single-pass parallel chunked parse (skips full-file line-count pass for large CSVs!)
-    if nw > 1 && minSampleLineLen < 1000000 {
-        minEst = minSampleLineLen - 4
-        if minEst < nc * 2 { minEst = nc * 2 }
-        if minEst < 2 { minEst = 2 }
-        bytesPerRow = 0
-        for col in range(nc) {
-            dt = colTypes[col]
-            if dt == DTYPE_STR { bytesPerRow += 1 }
-            else if dt >= 0 { bytesPerRow += 8 }
-        }
-        chunkSlabs = List<CMem>()
-        chunkDescs = List<CMem>()
-        chunkCaps = listFill(nw, 0)
-        for ti in range(nw) {
-            cBytes = cEnds[ti] - cStarts[ti]
-            capR = (cBytes / minEst) + 256
-            chunkCaps[ti] = capR
-            slab = c.alloc(capR * bytesPerRow + 64)
-            pSlab = slab.ptr()
-            dm = c.alloc(nc * 24)
-            pDm = dm.ptr()
-            slabOff = 0
-            for col in range(nc) {
-                dt = colTypes[col]
-                dBase = col * 24
-                pDm.writeI64(dBase, dt)
-                pDm.writePtr(dBase + 16, dictTables[col].ptr())
-                if dt == DTYPE_STR {
-                    pDm.writePtr(dBase + 8, pSlab.offset(slabOff))
-                    slabOff += capR
-                } else if dt >= 0 {
-                    # Keep 8-byte alignment
-                    rem8 = slabOff & 7
-                    if rem8 != 0 { slabOff += 8 - rem8 }
-                    pDm.writePtr(dBase + 8, pSlab.offset(slabOff))
-                    slabOff += capR * 8
-                } else {
-                    pDm.writeI64(dBase + 8, 0)
-                }
-            }
-            chunkSlabs.push(slab)
-            chunkDescs.push(dm)
-        }
-
-        spFlows = List<UpFlow<int>>()
-        for ti in range(nw) {
-            spFlows.push(up csvParseChunkWorker(p, cStarts[ti], cEnds[ti], safeEnd8, sepByte, nc, 0, chunkCaps[ti], chunkDescs[ti].ptr(), dictMask))
-        }
-        spOk = true
-        spOverflow = false
-        chunkCounts = listFill(nw, 0)
-        chunkOffs = listFill(nw, 0)
-        totalRows = 0
-        for ti in range(len(spFlows)) {
-            r = down spFlows[ti]
-            if r == -3 {
-                spOverflow = true
-                spOk = false
-            } else if r < 0 {
-                spOk = false
-            } else {
-                chunkOffs[ti] = totalRows
-                chunkCounts[ti] = r
-                totalRows += r
-            }
-        }
-
-        if spOk && totalRows > 0 {
-            fCols = List<List<float>>()
-            iCols = List<List<int>>()
-            bCols = List<List<bool>>()
-            sCodes = List<Bytes>()
-            dstDescMem = c.alloc(nc * 24)
-            pDstDesc = dstDescMem.ptr()
-            for col in range(nc) {
-                dt = colTypes[col]
-                dBase = col * 24
-                pDstDesc.writeI64(dBase, dt)
-                pDstDesc.writeI64(dBase + 16, 0)
-                if dt == DTYPE_FLOAT {
-                    fv = listFill(totalRows, 0.0)
-                    pDstDesc.writePtr(dBase + 8, c.listPtr(fv))
-                    fCols.push(fv); iCols.push(List<int>()); bCols.push(List<bool>()); sCodes.push(bytes.alloc(0))
-                } else if dt == DTYPE_INT {
-                    iv = listFill(totalRows, 0)
-                    pDstDesc.writePtr(dBase + 8, c.listPtr(iv))
-                    fCols.push(List<float>()); iCols.push(iv); bCols.push(List<bool>()); sCodes.push(bytes.alloc(0))
-                } else if dt == DTYPE_STR {
-                    sc = bytes.alloc(totalRows)
-                    pDstDesc.writePtr(dBase + 8, c.bytesPtr(sc))
-                    fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(List<bool>()); sCodes.push(sc)
-                } else if dt == DTYPE_BOOL {
-                    bv = listFill(totalRows, false)
-                    pDstDesc.writePtr(dBase + 8, c.listPtr(bv))
-                    fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(bv); sCodes.push(bytes.alloc(0))
-                } else {
-                    pDstDesc.writeI64(dBase + 8, 0)
-                    fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(List<bool>()); sCodes.push(bytes.alloc(0))
-                }
-            }
-            cpFlows = List<UpFlow<int>>()
-            for ti in range(nw) {
-                cpFlows.push(up csvCopyChunkWorker(chunkDescs[ti].ptr(), pDstDesc, nc, chunkOffs[ti], chunkCounts[ti]))
-            }
-            for ti in range(len(cpFlows)) { _ = down cpFlows[ti] }
-
-            outSeries = List<Series>()
-            if len(keepCols) > 0 {
-                for ki in range(len(keepCols)) {
-                    targetName = keepCols[ki]
-                    for col in range(nc) {
-                        if headers[col] == targetName {
-                            dt = colTypes[col]
-                            if dt == DTYPE_FLOAT { outSeries.push(seriesFloat(headers[col], fCols[col])) }
-                            else if dt == DTYPE_INT { outSeries.push(seriesInt(headers[col], iCols[col])) }
-                            else if dt == DTYPE_STR { outSeries.push(seriesDictStr(headers[col], dictPools[col], sCodes[col], 1, totalRows)) }
-                            else { outSeries.push(seriesBool(headers[col], bCols[col])) }
-                            break
-                        }
-                    }
-                }
-            } else {
-                for col in range(nc) {
-                    dt = colTypes[col]
-                    if dt == DTYPE_FLOAT { outSeries.push(seriesFloat(headers[col], fCols[col])) }
-                    else if dt == DTYPE_INT { outSeries.push(seriesInt(headers[col], iCols[col])) }
-                    else if dt == DTYPE_STR { outSeries.push(seriesDictStr(headers[col], dictPools[col], sCodes[col], 1, totalRows)) }
-                    else { outSeries.push(seriesBool(headers[col], bCols[col])) }
-                }
-            }
-            return DataFrame(outSeries)
-        }
-        if !spOverflow {
-            df = parseDelimitedLegacy(raw.toStr(), sep)
-            if len(keepCols) > 0 { return df.select(keepCols) }
-            return df
-        }
-    }
-
-    # Exact 2-pass path (used for small single-chunk CSVs or if chunk row estimate overflowed)
+    # Pass 1: Pure branchless 64-bit SWAR parallel line count + quote check (zero double-buffering!)
     rowOffs = listFill(nw, 0)
     totalRows = 0
     hasQuote = false
@@ -1396,7 +1207,7 @@ func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataF
         return df
     }
 
-    # Allocate final typed column buffers once with exact size totalRows
+    # Allocate final typed column buffers once with exact size totalRows (zero intermediate slab copy!)
     fCols = List<List<float>>()
     iCols = List<List<int>>()
     bCols = List<List<bool>>()
@@ -1446,15 +1257,15 @@ func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataF
         }
     }
 
-    # Pass 2: Parallel zero-copy 64-bit SWAR byte-slice parsing into typed buffers
+    # Pass 2: Parallel zero-copy 64-bit SWAR byte-slice parsing directly into final typed buffers
     parseOk = true
     if nw == 1 {
-        res = csvParseChunkWorker(p, cStarts[0], cEnds[0], safeEnd8, sepByte, nc, 0, -1, pColDesc, dictMask)
+        res = csvParseChunkWorker(p, cStarts[0], cEnds[0], safeEnd8, sepByte, nc, 0, pColDesc, dictMask)
         if res != totalRows { parseOk = false }
     } else {
         pFlows = List<UpFlow<int>>()
         for ti in range(nw) {
-            pFlows.push(up csvParseChunkWorker(p, cStarts[ti], cEnds[ti], safeEnd8, sepByte, nc, rowOffs[ti], -1, pColDesc, dictMask))
+            pFlows.push(up csvParseChunkWorker(p, cStarts[ti], cEnds[ti], safeEnd8, sepByte, nc, rowOffs[ti], pColDesc, dictMask))
         }
         parsedTot = 0
         for ti in range(len(pFlows)) {

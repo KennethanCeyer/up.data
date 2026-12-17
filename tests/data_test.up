@@ -1,21 +1,29 @@
 # Comprehensive tests for up.data (Series, DataFrame, GroupBy, Joins, I/O, Windows, Terminal)
 
-import math
-import file
-import path
 import bytes
+import c
+import compress
+import file
+import math
+import path
 import {
     DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
-    dataFastTrim, dataFormatFloat, dataIsNullToken,
-    decodeUpdf, dfConcatCols, dfConcatRows, dfCrosstab, dfEmpty, dfFromSeries,
-    dfGroupBy, dfGroupByMulti, dfJoin, dfJoinAsof, dfMelt, dfParseTsv, dfPartition,
-    dfPivot, dfPivotAgg, dfToJson, dtypeName, encodeUpdf,
-    parseCsv, parseCsvOptions, parseJson, parseJsonl,
-    readCsv, readJsonl, readTsv, readUpdf, renderTerminalTable, scanFrame,
-    seriesAdd, seriesBool, seriesCorr, seriesDiv, seriesFloat, seriesInt,
-    seriesLinspace, seriesMul, seriesNullableFloat, seriesNullableStr, seriesStr,
-    seriesSub, toUpnoteTableJson, upDataVersion, writeCsv, writeJsonl, writeTsv,
-    writeUpdf
+    csvCountLinesWorker, csvPackKey64, dataArgsortDict, dataFastTrim, dataFormatFloat,
+    dataIsNullToken, dataRadixSortPairsPtr, dataThreadCount, decodeUpdf,
+    dfConcatCols, dfConcatRows, dfCrosstab, dfEmpty, dfFilterFloatCountWorker,
+    dfFilterFloatScatterWorker, dfFromSeries, dfGatherMultiWorker, dfGroupBy,
+    dfGroupByMulti, dfJoin, dfJoinAsof, dfMelt, dfParseTsv, dfPartition,
+    dfPivot, dfPivotAgg, dfSortBucketFloatWorker, dfSortBucketIntWorker, dfToCsv,
+    dfToJson, dtypeName, encodeUpdf, encodeUpdfStriped, gbDictCountWorker,
+    gbDictStatsWorker, joinProbeDenseUniqueWorker, joinProbeFlatHashUniqueWorker,
+    parseCsv, parseCsvOptions, parseDelimitedBytesFast, parseJson, parseJsonl,
+    readCsv, readCsvProjected, readJsonl, readTsv, readUpdf, renderTerminalTable,
+    scanCsv, scanFrame, seriesAdd, seriesBool, seriesCorr, seriesDictStr,
+    seriesDiv, seriesFloat, seriesGatherF64Worker, seriesGatherI32Worker,
+    seriesGatherI64Worker, seriesGatherU8Worker, seriesInt, seriesLinspace,
+    seriesMul, seriesNullableDictStr, seriesNullableFloat, seriesNullableStr,
+    seriesRollingF64Worker, seriesStr, seriesSub, toUpnoteTableJson, upDataVersion,
+    writeCsv, writeJsonl, writeTsv, writeUpdf
 } from mod
 
 test "series: creation, accessors, nulls, math, windows, strings, and sorting" {
@@ -609,6 +617,524 @@ test "high-throughput sorting, dictionary argsort, and CRLF csv fast paths" {
     # Cover integer argsort with all-null tie and bool argsort
     bOrd = parsed.col("flag").argsort(true)
     assertEq(len(bOrd), 4)
+}
+
+test "columnar engine: dictionary strings, radix sort, expanding windows, GroupBy.agg, and LazyFrame pushdown" {
+    assert(dataThreadCount() >= 1)
+
+    # Dictionary-encoded strings (codeWidth=1 and codeWidth=4, dense and nullable)
+    dict = ["apac", "emea", "west", "12.5", "true"]
+    codes1 = bytes.alloc(5)
+    pC1 = c.bytesPtr(codes1)
+    for i in range(5) { pC1.writeU8(i, i) }
+    sd1 = seriesDictStr("region", dict, codes1, 1, 5)
+    assertEq(sd1.len(), 5)
+    assertEq(sd1.atStr(0), "apac")
+    assertEq(sd1.atStr(2), "west")
+    assert(abs(sd1.atFloat(3) - 12.5) < 1e-9)
+    assertEq(sd1.atInt(3), 12)
+    assert(sd1.atBool(4))
+    assertEq(sd1.unique()[0], "apac")
+    assert(sd1.isin(["apac", "west"])[2])
+    assert(!sd1.isin(["apac", "west"])[1])
+    assertEq(sd1.slice(1, 3).atStr(0), "emea")
+    assertEq(sd1.take([2, 0]).atStr(0), "west")
+    assertEq(sd1.take(List<int>()).len(), 0)
+    assertEq(sd1.argsort(false)[0], 2)
+
+    codes4 = bytes.alloc(20)
+    pC4 = c.bytesPtr(codes4)
+    for i in range(5) { pC4.writeI32(i * 4, 4 - i) }
+    sd4 = seriesDictStr("reg4", dict, codes4, 4, 5)
+    assertEq(sd4.atStr(0), "true")
+    assertEq(sd4.take([0, 4]).atStr(1), "apac")
+    assertEq(sd4.unique()[0], "true")
+    assert(sd4.isin(["apac"])[4])
+    assertEq(sd4.argsort(true)[0], 1)
+
+    nullCodes = bytes.alloc(3)
+    c.bytesPtr(nullCodes).writeU8(0, 0)
+    c.bytesPtr(nullCodes).writeU8(1, 1)
+    c.bytesPtr(nullCodes).writeU8(2, 0)
+    sdNull = seriesNullableDictStr("regn", ["b", "a"], nullCodes, 1, [true, false, true])
+    assert(sdNull.isNull(1))
+    assertEq(sdNull.atStr(0), "b")
+    assertEq(sdNull.take([0, -1, 2]).nullCount(), 1)
+    assertEq(sdNull.argsort(true)[2], 1)
+
+    # Expanding windows + pctRank + dense float arithmetic fast paths
+    sf1 = seriesFloat("a", [10.0, 20.0, 30.0, 40.0])
+    sf2 = seriesFloat("b", [2.0, 4.0, 5.0, 8.0])
+    assert(abs(sf1.expandingSum().atFloat(3) - 100.0) < 1e-9)
+    assert(abs(sf1.expandingMean().atFloat(3) - 25.0) < 1e-9)
+    pr = sf1.pctRank(true)
+    assert(abs(pr.atFloat(3) - 1.0) < 1e-9)
+    assert(abs(seriesAdd(sf1, sf2, "add").sum() - 119.0) < 1e-9)
+    assert(abs(seriesSub(sf1, sf2, "sub").sum() - 81.0) < 1e-9)
+    assert(abs(seriesMul(sf1, sf2, "mul").sum() - 570.0) < 1e-9)
+    assert(abs(sf1.rollingMean(1).atFloat(0) - 10.0) < 1e-9)
+    assert(abs(sf1.rollingSum(1).atFloat(0) - 10.0) < 1e-9)
+    assertEq(sf1.rollingMean(10).nullCount(), 4)
+    assertEq(sf1.rollingSum(10).nullCount(), 4)
+
+    # Radix sort edge cases (0, 1, constant, <=32 insertion, >32 radix with negatives & floats)
+    kMem = c.alloc(64 * 8)
+    iMem = c.alloc(64 * 8)
+    oMem = c.alloc(64 * 8)
+    pk = kMem.ptr()
+    pi = iMem.ptr()
+    po = oMem.ptr()
+    dataRadixSortPairsPtr(pk, pi, 0, po)
+    pi.writeI64(0, 7)
+    dataRadixSortPairsPtr(pk, pi, 1, po)
+    assertEq(po.readI64(0), 7)
+    for i in range(40) {
+        pk.writeI64(i * 8, 42)
+        pi.writeI64(i * 8, i)
+    }
+    dataRadixSortPairsPtr(pk, pi, 40, po)
+    assertEq(po.readI64(0), 0)
+    for i in range(64) {
+        pk.writeI64(i * 8, ((i * 37) % 64) - 32)
+        pi.writeI64(i * 8, i)
+    }
+    dataRadixSortPairsPtr(pk, pi, 64, po)
+    assertEq(pk.readI64(po.readI64(0) * 8), -32)
+
+    # Dictionary-backed DataFrame: filterEqStr, sortByMulti (float + int), GroupBy.agg + individual aggs
+    nRows = 48
+    regCodes = bytes.alloc(nRows)
+    pRc = c.bytesPtr(regCodes)
+    revs = listFill(nRows, 0.0)
+    units = listFill(nRows, 0)
+    for i in range(nRows) {
+        pRc.writeU8(i, i % 4)
+        revs[i] = float(100 + ((i * 29) % 200))
+        units[i] = 1 + (i % 10)
+    }
+    dfDict = dfFromSeries([
+        seriesDictStr("region", ["west", "east", "north", "south"], regCodes, 1, nRows),
+        seriesFloat("rev", revs),
+        seriesInt("units", units)
+    ])
+    assertEq(dfDict.filterEqStr("region", "east").nrows(), 12)
+    assertEq(dfDict.filterEqStr("region", "missing").nrows(), 0)
+    assertEq(dfDict.filterBetween("rev", 120.0, 200.0).nrows() > 0, true)
+
+    sF = dfDict.sortByMulti(["region", "rev"], [true, false])
+    assertEq(sF.col("region").atStr(0), "east")
+    sI = dfDict.sortByMulti(["region", "units"], [false, true])
+    assertEq(sI.col("region").atStr(0), "west")
+    assertEq(sI.col("units").atInt(0), 1)
+
+    gbD = dfGroupBy(dfDict, "region")
+    aggD = gbD.agg("rev", ["count", "sum", "mean", "min", "max", "std", "median"])
+    assertEq(aggD.nrows(), 4)
+    assertEq(aggD.ncols(), 8)
+    assertEq(gbD.count().nrows(), 4)
+    assertEq(gbD.sum("rev").nrows(), 4)
+    assertEq(gbD.mean("rev").nrows(), 4)
+    assertEq(gbD.min("rev").nrows(), 4)
+    assertEq(gbD.max("rev").nrows(), 4)
+    assertEq(gbD.std("rev").nrows(), 4)
+    assertEq(gbD.agg("units", ["sum", "mean"]).nrows(), 4)
+    assertEq(gbD.first("rev").nrows(), 4)
+    assertEq(gbD.last("rev").nrows(), 4)
+
+    # Non-dict GroupBy.agg
+    dfPlain = dfFromSeries([seriesStr("k", ["a", "b", "a"]), seriesFloat("v", [10.0, 20.0, 30.0])])
+    aggP = dfGroupBy(dfPlain, "k").agg("v", ["count", "sum", "mean", "min", "max", "std", "median"])
+    assertEq(aggP.nrows(), 2)
+
+    # LazyFrame projection pushdown, filterBetween, sortByMulti, groupByAgg, scanCsv
+    lf = scanFrame(dfDict).filterBetween("rev", 110.0, 290.0).groupByAgg("region", "rev", ["count", "sum", "mean"])
+    expTxt = lf.explain()
+    assert(expTxt.contains("PROJECTION_PUSHDOWN"))
+    assert(expTxt.contains("BETWEEN"))
+    assert(expTxt.contains("GROUPBY region"))
+    lfRes = lf.collect()
+    assertEq(lfRes.nrows(), 4)
+
+    lfSort = scanFrame(dfDict).filterGe("rev", 100.0).filterLt("rev", 500.0).filterEqStr("region", "east").sortByMulti(["region", "rev"], [true, false]).dropCols(["units"])
+    assert(lfSort.explain().contains("SORT_MULTI"))
+    assertEq(lfSort.collect().ncols(), 2)
+
+    tmpDir = file.tempDir()
+    csvPath = path.join(tmpDir, "up_data_lazy_proj.csv")
+    writeCsv(csvPath, dfDict)
+    projDf = readCsvProjected(csvPath, ["region", "rev"])
+    assertEq(projDf.ncols(), 2)
+    assertEq(projDf.nrows(), nRows)
+    lfCsv = scanCsv(csvPath).filterGt("rev", 150.0).select(["region", "rev"]).limit(5)
+    assert(lfCsv.explain().contains("SCAN CSV"))
+    assertEq(lfCsv.collect().nrows(), 5)
+    _ = file.remove(csvPath)
+
+    # Sparse unique int join (flat open-addressing hash table) + empty match + duplicate right key fallback
+    sLeft = dfFromSeries([seriesInt("id", [10, 50000000, 99999999]), seriesStr("l", ["a", "b", "c"])])
+    sRight = dfFromSeries([seriesInt("id", [50000000, 200000000]), seriesFloat("w", [3.5, 7.5])])
+    jSparse = dfJoin(sLeft, sRight, "id", "inner")
+    assertEq(jSparse.nrows(), 1)
+    assert(abs(jSparse.col("w").atFloat(0) - 3.5) < 1e-9)
+    jSparseLeft = dfJoin(sLeft, sRight, "id", "left")
+    assertEq(jSparseLeft.nrows(), 3)
+    assert(jSparseLeft.col("w").isNull(0))
+
+    jNone = dfJoin(dfFromSeries([seriesInt("id", [1, 2])]), dfFromSeries([seriesInt("id", [3, 4]), seriesFloat("x", [1.0, 2.0])]), "id", "inner")
+    assertEq(jNone.nrows(), 0)
+    jDupRight = dfJoin(dfFromSeries([seriesInt("id", [1, 2])]), dfFromSeries([seriesInt("id", [1, 1]), seriesFloat("x", [1.0, 2.0])]), "id", "inner")
+    assertEq(jDupRight.nrows(), 2)
+
+    # UPDF v2 (int64 > i32, bools, nulls, dict strings) + UPDF v1 legacy compatibility
+    ndCodes = bytes.alloc(3)
+    c.bytesPtr(ndCodes).writeU8(0, 0)
+    c.bytesPtr(ndCodes).writeU8(1, 1)
+    c.bytesPtr(ndCodes).writeU8(2, 0)
+    dfBigInt = dfFromSeries([
+        seriesInt("big", [5000000000, -5000000000, 42]),
+        seriesBool("fl", [true, false, true]),
+        seriesNullableFloat("nf", [1.5, 0.0, 3.5], [true, false, true]),
+        seriesNullableDictStr("nd", ["x", "y"], ndCodes, 1, [true, false, true])
+    ])
+    decV2 = decodeUpdf(encodeUpdf(dfBigInt))
+    assertEq(decV2.col("big").atInt(0), 5000000000)
+    assertEq(decV2.col("fl").atBool(1), false)
+    assert(decV2.col("nf").isNull(1))
+    assert(decV2.col("nd").isNull(1))
+
+    # Synthesize valid UPDF v1 payload ("UPDF" + crc32 + zlib CSV) and verify backward-compatible decode
+    v1Csv = "a,b\n1,2.5\n3,4.5\n"
+    v1Comp = compress.zlibCompress(v1Csv, 6)
+    v1Crc = compress.crc32(v1Comp)
+    v1Buf = bytes.alloc(12 + v1Comp.len())
+    v1Buf.set(0, 85); v1Buf.set(1, 80); v1Buf.set(2, 68); v1Buf.set(3, 70)
+    _ = v1Buf.writeU32Be(4, v1Crc)
+    _ = v1Buf.writeU32Be(8, v1Comp.len())
+    c.bytesPtr(v1Buf).offset(12).copyFrom(c.bytesPtr(v1Comp), v1Comp.len())
+    decV1 = decodeUpdf(v1Buf)
+    assertEq(decV1.nrows(), 2)
+    assertEq(decV1.col("a").atInt(1), 3)
+}
+
+test "parallel columnar kernels: SWAR CSV, UPDF v3 striped, gather, radix buckets, and workers" {
+    # Build a multi-chunk (>65 KB) CSV with ints, floats, short/long dict strings, bools, negative numbers, scientific floats
+    sb = StrBuf()
+    sb.append("id,region,tier,score,flag,extra\n")
+    regions = ["north", "south", "east", "west", "central", "apac", "emea", "latam"]
+    tiers = ["free", "pro", "team", "enterprise"]
+    nCsv = 2200
+    for i in range(nCsv) {
+        reg = regions[i % 8]
+        tr = tiers[i % 4]
+        sc = dataFormatFloat(10.0 + float((i * 17) % 300) + 0.25, 2)
+        fl = "true"
+        if i % 2 == 1 { fl = "false" }
+        sb.append(str(i) + "," + reg + "," + tr + "," + sc + "," + fl + "," + str(i * 3) + "\n")
+    }
+    rawCsv = bytes.fromStr(sb.str())
+    assert(rawCsv.len() > 65536)
+    dfPar = parseDelimitedBytesFast(rawCsv, ",", List<str>())
+    assertEq(dfPar.nrows(), nCsv)
+    assertEq(dfPar.ncols(), 6)
+    assert(dfPar.col("region").isDict)
+    assertEq(dfPar.col("tier").atStr(3), "enterprise")
+    assertEq(dfPar.col("flag").atBool(0), true)
+    assertEq(dfPar.col("flag").atBool(1), false)
+
+    # Projected multi-chunk CSV
+    dfProj = parseDelimitedBytesFast(rawCsv, ",", ["tier", "score"])
+    assertEq(dfProj.ncols(), 2)
+    assertEq(dfProj.nrows(), nCsv)
+
+    # Edge-case CSV fast paths (negatives, leading spaces, scientific notation, CRLF, no trailing newline)
+    edgeCsv = "a,b,c,d\r\n -5 , -12.5 ,alpha,true\r\n+123456789,1.25e2,longstring_value,false"
+    dfEdge = parseCsv(edgeCsv)
+    assertEq(dfEdge.nrows(), 2)
+    assertEq(dfEdge.col("a").atInt(0), -5)
+    assertEq(dfEdge.col("a").atInt(1), 123456789)
+    assert(abs(dfEdge.col("b").atFloat(1) - 125.0) < 1e-6)
+    assertEq(dfEdge.col("c").atStr(1), "longstring_value")
+    assertEq(csvCountLinesWorker(c.bytesPtr(bytes.fromStr("a,b\n\"q\",2\n")), 0, 10), -1)
+
+    # UPDF v3 striped parallel encode/decode roundtrip (exercises encodeUpdfStriped + decodeUpdfStriped + parallel stripe workers)
+    nBig = 33000
+    bIds = listFill(nBig, 0)
+    bBig = listFill(nBig, 0)
+    bFloats = listFill(nBig, 0.0)
+    bBools = listFill(nBig, false)
+    bCodes = bytes.alloc(nBig)
+    pBc = c.bytesPtr(bCodes)
+    pId = c.listPtr(bIds)
+    pBg = c.listPtr(bBig)
+    pFl = c.listPtr(bFloats)
+    pBl = c.listPtr(bBools)
+    for i in range(nBig) {
+        pId.writeI64(i * 8, i)
+        pBg.writeI64(i * 8, 5000000000 + i)
+        pFl.writeF64(i * 8, float(i % 500) + 0.5)
+        pBl.writeI64(i * 8, i & 1)
+        pBc.writeU8(i, i & 3)
+    }
+    dfStrip = dfFromSeries([
+        seriesInt("id", bIds),
+        seriesInt("big64", bBig),
+        seriesFloat("rev", bFloats),
+        seriesBool("flag", bBools),
+        seriesDictStr("reg", ["apac", "emea", "north", "south"], bCodes, 1, nBig)
+    ])
+    updf3 = encodeUpdf(dfStrip)
+    dec3 = decodeUpdf(updf3)
+    assertEq(dec3.nrows(), nBig)
+    assertEq(dec3.col("big64").atInt(10), 5000000010)
+    assertEq(dec3.col("reg").atStr(3), "south")
+
+    # Corrupted UPDF v3 stripe checksum error handling
+    bad3 = bytes.alloc(updf3.len())
+    c.bytesPtr(bad3).copyFrom(c.bytesPtr(updf3), updf3.len())
+    bad3.set(bad3.len() - 1, (bad3.get(bad3.len() - 1) + 1) % 256)
+    caught3 = false
+    try { _ = decodeUpdf(bad3) } catch e { caught3 = true }
+    assert(caught3)
+
+    # Direct worker kernel unit tests (covers gather, filter, sort buckets, rolling, dict stats, hash probes cleanly at -O0)
+    idxMem = c.alloc(16 * 8)
+    pIx = idxMem.ptr()
+    for i in range(16) { pIx.writeI64(i * 8, 15 - i) }
+    outF = listFill(16, 0.0)
+    outI = listFill(16, 0)
+    outU8 = bytes.alloc(16)
+    srcI32 = bytes.alloc(64)
+    outI32 = bytes.alloc(64)
+    for i in range(16) { c.bytesPtr(srcI32).writeI32(i * 4, i * 10) }
+    assertEq(seriesGatherF64Worker(pFl, pIx, c.listPtr(outF), 0, 16), 16)
+    assertEq(seriesGatherI64Worker(pId, pIx, c.listPtr(outI), 0, 16), 16)
+    assertEq(seriesGatherU8Worker(pBc, pIx, c.bytesPtr(outU8), 0, 16), 16)
+    assertEq(seriesGatherI32Worker(c.bytesPtr(srcI32), pIx, c.bytesPtr(outI32), 0, 16), 16)
+    assertEq(outI[0], 15)
+    assertEq(c.bytesPtr(outI32).readI32(0), 150)
+
+    # Multi-column gather worker
+    descMem = c.alloc(3 * 24)
+    pDesc = descMem.ptr()
+    pDesc.writeI64(0, 0); pDesc.writePtr(8, pId); pDesc.writePtr(16, c.listPtr(outI))
+    pDesc.writeI64(24, 1); pDesc.writePtr(32, pBc); pDesc.writePtr(40, c.bytesPtr(outU8))
+    pDesc.writeI64(48, 2); pDesc.writePtr(56, c.bytesPtr(srcI32)); pDesc.writePtr(64, c.bytesPtr(outI32))
+    assertEq(dfGatherMultiWorker(pDesc, 3, pIx, 0, 16), 16)
+
+    # Filter count/scatter workers (>, >=, <)
+    assert(dfFilterFloatCountWorker(pFl, 0, 100, 1, 50.0) > 0)
+    assert(dfFilterFloatCountWorker(pFl, 0, 100, 2, 50.0) > 0)
+    assert(dfFilterFloatCountWorker(pFl, 0, 100, 3, 50.0) > 0)
+    filtOut = c.alloc(100 * 8)
+    assert(dfFilterFloatScatterWorker(pFl, filtOut.ptr(), 0, 0, 100, 1, 50.0) > 0)
+    assert(dfFilterFloatScatterWorker(pFl, filtOut.ptr(), 0, 0, 100, 2, 50.0) > 0)
+    assert(dfFilterFloatScatterWorker(pFl, filtOut.ptr(), 0, 0, 100, 3, 50.0) > 0)
+
+    # Bucket sort workers (float + int, asc + desc)
+    bPerm = c.alloc(16 * 8)
+    for i in range(16) { bPerm.ptr().writeI64(i * 8, i) }
+    assertEq(dfSortBucketFloatWorker(bPerm.ptr(), pFl, 0, 16, false), 16)
+    assertEq(dfSortBucketIntWorker(bPerm.ptr(), pId, 0, 16, false), 16)
+    assertEq(dfSortBucketIntWorker(bPerm.ptr(), pId, 0, 16, true), 16)
+
+    # Rolling worker + GroupBy dict workers + Join probe workers
+    rOut = listFill(16, 0.0)
+    rVal = listFill(16, false)
+    assertEq(seriesRollingF64Worker(pFl, c.listPtr(rOut), c.listPtr(rVal), 3, 16, 4, 0.25), 13)
+    gbOut = c.alloc(4 * 48)
+    gbOut.ptr().fill(0, 4 * 48)
+    assertEq(gbDictStatsWorker(pBc, 1, pFl, true, 4, gbOut.ptr(), 0, 100), 100)
+    gbCnt = c.alloc(4 * 8)
+    gbCnt.ptr().fill(0, 4 * 8)
+    assertEq(gbDictCountWorker(pBc, 1, gbCnt.ptr(), 0, 100), 100)
+    assertEq(gbCnt.ptr().readI64(0), 25)
+
+    jTab = c.alloc(16 * 4)
+    jTab.ptr().fill(255, 16 * 4)
+    jTab.ptr().writeI32(0, 0)
+    jOut = c.alloc(16 * 8)
+    assertEq(joinProbeDenseUniqueWorker(pId, jTab.ptr(), 0, 16, jOut.ptr(), 0, 16), 1)
+    assertEq(csvPackKey64(c.bytesPtr(bytes.fromStr("abcd")), 0, 4) > 0, true)
+}
+
+test "parallel threshold fast paths: filter, groupby, multikey sort, join, take, and rolling" {
+    n = 131200
+    ids = listFill(n, 0)
+    sparseIds = listFill(n, 0)
+    revs = listFill(n, 0.0)
+    codes1 = bytes.alloc(n)
+    codes4 = bytes.alloc(n * 4)
+    pId = c.listPtr(ids)
+    pSp = c.listPtr(sparseIds)
+    pRv = c.listPtr(revs)
+    pC1 = c.bytesPtr(codes1)
+    pC4 = c.bytesPtr(codes4)
+    for i in range(n) {
+        pId.writeI64(i * 8, i & 1023)
+        pSp.writeI64(i * 8, (i & 15) * 1000000)
+        pRv.writeF64(i * 8, float((i * 19) % 500))
+        pC1.writeU8(i, i & 7)
+        pC4.writeI32(i * 4, i & 7)
+    }
+    dict8 = ["apac", "emea", "latam", "north", "south", "east", "west", "central"]
+    df = dfFromSeries([
+        seriesInt("store_id", ids),
+        seriesInt("sparse_id", sparseIds),
+        seriesFloat("revenue", revs),
+        seriesDictStr("region", dict8, codes1, 1, n),
+        seriesDictStr("region4", dict8, codes4, 4, n)
+    ])
+
+    # Parallel filter + parallel multi-col take
+    filt = df.filterGt("revenue", 250.0)
+    assert(filt.nrows() > 50000)
+    assertEq(df.filterGt("revenue", 9999.0).nrows(), 0)
+
+    # Parallel single-column take for float, int, dict u8, dict i32
+    idxList = listFill(n, 0)
+    pIx = c.listPtr(idxList)
+    for i in range(n) { pIx.writeI64(i * 8, n - 1 - i) }
+    assertEq(df.col("revenue").takePtr(pIx, n, true).len(), n)
+    assertEq(df.col("store_id").takePtr(pIx, n, true).len(), n)
+    assertEq(df.col("region").takePtr(pIx, n, true).len(), n)
+    assertEq(df.col("region4").takePtr(pIx, n, true).len(), n)
+
+    # Parallel GroupBy dict count + 6-metric agg
+    gb = dfGroupBy(df, "region")
+    assertEq(gb.count().nrows(), 8)
+    assertEq(gb.agg("revenue", ["count", "sum", "mean", "min", "max", "std"]).nrows(), 8)
+
+    # Parallel Multi-key sort (float + int secondary keys, u8 + i32 primary keys)
+    smF = df.sortByMulti(["region", "revenue"], [true, false])
+    assertEq(smF.col("region").atStr(0), "apac")
+    smI = df.sortByMulti(["region4", "store_id"], [false, true])
+    assertEq(smI.col("region4").atStr(0), "west")
+
+    # Parallel dense & sparse unique int joins
+    dimIds = listFill(1024, 0)
+    dimVals = listFill(1024, 0.0)
+    for i in range(1024) { dimIds[i] = i; dimVals[i] = float(i) }
+    dim = dfFromSeries([seriesInt("store_id", dimIds), seriesFloat("score", dimVals)])
+    jnDense = dfJoin(df, dim, "store_id", "inner")
+    assertEq(jnDense.nrows(), n)
+
+    spDimIds = listFill(16, 0)
+    spDimVals = listFill(16, 0.0)
+    for i in range(16) { spDimIds[i] = i * 1000000; spDimVals[i] = float(i) }
+    spDim = dfFromSeries([seriesInt("sparse_id", spDimIds), seriesFloat("sp_val", spDimVals)])
+    jnSparse = dfJoin(df, spDim, "sparse_id", "inner")
+    assertEq(jnSparse.nrows(), n)
+
+    # Parallel rollingMean + rollingSum
+    rm = df.col("revenue").rollingMean(20)
+    rs = df.col("revenue").rollingSum(20)
+    assertEq(rm.len(), n)
+    assertEq(rs.len(), n)
+    assert(rs.sum() > rm.sum())
+}
+
+test "coverage completeness: nullable fast paths, string joins, pivot aggs, and UPDF v2 parallel" {
+    # Series nullable fast paths (sum, rollingMean/Sum, scale, cumsum, take, slice)
+    sNf = seriesNullableFloat("nf", [10.0, 0.0, 30.0, 40.0, 50.0], [true, false, true, true, true])
+    assert(abs(sNf.sum() - 130.0) < 1e-9)
+    assertEq(sNf.rollingMean(2).len(), 5)
+    assertEq(sNf.rollingSum(2).len(), 5)
+    assert(abs(sNf.scale(2.0, 1.0).atFloat(0) - 21.0) < 1e-9)
+    assert(abs(sNf.cumsum().atFloat(2) - 40.0) < 1e-9)
+    assertEq(sNf.take([0, -1, 2]).nullCount(), 1)
+
+    sNi = Series("ni", DTYPE_INT, List<float>(), [1, 0, 3], List<str>(), List<bool>(), [true, false, true])
+    assert(abs(sNi.sum() - 4.0) < 1e-9)
+    assertEq(sNi.take([0, -1, 2]).nullCount(), 1)
+    assertEq(seriesInt("di", [1, 2, 3, 4]).slice(1, 3).len(), 2)
+    assert(abs(seriesInt("di2", [1, 2, 3]).sum() - 6.0) < 1e-9)
+    assert(abs(seriesBool("db", [true, false, true]).sum() - 2.0) < 1e-9)
+    assertEq(seriesBool("db2", [true, false, true]).take([2, 0]).len(), 2)
+    sNb = Series("nb", DTYPE_BOOL, List<float>(), List<int>(), List<str>(), [true, false, true], [true, false, true])
+    assertEq(sNb.take([0, -1, 2]).nullCount(), 1)
+    assertEq(len(seriesFloat("df1", [1.0, 2.0]).toFloatList()), 2)
+
+    # DataFrame fillna/ffill/bfill/interpolate, nullable sumPar, nullable dfConcatRows, dfPivotAgg min/max/sum
+    dfMiss = dfFromSeries([
+        seriesNullableFloat("x", [10.0, 0.0, 30.0], [true, false, true]),
+        Series("i", DTYPE_INT, List<float>(), [1, 0, 3], List<str>(), List<bool>(), [true, false, true]),
+        Series("b", DTYPE_BOOL, List<float>(), List<int>(), List<str>(), [true, false, true], [true, false, true]),
+        seriesNullableStr("s", ["a", "", "c"], [true, false, true])
+    ])
+    assertEq(dfMiss.fillnaFloat("x", 20.0).col("x").nullCount(), 0)
+    assertEq(dfMiss.ffill("x").col("x").nullCount(), 0)
+    assertEq(dfMiss.bfill("x").col("x").nullCount(), 0)
+    assertEq(dfMiss.interpolate("x").col("x").nullCount(), 0)
+    assert(abs(dfMiss.sumPar("x", 2) - 40.0) < 1e-9)
+    catNull = dfConcatRows(dfMiss, dfMiss)
+    assertEq(catNull.nrows(), 6)
+
+    # filterEqStr on nullable dict + int column + bool takePtr
+    ndc = bytes.alloc(3)
+    c.bytesPtr(ndc).writeU8(0, 0); c.bytesPtr(ndc).writeU8(1, 1); c.bytesPtr(ndc).writeU8(2, 0)
+    dfEq = dfFromSeries([
+        seriesNullableDictStr("d", ["alpha", "beta"], ndc, 1, [true, false, true]),
+        seriesInt("k", [1, 2, 1])
+    ])
+    assertEq(dfEq.filterEqStr("d", "alpha").nrows(), 2)
+    assertEq(dfEq.filterEqStr("k", "1").nrows(), 2)
+
+    dfPiv = dfFromSeries([
+        seriesStr("r", ["a", "a", "b"]),
+        seriesStr("c", ["x", "x", "x"]),
+        seriesFloat("v", [10.0, 30.0, 20.0])
+    ])
+    assert(abs(dfPivotAgg(dfPiv, "r", "c", "v", "min").col("x").atFloat(0) - 10.0) < 1e-9)
+    assert(abs(dfPivotAgg(dfPiv, "r", "c", "v", "max").col("x").atFloat(0) - 30.0) < 1e-9)
+    assert(abs(dfPivotAgg(dfPiv, "r", "c", "v", "sum").col("x").atFloat(0) - 40.0) < 1e-9)
+
+    # String-key joins (inner, left, right, outer, semi, anti) + sparse duplicate right key fallback
+    sL = dfFromSeries([seriesStr("k", ["a", "b", "c"]), seriesInt("v", [1, 2, 3])])
+    sR = dfFromSeries([seriesStr("k", ["b", "c", "d"]), seriesInt("w", [20, 30, 40])])
+    assertEq(dfJoin(sL, sR, "k", "inner").nrows(), 2)
+    assertEq(dfJoin(sL, sR, "k", "left").nrows(), 3)
+    assertEq(dfJoin(sL, sR, "k", "right").nrows(), 3)
+    assertEq(dfJoin(sL, sR, "k", "outer").nrows(), 4)
+    assertEq(dfJoin(sL, sR, "k", "semi").nrows(), 2)
+    assertEq(dfJoin(sL, sR, "k", "anti").nrows(), 1)
+    jSpDup = dfJoin(
+        dfFromSeries([seriesInt("id", [10, 50000000])]),
+        dfFromSeries([seriesInt("id", [50000000, 50000000, 200000000]), seriesFloat("w", [1.0, 2.0, 3.0])]),
+        "id",
+        "inner"
+    )
+    assertEq(jSpDup.nrows(), 2)
+
+    # Legacy CSV dictionary interning (>= 32 rows with a quoted field to trigger buildInferredSeries dict path)
+    sbQ = StrBuf()
+    sbQ.append("label,val,emptycol\n\"a,1\",10,\n")
+    for i in range(40) {
+        lbl = "catA"
+        if i % 2 == 1 { lbl = "catB" }
+        sbQ.append(lbl + "," + str(i) + ",\n")
+    }
+    dfQ = parseCsv(sbQ.str())
+    assertEq(dfQ.nrows(), 41)
+    assert(dfQ.col("label").isDict)
+    assertEq(dfQ.col("emptycol").nullCount(), 41)
+
+    # Parallel UPDF v2 decode (nr >= 8192 with nullable column so it uses UPDF v2 parallel numeric workers)
+    nV2 = 8200
+    v2F = listFill(nV2, 1.5)
+    v2I = listFill(nV2, 7)
+    v2B = listFill(nV2, true)
+    v2V = listFill(nV2, true)
+    v2V[0] = false
+    dfV2Par = dfFromSeries([
+        seriesNullableFloat("f", v2F, v2V),
+        seriesInt("i", v2I),
+        seriesBool("b", v2B)
+    ])
+    decV2Par = decodeUpdf(encodeUpdf(dfV2Par))
+    assertEq(decV2Par.nrows(), nV2)
+    assert(decV2Par.col("f").isNull(0))
+    assertEq(decV2Par.col("i").atInt(100), 7)
+    assert(decV2Par.col("b").atBool(100))
 }
 
 
