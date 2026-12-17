@@ -1,6 +1,6 @@
 # up.data API Reference
 
-Complete API reference for `up.data` covering 314 exported symbols across 8 modules.
+Complete API reference for `up.data` covering 316 exported symbols across 8 modules.
 
 ## Modules
 
@@ -11,7 +11,7 @@ Complete API reference for `up.data` covering 314 exported symbols across 8 modu
 | [DataFrame](#dataframe) | `src/dataframe.up` | 65 | Tabular container supporting selection, filtering, sorting, melting, pivoting, correlation, and parallel upflow reductions. |
 | [GroupBy Aggregations](#groupby) | `src/groupby.up` | 22 | Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, and multi-metric summary). |
 | [Relational Hash Joins](#join) | `src/join.up` | 6 | Inner, left, right, outer, semi, anti, and cross joins with automatic column collision suffixes. |
-| [CSV, TSV, JSON, JSONL, and .updf I/O](#codec) | `src/codec.up` | 47 | RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files. |
+| [CSV, TSV, JSON, JSONL, and .updf I/O](#codec) | `src/codec.up` | 49 | RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files. |
 | [Lazy Query Planner and Partitioned Frames](#lazy) | `src/lazy.up` | 49 | Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame parallel reductions via upflow. |
 | [Terminal & upnote Display](#terminal) | `src/terminal.up` | 4 | Unicode box-drawing terminal table renderer and upnote structured MIME serializer. |
 
@@ -3140,13 +3140,42 @@ Parameters:
 
 Returns: Parsed DataFrame.
 
+### `csvReadRangeWorker`
+
+```up
+func csvReadRangeWorker(path: str, off: int, length: int, pDst: Ptr) -> int
+```
+
+Worker helper reading a byte range [off, off + length) from disk in parallel into a shared destination buffer.
+
+Parameters:
+- `path`: Filesystem path to read.
+- `off`: Starting byte offset in file.
+- `length`: Number of bytes to read.
+- `pDst`: Destination buffer pointer (at offset 0 of full file buffer).
+
+Returns: Number of bytes read.
+
+### `readFileBytesParallel`
+
+```up
+func readFileBytesParallel(path: str) -> Bytes
+```
+
+Read a file from disk into a Bytes buffer using parallel range reads across worker threads for large files.
+
+Parameters:
+- `path`: Filesystem path to read.
+
+Returns: Full file contents as Bytes.
+
 ### `readCsv`
 
 ```up
 func readCsv(path: str) -> DataFrame
 ```
 
-Read and parse a CSV file from disk into a typed DataFrame using parallel byte-slice parsing.
+Read and parse a CSV file from disk into a typed DataFrame using parallel I/O and 64-bit SWAR byte-slice parsing.
 
 Parameters:
 - `path`: Filesystem path to a .csv file.

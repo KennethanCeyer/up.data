@@ -1327,12 +1327,56 @@ func parseCsv(text: str) -> DataFrame {
     return parseDelimited(text, ",")
 }
 
-## Read and parse a CSV file from disk into a typed DataFrame using parallel byte-slice parsing.
+## Worker helper reading a byte range [off, off + length) from disk in parallel into a shared destination buffer.
+##
+## @param path Filesystem path to read.
+## @param off Starting byte offset in file.
+## @param length Number of bytes to read.
+## @param pDst Destination buffer pointer (at offset 0 of full file buffer).
+## @return Number of bytes read.
+func csvReadRangeWorker(path: str, off: int, length: int, pDst: Ptr) -> int {
+    chunk = file.readBytesRange(path, off, length)
+    got = chunk.len()
+    if got > 0 {
+        pDst.offset(off).copyFrom(c.bytesPtr(chunk), got)
+    }
+    return got
+}
+
+## Read a file from disk into a Bytes buffer using parallel range reads across worker threads for large files.
+##
+## @param path Filesystem path to read.
+## @return Full file contents as Bytes.
+func readFileBytesParallel(path: str) -> Bytes {
+    sz = file.size(path)
+    w = dataThreadCount()
+    if sz < 262144 || w <= 1 {
+        return file.readBytes(path)
+    }
+    out = bytes.alloc(sz)
+    pDst = c.bytesPtr(out)
+    chunk = (sz + w - 1) / w
+    flows = List<UpFlow<int>>()
+    off = 0
+    while off < sz {
+        rem = sz - off
+        take = chunk
+        if take > rem { take = rem }
+        flows.push(up csvReadRangeWorker(path, off, take, pDst))
+        off += take
+    }
+    tot = 0
+    for fi in range(len(flows)) { tot += down flows[fi] }
+    if tot != sz { return file.readBytes(path) }
+    return out
+}
+
+## Read and parse a CSV file from disk into a typed DataFrame using parallel I/O and 64-bit SWAR byte-slice parsing.
 ##
 ## @param path Filesystem path to a .csv file.
 ## @return Parsed DataFrame.
 func readCsv(path: str) -> DataFrame {
-    return parseDelimitedBytesFast(file.readBytes(path), ",", List<str>())
+    return parseDelimitedBytesFast(readFileBytesParallel(path), ",", List<str>())
 }
 
 ## Read and parse only a projected subset of columns from a CSV file (projection pushdown).
@@ -1341,7 +1385,7 @@ func readCsv(path: str) -> DataFrame {
 ## @param columns Ordered list of column names to parse and materialize.
 ## @return Projected DataFrame.
 func readCsvProjected(path: str, columns: List<str>) -> DataFrame {
-    return parseDelimitedBytesFast(file.readBytes(path), ",", columns)
+    return parseDelimitedBytesFast(readFileBytesParallel(path), ",", columns)
 }
 
 ## Parse TSV (tab-separated) text into a typed DataFrame.
@@ -1357,7 +1401,7 @@ func dfParseTsv(text: str) -> DataFrame {
 ## @param path Filesystem path to a .tsv file.
 ## @return Parsed DataFrame.
 func readTsv(path: str) -> DataFrame {
-    return parseDelimitedBytesFast(file.readBytes(path), "\t", List<str>())
+    return parseDelimitedBytesFast(readFileBytesParallel(path), "\t", List<str>())
 }
 
 ## Parse delimited text with custom delimiter, optional header toggle, and leading row skipping.

@@ -1135,6 +1135,20 @@ test "coverage completeness: nullable fast paths, string joins, pivot aggs, and 
     assert(decV2Par.col("f").isNull(0))
     assertEq(decV2Par.col("i").atInt(100), 7)
     assert(decV2Par.col("b").atBool(100))
+
+    # Parallel file range reader (>= 256 KB CSV file on disk)
+    tmpDir2 = file.tempDir()
+    bigCsvPath = path.join(tmpDir2, "up_data_par_range.csv")
+    sbBig = StrBuf()
+    sbBig.append("id,cat,val\n")
+    for i in range(16000) {
+        sbBig.append(str(i) + ",category_alpha,123.45\n")
+    }
+    _ = file.writeAll(bigCsvPath, sbBig.str())
+    dfBigDisk = readCsv(bigCsvPath)
+    assertEq(dfBigDisk.nrows(), 16000)
+    assertEq(dfBigDisk.col("cat").atStr(0), "category_alpha")
+    _ = file.remove(bigCsvPath)
 }
 
 
