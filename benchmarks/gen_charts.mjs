@@ -129,7 +129,7 @@ function buildSvg(data, theme) {
   );
   out.push(`<rect width="${width}" height="${height}" rx="12" fill="${bg}" stroke="${border}" stroke-width="1" />`);
   out.push(
-    `<text x="${padX}" y="36" fill="${fg}" font-family="'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif" font-size="18" font-weight="700">up.data (-O3) vs Pandas, Polars, DuckDB, and Dask (${rowsStr} Rows)</text>`
+    `<text x="${padX}" y="36" fill="${fg}" font-family="'Gilroy', -apple-system, BlinkMacSystemFont, sans-serif" font-size="18" font-weight="700">up.data (-O3) vs Pandas, Polars, DuckDB, and Dask (${rowsStr} Rows)</text>`
   );
   out.push(
     `<text x="${padX}" y="57" fill="${muted}" font-family="'Roboto Mono', ui-monospace, monospace" font-size="11">${esc(subtitle)}</text>`
@@ -166,7 +166,7 @@ function buildSvg(data, theme) {
 
     out.push(`<rect x="${px}" y="${py}" width="${panelW}" height="${panelH}" rx="8" fill="${card}" stroke="${border}" stroke-width="1" />`);
     out.push(
-      `<text x="${px + 14}" y="${py + 23}" fill="${fg}" font-family="'Plus Jakarta Sans', sans-serif" font-size="13" font-weight="700">${esc(w.shortTitle)}</text>`
+      `<text x="${px + 14}" y="${py + 23}" fill="${fg}" font-family="'Gilroy', sans-serif" font-size="13" font-weight="700">${esc(w.shortTitle)}</text>`
     );
     if (useLog) {
       out.push(
@@ -202,7 +202,7 @@ function buildSvg(data, theme) {
   const fullW = width - padX * 2;
   out.push(`<rect x="${padX}" y="${rssY}" width="${fullW}" height="${rssH}" rx="8" fill="${card}" stroke="${border}" stroke-width="1" />`);
   out.push(
-    `<text x="${padX + 14}" y="${rssY + 23}" fill="${fg}" font-family="'Plus Jakarta Sans', sans-serif" font-size="13" font-weight="700">Isolated Process Peak RSS Memory (MiB, lower is better)</text>`
+    `<text x="${padX + 14}" y="${rssY + 23}" fill="${fg}" font-family="'Gilroy', sans-serif" font-size="13" font-weight="700">Isolated Process Peak RSS Memory (MiB, lower is better)</text>`
   );
   const rssVals = ENGINES.map((e) => ({
     eng: e,
