@@ -99,20 +99,20 @@ const ECOSYSTEM = [
 ]
 const HIGHLIGHTS = [
     {
-        "title": "Typed Series and Null Masks",
-        "desc": "f64, i64, str, and bool vectors with dropna, fillna, ffill, bfill, interpolate, O(n) rolling windows, rank, zscore, cut, and qcut."
+        "title": "Typed Series & Dictionary Compression",
+        "desc": "f64, i64, bool, and u8/i32 dictionary-encoded str vectors with zero-overhead null masks, parallel O(n) rolling windows, expanding stats, rank, pctRank, zscore, cut, and qcut."
     },
     {
-        "title": "GroupBy, Reshaping, and Joins",
-        "desc": "Single and multi-key GroupBy summaries, pivot, crosstab, explode, 7 relational joins, and time-series as-of joins."
+        "title": "Parallel GroupBy, Radix Sort & Flat Joins",
+        "desc": "Multi-threaded GroupBy.agg, parallel bucket + IEEE-754 radix multi-key sort, pivot, crosstab, explode, flat-table hash joins, and as-of joins."
     },
     {
-        "title": "Lazy Plans and Parallel Shards",
-        "desc": "Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame reductions over upflow."
+        "title": "Lazy Pushdown & Parallel Shards",
+        "desc": "Deferred LazyFrame optimizer with predicate & projection pushdown plus Dask-style PartitionedFrame reductions over upflow."
     },
     {
-        "title": "CSV, TSV, JSON, JSONL, and .updf",
-        "desc": "RFC 4180 CSV and TSV with type inference, JSON and JSONL codecs, and CRC32-verified zlib .updf binary containers."
+        "title": "Parallel SWAR CSV & Striped LZ4 .updf",
+        "desc": "Multi-threaded 64-bit SWAR CSV/TSV with projection pushdown, JSON/JSONL codecs, and xxhash64-verified striped LZ4 columnar .updf containers."
     }
 ]
 const HERO_CODE = "import { dfGroupBy, dfPartition, readCsv, renderTerminalTable, scanFrame } from up.data\n\nfunc main() {\n    df = readCsv(\"sales.csv\")\n    plan = scanFrame(df).filterGt(\"revenue\", 100.0).sortBy(\"revenue\", false)\n    summary = dfGroupBy(plan.collect(), \"region\").summary(\"revenue\")\n    print(renderTerminalTable(summary, 10, true))\n    print(\"4 thread total:\", dfPartition(df, 4).sumPar(\"revenue\"))\n}"

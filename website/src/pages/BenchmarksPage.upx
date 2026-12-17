@@ -22,11 +22,11 @@ const FEATURE_MATRIX = [
     { area: "Runtime", updata: "Native LLVM 18 binary", pandas: "Python + C/Cython", polars: "Rust + Python", duckdb: "C++ SQL engine", dask: "Python task scheduler" },
     { area: "Null Handling", updata: "Boolean validity bitmap", pandas: "NaN / Arrow nullable", polars: "Arrow validity bitmap", duckdb: "SQL NULL", dask: "Partitioned masks" },
     { area: "Filter & Multi-key Sort", updata: "filterGt, filterBetween, sortByMulti", pandas: "Boolean mask, sort_values", polars: "filter, sort", duckdb: "WHERE, ORDER BY", dask: "Partitioned sort" },
-    { area: "GroupBy Aggregations", updata: "count, sum, mean, min, max, median, std, quantile, summary", pandas: "groupby().agg()", polars: "group_by().agg()", duckdb: "GROUP BY", dask: "groupby().agg()" },
-    { area: "Relational Joins", updata: "7 hash joins + dfJoinAsof", pandas: "merge, merge_asof", polars: "join, join_asof", duckdb: "JOIN, ASOF JOIN", dask: "Partitioned merge" },
-    { area: "Rolling Windows", updata: "O(n) rollingMean, rollingSum, rollingStd, ewmMean", pandas: "rolling, ewm", polars: "rolling_*, ewm_*", duckdb: "SQL window frames", dask: "map_overlap rolling" },
-    { area: "Lazy & Parallel", updata: "LazyFrame + PartitionedFrame (upflow)", pandas: "Eager single process", polars: "LazyFrame multi-thread", duckdb: "Vectorized multi-thread", dask: "Delayed task graph" },
-    { area: "Storage Codecs", updata: "CSV, TSV, JSON, JSONL, CRC32 zlib .updf", pandas: "CSV, Parquet, Feather, JSON", polars: "CSV, Parquet, IPC, JSON", duckdb: "CSV, Parquet, DuckDB, JSON", dask: "CSV, Parquet, JSON" }
+    { area: "GroupBy Aggregations", updata: "agg, count, sum, mean, min, max, median, std, quantile, summary", pandas: "groupby().agg()", polars: "group_by().agg()", duckdb: "GROUP BY", dask: "groupby().agg()" },
+    { area: "Relational Joins", updata: "7 parallel flat-hash joins + dfJoinAsof", pandas: "merge, merge_asof", polars: "join, join_asof", duckdb: "JOIN, ASOF JOIN", dask: "Partitioned merge" },
+    { area: "Rolling Windows", updata: "Parallel O(n) rolling, monotonic deque min/max, expanding, pctRank", pandas: "rolling, ewm, expanding", polars: "rolling_*, ewm_*", duckdb: "SQL window frames", dask: "map_overlap rolling" },
+    { area: "Lazy & Parallel", updata: "LazyFrame (predicate & projection pushdown) + PartitionedFrame", pandas: "Eager single process", polars: "LazyFrame multi-thread", duckdb: "Vectorized multi-thread", dask: "Delayed task graph" },
+    { area: "Storage Codecs", updata: "Parallel SWAR CSV/TSV, JSON/JSONL, striped LZ4 xxhash64 .updf", pandas: "CSV, Parquet, Feather, JSON", polars: "CSV, Parquet, IPC, JSON", duckdb: "CSV, Parquet, DuckDB, JSON", dask: "CSV, Parquet, JSON" }
 ]
 
 export func BenchmarksPage({ theme }) {
@@ -74,7 +74,7 @@ export func BenchmarksPage({ theme }) {
             <section className="sec">
                 <h2>Full Workload Breakdown ({rowsLabel} Rows)</h2>
                 <p className="sec-sub">
-                    Every engine executes identical logical queries on the same generated CSV ({BENCH_META.csvMb} MiB) and columnar binary fixtures ({BENCH_META.parquetMb} MiB Snappy Parquet for peers, {BENCH_META.updfMb} MiB CRC32 zlib <code>.updf</code> for <code>up.data</code>). Lower values are better.
+                    Every engine executes identical logical queries on the same generated CSV ({BENCH_META.csvMb} MiB) and columnar binary fixtures ({BENCH_META.parquetMb} MiB Snappy Parquet for peers, {BENCH_META.updfMb} MiB striped LZ4 xxhash64 <code>.updf</code> for <code>up.data</code>). Lower values are better.
                 </p>
                 <div style={{ overflowX: "auto" }}>
                     <table className="nb-tbl">

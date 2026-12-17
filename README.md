@@ -68,11 +68,11 @@ up run -O3 examples/quickstart.up
 
 ## Capabilities
 
-- **Typed `Series` with null bitmaps**: `f64`, `i64`, `str`, and `bool` vectors with `dropna`, `fillnaFloat`, `ffill`, `bfill`, `interpolate`, `clip`, `shift`, `diff`, `pctChange`, `cumsum`, `cummax`, `cummin`, `cumprod`, O(n) `rollingMean` and `rollingSum`, `rollingMin`, `rollingMax`, `rollingStd`, `ewmMean`, `ewmStd`, `rank`, `zscore`, `minMaxScale`, `skew`, `kurtosis`, `cut`, `qcut`, and string transforms.
-- **Columnar `DataFrame`**: `select`, `dropCols`, `rename`, `withCol`, `filterGt`, `filterBetween`, `filterIsIn`, `sortByMulti`, `sample`, `dropDuplicates`, `valueCounts`, `explode`, `dfMelt`, `dfPivot`, `dfPivotAgg`, `dfCrosstab`, `dfConcatRows`, `dfConcatCols`, `describe`, and `corrMatrix`.
-- **GroupBy and Joins**: Single and multi-key `dfGroupBy` / `dfGroupByMulti` (`count`, `sum`, `mean`, `min`, `max`, `median`, `std`, `first`, `last`, `nunique`, `quantile`, `summary`) plus relational joins (`inner`, `left`, `right`, `outer`, `semi`, `anti`, `cross`) and ordered `dfJoinAsof` (`backward`, `forward`, `nearest`).
-- **Lazy Plans and Parallel Partitions**: Deferred `LazyFrame` (`scanFrame`, `scanCsv`, `explain`, `collect`) with predicate pushdown, plus `PartitionedFrame` (`dfPartition`, `sumPar`, `meanPar`, `filterGtPar`, `groupBySumPar`) backed by `upflow`.
-- **Native I/O and Display**: RFC 4180 CSV and TSV with custom delimiter options, JSON and JSONL codecs, zlib-compressed CRC32 `.updf` binary containers, terminal tables, Markdown, HTML, and `upnote` MIME tables.
+- **Typed `Series` with dictionary compression & null bitmaps**: `f64`, `i64`, `bool`, and `u8`/`i32` dictionary-encoded `str` vectors with zero-overhead non-null bitmaps, `dropna`, `fillnaFloat`, `ffill`, `bfill`, `interpolate`, `clip`, `shift`, `diff`, `pctChange`, `cumsum`, `cummax`, `cummin`, `cumprod`, `expandingSum`, `expandingMean`, parallel O(n) `rollingMean`/`rollingSum`, O(n) monotonic-deque `rollingMin`/`rollingMax`, O(n) `rollingStd`, `ewmMean`, `ewmStd`, `rank`, `pctRank`, `zscore`, `minMaxScale`, `skew`, `kurtosis`, `cut`, `qcut`, and string transforms.
+- **Columnar `DataFrame`**: `select`, `dropCols`, `rename`, `withCol`, parallel `filterGt`/`filterGe`/`filterLt`, `filterBetween`, `filterIsIn`, parallel bucket + IEEE-754 radix `sortByMulti`, single-spawn multi-column `takePtr`, `sample`, `dropDuplicates`, `valueCounts`, `explode`, `dfMelt`, `dfPivot`, `dfPivotAgg`, `dfCrosstab`, `dfConcatRows`, `dfConcatCols`, `describe`, and `corrMatrix`.
+- **GroupBy and Joins**: Single and multi-key `dfGroupBy` / `dfGroupByMulti` (`agg`, `count`, `sum`, `mean`, `min`, `max`, `median`, `std`, `first`, `last`, `nunique`, `quantile`, `summary`) with parallel shifted-origin variance merges, plus flat-table parallel relational joins (`inner`, `left`, `right`, `outer`, `semi`, `anti`, `cross`) and ordered `dfJoinAsof` (`backward`, `forward`, `nearest`).
+- **Lazy Plans and Parallel Partitions**: Deferred `LazyFrame` (`scanFrame`, `scanCsv`, `filterBetween`, `sortByMulti`, `groupByAgg`, `explain`, `collect`) with predicate and projection pushdown, plus `PartitionedFrame` (`dfPartition`, `sumPar`, `meanPar`, `filterGtPar`, `groupBySumPar`) backed by `upflow`.
+- **Native I/O and Display**: Multi-threaded 64-bit SWAR RFC 4180 CSV/TSV with parallel range reads and projection pushdown (`readCsvProjected`), JSON/JSONL codecs, xxhash64-verified striped LZ4 columnar `.updf` binary containers (with v1 zlib backward compatibility), terminal tables, Markdown, HTML, and `upnote` MIME tables.
 
 ## Peer Comparison and GCP `n2-standard-8` Benchmarks
 
@@ -81,18 +81,18 @@ up run -O3 examples/quickstart.up
   <img src="./docs/assets/bench_light.svg#gh-light-mode-only" alt="up.data GCP n2-standard-8 benchmark chart (light)" />
 </p>
 
-Measured on an isolated ephemeral Google Cloud `n2-standard-8` VM (Intel Ice Lake, 8 vCPU, 31.3 GB RAM, Ubuntu 24.04.5 LTS, kernel `7.0.0-1021-gcp`, [CI Run 49958891501](https://github.com/KennethanCeyer/up/actions/runs/49958891501)) across 500,000 fact rows x 6 columns (15.56 MiB CSV, 3.04 MiB Parquet, 5.32 MiB `.updf`) and a 5,000 row dimension table using median of 5 isolated process runs with strict numerical output parity across all 5 engines:
+Measured on an isolated ephemeral Google Cloud `n2-standard-8` VM (Intel Ice Lake, 8 vCPU, 31.3 GB RAM, Ubuntu 24.04.5 LTS, kernel `7.0.0-1021-gcp`, [CI Run 50092514955](https://github.com/KennethanCeyer/up/actions/runs/50092514955)) across 500,000 fact rows x 6 columns (15.56 MiB CSV, 3.04 MiB Snappy Parquet, 2.19 MiB striped LZ4 `.updf`) and a 5,000 row dimension table using median of 5 isolated process runs with strict numerical output parity across all 5 engines:
 
 | Workload (500,000 rows) | `up.data` (`-O3`) | Pandas 3.1.2 | Polars 2.2.0 | DuckDB 2.0.1 | Dask 2026.11.0 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| CSV Parse + Type Inference | 3,774 ms | 24.8 ms | 27.9 ms | 97.0 ms | 82.9 ms |
-| Binary / Columnar Read (`.updf` / Parquet) | 4,331 ms | 36.8 ms | 13.4 ms | 31.4 ms | 57.7 ms |
-| Filter + GroupBy (6 Aggs) | 501 ms | 26.8 ms | 11.9 ms | 6.53 ms | 119 ms |
-| Multi-key Sort (`region` ASC, `revenue` DESC) | 1,343 ms | 72.7 ms | 46.9 ms | 66.6 ms | 147 ms |
-| Hash Inner Join (500K x 5K) | 1,249 ms | 22.8 ms | 14.7 ms | 32.5 ms | 96.2 ms |
-| Rolling Window (20-step mean + sum) | 76.0 ms | 14.4 ms | 13.4 ms | 56.8 ms | 139 ms |
-| Cold End-to-End Wall Time | 11,752 ms | 616 ms | 329 ms | 459 ms | 1,448 ms |
-| Peak Process RSS | 651.5 MiB | 363.7 MiB | 254.4 MiB | 245.3 MiB | 429.3 MiB |
+| CSV Parse + Type Inference | **23.0 ms** | 23.6 ms | 26.1 ms | 94.2 ms | 77.1 ms |
+| Binary / Columnar Read (`.updf` / Parquet) | **9.00 ms** | 34.3 ms | 12.6 ms | 32.9 ms | 54.2 ms |
+| Filter + GroupBy (6 Aggs) | **4.00 ms** | 24.6 ms | 11.7 ms | 6.36 ms | 110 ms |
+| Multi-key Sort (`region` ASC, `revenue` DESC) | **13.0 ms** | 67.0 ms | 43.6 ms | 54.7 ms | 139 ms |
+| Hash Inner Join (500K x 5K) | **2.00 ms** | 21.7 ms | 14.4 ms | 31.3 ms | 85.4 ms |
+| Rolling Window (20-step mean + sum) | **2.00 ms** | 13.2 ms | 12.9 ms | 55.9 ms | 120 ms |
+| Cold End-to-End Wall Time | **64.6 ms** | 556 ms | 311 ms | 440 ms | 1,304 ms |
+| Peak Process RSS | **78.3 MiB** | 357.3 MiB | 258.4 MiB | 244.0 MiB | 423.4 MiB |
 
 See [benchmarks/README.md](./benchmarks/README.md) for full provenance, [docs/COMPARISON.md](./docs/COMPARISON.md) for the complete feature matrix and migration guide, and [data.uplang.dev/benchmarks](https://data.uplang.dev/benchmarks) for the live benchmark dashboard.
 

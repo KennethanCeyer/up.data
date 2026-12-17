@@ -56,7 +56,7 @@ const WORKLOADS = [
     title: "Binary / Columnar Read",
     shortTitle: "Columnar Read (.updf / Parquet)",
     unit: "ms",
-    note: "up.data reads CRC32-verified zlib .updf; Pandas, Polars, DuckDB, and Dask read Snappy Parquet."
+    note: "up.data reads xxhash64-verified striped LZ4 columnar .updf; Pandas, Polars, DuckDB, and Dask read Snappy Parquet."
   },
   {
     id: "filter_groupby",
@@ -287,7 +287,7 @@ ${runLine}
 ${tableRows.join("\n")}
 
 Notes:
-- **Columnar Binary Read**: \`up.data\` reads its native CRC32-verified zlib \`.updf\` container; Pandas, Polars, DuckDB, and Dask read Snappy-compressed Apache Parquet.
+- **Columnar Binary Read**: \`up.data\` reads its native xxhash64-verified striped LZ4 columnar \`.updf\` container (with backward-compatible v1 zlib decode); Pandas, Polars, DuckDB, and Dask read Snappy-compressed Apache Parquet.
 - **Output Parity**: Every run verifies identical row counts, filtered group counts, filtered revenue totals, multi-key sort leading row, join row counts and dimension totals, and 20-step rolling window sums across all 5 engines.
 
 ## Reproduce on Isolated GCP \`n2-standard-8\`
