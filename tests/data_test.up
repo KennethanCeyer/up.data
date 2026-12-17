@@ -534,3 +534,69 @@ test "pandas and dask parity: missing fills, windows, binning, multi-groupby, as
     assert(abs(gbPar.col("rev").atFloat(0) - 320.0) < 1e-9)
 }
 
+test "high-throughput sorting, dictionary argsort, and CRLF csv fast paths" {
+    # Integer argsort ascending & descending with nulls
+    iVals = [30, 10, 0, 20, 0, 10]
+    iValid = [true, true, false, true, false, true]
+    si = Series("k", DTYPE_INT, List<float>(), iVals, List<str>(), List<bool>(), iValid)
+    ordAsc = si.argsort(true)
+    assertEq(ordAsc[0], 1)
+    assertEq(ordAsc[1], 5)
+    assertEq(ordAsc[2], 3)
+    assertEq(ordAsc[3], 0)
+    ordDesc = si.argsort(false)
+    assertEq(ordDesc[0], 0)
+    assertEq(ordDesc[1], 3)
+
+    # Low-cardinality string argsort (>64 rows) with nulls (dictionary rank path)
+    n = 80
+    cats = ["west", "east", "north", "south"]
+    sVals = listFill(n, "")
+    sValid = listFill(n, true)
+    rVals = listFill(n, 0.0)
+    for i in range(n) {
+        if i == 10 || i == 25 {
+            sValid[i] = false
+        } else {
+            sVals[i] = cats[i % 4]
+        }
+        rVals[i] = float((i * 17) % 50)
+    }
+    dfLarge = dfFromSeries([
+        seriesNullableStr("region", sVals, sValid),
+        seriesFloat("rev", rVals)
+    ])
+    sortedMulti = dfLarge.sortByMulti(["region", "rev"], [true, false])
+    assertEq(sortedMulti.nrows(), n)
+    assertEq(sortedMulti.col("region").atStr(0), "east")
+    assert(!sortedMulti.col("region").valid[n - 1])
+    sortedOne = dfLarge.sortByMulti(["region"], [false])
+    assertEq(sortedOne.col("region").atStr(0), "west")
+    assertEq(dfLarge.sortByMulti(List<str>(), List<bool>()).nrows(), n)
+
+    # CRLF CSV, leading/trailing spaces, null sentinels, and interning
+    crlfCsv = "id,flag,label,val\r\n1,true, alpha ,10.5\r\n2,false,beta,NA\r\n3,true,alpha,20.0\r\n4,false, null ,30.5\r\n"
+    parsed = parseCsv(crlfCsv)
+    assertEq(parsed.nrows(), 4)
+    assertEq(parsed.col("id").atInt(0), 1)
+    assert(parsed.col("flag").atBool(0))
+    assert(!parsed.col("val").valid[1])
+    assert(!parsed.col("label").valid[3])
+    assert(dataIsNullToken("  "))
+    assert(dataIsNullToken(" None "))
+    assert(!dataIsNullToken(" value "))
+    assert(!dataIsNullToken("42"))
+    assertEq(dataFastTrim(""), "")
+
+    # Single-row / empty sort and GroupBy.std with integer key
+    oneRow = dfLarge.head(1)
+    assertEq(oneRow.sortByMulti(["region", "rev"], [true, false]).nrows(), 1)
+    assertEq(oneRow.col("rev").argsort(true)[0], 0)
+    gbInt = dfGroupBy(parsed, "id")
+    assertEq(gbInt.std("val").nrows(), 4)
+    # Cover integer argsort with all-null tie and bool argsort
+    bOrd = parsed.col("flag").argsort(true)
+    assertEq(len(bOrd), 4)
+}
+
+

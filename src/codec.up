@@ -7,13 +7,25 @@ import compress
 import series
 import dataframe
 
-## Check whether a trimmed cell token represents a missing/null value.
+## Check whether a raw cell token represents a missing/null value.
 ##
 ## @param tok Raw cell string.
 ## @return True when empty or a recognized null sentinel.
 func dataIsNullToken(tok: str) -> bool {
+    n = len(tok)
+    if n == 0 { return true }
+    b0 = tok.byteAt(0)
+    bLast = tok.byteAt(n - 1)
+    if b0 > 32 && bLast > 32 {
+        if (b0 >= 48 && b0 <= 57) || b0 == 45 || b0 == 43 || b0 == 46 { return false }
+        if b0 != 110 && b0 != 78 { return false }
+        low = tok.toLower()
+        return low == "null" || low == "na" || low == "nan" || low == "none"
+    }
     t = tok.trim()
     if len(t) == 0 { return true }
+    c0 = t.byteAt(0)
+    if c0 != 110 && c0 != 78 { return false }
     low = t.toLower()
     return low == "null" || low == "na" || low == "nan" || low == "none"
 }
@@ -130,6 +142,17 @@ func parseDelimitedLine(line: str, sep: str) -> List<str> {
     return out
 }
 
+## Trim surrounding ASCII whitespace only when leading or trailing whitespace is present.
+##
+## @param s Input string.
+## @return Trimmed string (returns input unchanged when no outer whitespace exists).
+func dataFastTrim(s: str) -> str {
+    n = len(s)
+    if n == 0 { return s }
+    if s.byteAt(0) > 32 && s.byteAt(n - 1) > 32 { return s }
+    return s.trim()
+}
+
 ## Infer the narrowest dtype for a column of raw cell strings and build a typed Series.
 ##
 ## @param name Column header name.
@@ -143,14 +166,21 @@ func buildInferredSeries(name: str, cells: List<str>) -> Series {
     allFloat = true
     nonNull = 0
     for i in range(n) {
-        t = cells[i].trim()
+        t = dataFastTrim(cells[i])
         if !dataIsNullToken(t) {
             valid[i] = true
             nonNull += 1
-            low = t.toLower()
-            if low != "true" && low != "false" { allBool = false }
-            if !dataLooksInt(t) { allInt = false }
-            if !dataLooksFloat(t) { allFloat = false }
+            if allBool {
+                b0 = t.byteAt(0)
+                if b0 != 116 && b0 != 84 && b0 != 102 && b0 != 70 {
+                    allBool = false
+                } else {
+                    low = t.toLower()
+                    if low != "true" && low != "false" { allBool = false }
+                }
+            }
+            if allInt && !dataLooksInt(t) { allInt = false }
+            if allFloat && !dataLooksFloat(t) { allFloat = false }
         }
     }
     if nonNull == 0 {
@@ -159,27 +189,43 @@ func buildInferredSeries(name: str, cells: List<str>) -> Series {
     if allBool {
         bv = listFill(n, false)
         for i in range(n) {
-            if valid[i] { bv[i] = cells[i].trim().toLower() == "true" }
+            if valid[i] { bv[i] = dataFastTrim(cells[i]).toLower() == "true" }
         }
         return Series(name, DTYPE_BOOL, List<float>(), List<int>(), List<str>(), bv, valid)
     }
     if allInt {
         iv = listFill(n, 0)
         for i in range(n) {
-            if valid[i] { iv[i] = cells[i].trim().toInt() }
+            if valid[i] { iv[i] = dataFastTrim(cells[i]).toInt() }
         }
         return Series(name, DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), valid)
     }
     if allFloat {
         fv = listFill(n, 0.0)
         for i in range(n) {
-            if valid[i] { fv[i] = cells[i].trim().toFloat() }
+            if valid[i] { fv[i] = dataFastTrim(cells[i]).toFloat() }
         }
         return Series(name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), valid)
     }
     sv = listFill(n, "")
+    internIdx = Map<str, int>()
+    pool = List<str>()
     for i in range(n) {
-        if valid[i] { sv[i] = cells[i] }
+        if valid[i] {
+            s = cells[i]
+            if internIdx.has(s) {
+                sv[i] = pool[internIdx.get(s)]
+            } else {
+                uid = len(pool)
+                if uid < 4096 {
+                    internIdx.set(s, uid)
+                    pool.push(s)
+                    sv[i] = pool[uid]
+                } else {
+                    sv[i] = s
+                }
+            }
+        }
     }
     return Series(name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), valid)
 }
@@ -193,8 +239,15 @@ func parseDelimited(text: str, sep: str) -> DataFrame {
     rawLines = text.split("\n")
     lines = List<str>()
     for i in range(len(rawLines)) {
-        ln = rawLines[i].replace("\r", "")
-        if len(ln.trim()) > 0 { lines.push(ln) }
+        ln = rawLines[i]
+        lnLen = len(ln)
+        if lnLen > 0 && ln.byteAt(lnLen - 1) == 13 {
+            sb = StrBuf()
+            if lnLen > 1 { sb.append(ln.readN(0, lnLen - 1)) }
+            ln = sb.str()
+            lnLen -= 1
+        }
+        if lnLen > 0 && len(dataFastTrim(ln)) > 0 { lines.push(ln) }
     }
     if len(lines) == 0 { return dfEmpty() }
     headers = parseDelimitedLine(lines[0], sep)
@@ -202,13 +255,14 @@ func parseDelimited(text: str, sep: str) -> DataFrame {
     nr = len(lines) - 1
     colCells = List<List<str>>()
     for c in range(nc) {
-        headers[c] = headers[c].trim()
+        headers[c] = dataFastTrim(headers[c])
         colCells.push(listFill(nr, ""))
     }
     for r in range(nr) {
         fields = parseDelimitedLine(lines[r + 1], sep)
+        nf = len(fields)
         for c in range(nc) {
-            if c < len(fields) { colCells[c][r] = fields[c] }
+            if c < nf { colCells[c][r] = fields[c] }
         }
     }
     cols = List<Series>()

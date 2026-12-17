@@ -1,53 +1,113 @@
-# Reproducible native benchmark for up.data (-O3) against pandas, dask, and polars
+# Reproducible native benchmark for up.data (-O3) against Pandas, Polars, DuckDB, and Dask.
+# Modes via env UPDATA_BENCH_MODE:
+#   "prep"  - generate compressed .updf binary fixture from CSV (outside timed runs)
+#   "run"   - execute full benchmark suite and emit UPDATA_JSON=...
 
 import file
+import os
 import time
 import mod
 
-func main() {
-    csvPath = "/tmp/updata_bench_50k.csv"
-    dimPath = "/tmp/updata_bench_dim.csv"
+## Read a .updf file inside its own scope so ARC releases it immediately before the CSV pipeline.
+func benchUpdfRead(updfPath: str) -> List<float> {
+    t0 = time.nowMs()
+    df = readUpdf(updfPath)
+    t1 = time.nowMs()
+    return [float(t1 - t0), float(df.nrows())]
+}
 
-    # 1. CSV Parse + Type Inference
+func main() {
+    csvPath = os.env("UPDATA_BENCH_CSV")
+    if len(csvPath) == 0 { csvPath = "/tmp/updata_bench_facts.csv" }
+    dimPath = os.env("UPDATA_BENCH_DIM")
+    if len(dimPath) == 0 { dimPath = "/tmp/updata_bench_dim.csv" }
+    updfPath = os.env("UPDATA_BENCH_UPDF")
+    if len(updfPath) == 0 { updfPath = "/tmp/updata_bench_facts.updf" }
+    mode = os.env("UPDATA_BENCH_MODE")
+
+    if mode == "prep" {
+        dfPrep = readCsv(csvPath)
+        writeUpdf(updfPath, dfPrep)
+        print("UPDATA_PREP_OK=" + str(dfPrep.nrows()))
+        return
+    }
+
+    # 1. Binary Columnar Read (.updf CRC32 + zlib) in isolated ARC scope
+    updfRes = benchUpdfRead(updfPath)
+    columnarReadMs = updfRes[0]
+    updfRows = int(updfRes[1])
+
+    # 2. CSV Parse + Automatic Type Inference
     t0 = time.nowMs()
     df = readCsv(csvPath)
     t1 = time.nowMs()
-    parseMs = float(t1 - t0)
+    csvParseMs = float(t1 - t0)
 
     dim = readCsv(dimPath)
 
-    # 2. Filter + Sort
+    # 3. Filter (revenue > 250.0) + GroupBy Aggregation (6 metrics: count, sum, mean, min, max, std)
     t2 = time.nowMs()
-    filtered = df.filterGt("revenue", 250.0).sortBy("revenue", false)
+    filtered = df.filterGt("revenue", 250.0)
+    gb = dfGroupBy(filtered, "region")
+    gCnt = gb.count()
+    gSum = gb.sum("revenue")
+    gMean = gb.mean("revenue")
+    gMin = gb.min("revenue")
+    gMax = gb.max("revenue")
+    gStd = gb.std("revenue")
     t3 = time.nowMs()
-    filterSortMs = float(t3 - t2)
+    filterGroupbyMs = float(t3 - t2)
 
-    # 3. GroupBy Summary
+    # 4. Multi-key Sort (region ASC, revenue DESC)
     t4 = time.nowMs()
-    grouped = dfGroupBy(df, "region").summary("revenue")
+    sorted = df.sortByMulti(["region", "revenue"], [true, false])
     t5 = time.nowMs()
-    groupbyMs = float(t5 - t4)
+    multikeySortMs = float(t5 - t4)
 
-    # 4. Hash Inner Join
+    # 5. Hash Inner Join (facts x dim on store_id)
     t6 = time.nowMs()
     joined = dfJoin(df, dim, "store_id", "inner")
     t7 = time.nowMs()
-    joinMs = float(t7 - t6)
+    hashJoinMs = float(t7 - t6)
 
-    # 5. Rolling Mean (window 20) + 4-thread Parallel Sum
+    # 6. Rolling / Window Stats (20-row trailing rolling mean + rolling sum)
     t8 = time.nowMs()
-    roll = df.col("revenue").rollingMean(20)
-    parSum = df.sumPar("revenue", 4)
+    rMean = df.col("revenue").rollingMean(20)
+    rSum = df.col("revenue").rollingSum(20)
     t9 = time.nowMs()
-    rollingParMs = float(t9 - t8)
+    rollingWindowMs = float(t9 - t8)
 
-    # Guard against dead-code elimination
-    check = filtered.nrows() + grouped.nrows() + joined.nrows() + roll.len() + int(parSum > 0.0)
+    # Strict output parity verification fields (prevents dead-code elimination)
+    filteredRows = int(gCnt.col("count").sum())
+    filteredGroups = gCnt.nrows()
+    filteredRevSum = gSum.col("revenue").sum()
+    sortFirstRegion = sorted.col("region").atStr(0)
+    sortFirstRev = sorted.col("revenue").atFloat(0)
+    joinedRows = joined.nrows()
+    joinedMgrSum = joined.col("manager_score").sum()
+    rollingMeanSum = rMean.sum()
+    rollingSumSum = rSum.sum()
+    # Keep mean/min/max/std live
+    aggGuard = gMean.nrows() + gMin.nrows() + gMax.nrows() + gStd.nrows()
+
     print("UPDATA_JSON={\"rows\":" + str(df.nrows()) +
-        ",\"csv_parse_ms\":" + dataFormatFloat(parseMs, 2) +
-        ",\"filter_sort_ms\":" + dataFormatFloat(filterSortMs, 2) +
-        ",\"groupby_ms\":" + dataFormatFloat(groupbyMs, 2) +
-        ",\"join_ms\":" + dataFormatFloat(joinMs, 2) +
-        ",\"rolling_par_ms\":" + dataFormatFloat(rollingParMs, 2) +
-        ",\"check\":" + str(check) + "}")
+        ",\"updf_rows\":" + str(updfRows) +
+        ",\"csv_parse_ms\":" + dataFormatFloat(csvParseMs, 2) +
+        ",\"columnar_read_ms\":" + dataFormatFloat(columnarReadMs, 2) +
+        ",\"filter_groupby_ms\":" + dataFormatFloat(filterGroupbyMs, 2) +
+        ",\"multikey_sort_ms\":" + dataFormatFloat(multikeySortMs, 2) +
+        ",\"hash_join_ms\":" + dataFormatFloat(hashJoinMs, 2) +
+        ",\"rolling_window_ms\":" + dataFormatFloat(rollingWindowMs, 2) +
+        ",\"parity\":{\"rows\":" + str(df.nrows()) +
+        ",\"columnar_rows\":" + str(updfRows) +
+        ",\"filtered_groups\":" + str(filteredGroups) +
+        ",\"filtered_rows\":" + str(filteredRows) +
+        ",\"filtered_revenue_sum\":" + dataFormatFloat(filteredRevSum, 2) +
+        ",\"sort_first_region\":\"" + sortFirstRegion + "\"" +
+        ",\"sort_first_revenue\":" + dataFormatFloat(sortFirstRev, 2) +
+        ",\"joined_rows\":" + str(joinedRows) +
+        ",\"joined_mgr_sum\":" + dataFormatFloat(joinedMgrSum, 2) +
+        ",\"rolling_mean_sum\":" + dataFormatFloat(rollingMeanSum, 2) +
+        ",\"rolling_sum_sum\":" + dataFormatFloat(rollingSumSum, 2) +
+        ",\"agg_guard\":" + str(aggGuard) + "}}")
 }

@@ -22,9 +22,11 @@ class GroupBy {
         this.groupRows = List<List<int>>()
         kc = df.col(keyCol)
         gMap = Map<str, int>()
+        isStr = kc.dtype == DTYPE_STR
         for i in range(kc.len()) {
             if kc.valid[i] {
-                k = kc.atStr(i)
+                k = ""
+                if isStr { k = kc.svals[i] } else { k = kc.atStr(i) }
                 if !gMap.has(k) {
                     gMap.set(k, len(this.groupKeys))
                     this.groupKeys.push(k)
@@ -162,8 +164,28 @@ class GroupBy {
         ng = len(this.groupKeys)
         out = listFill(ng, 0.0)
         for g in range(ng) {
-            sub = vc.take(this.groupRows[g])
-            out[g] = sub.std()
+            rows = this.groupRows[g]
+            acc = 0.0
+            cnt = 0
+            for i in range(len(rows)) {
+                r = rows[i]
+                if vc.valid[r] {
+                    acc += vc.atFloat(r)
+                    cnt += 1
+                }
+            }
+            if cnt >= 2 {
+                mean = acc / float(cnt)
+                sq = 0.0
+                for i in range(len(rows)) {
+                    r = rows[i]
+                    if vc.valid[r] {
+                        d = vc.atFloat(r) - mean
+                        sq += d * d
+                    }
+                }
+                out[g] = math.sqrt(sq / float(cnt - 1))
+            }
         }
         return DataFrame([seriesStr(this.keyCol, this.groupKeys), seriesFloat(valCol, out)])
     }

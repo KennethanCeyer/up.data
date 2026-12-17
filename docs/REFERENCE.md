@@ -1,17 +1,17 @@
 # up.data API Reference
 
-Complete API reference for `up.data` covering 251 exported symbols across 8 modules.
+Complete API reference for `up.data` covering 254 exported symbols across 8 modules.
 
 ## Modules
 
 | Module | Source | Symbols | Description |
 | --- | --- | ---: | --- |
 | [Package Entry Point](#mod) | `src/mod.up` | 1 | Unified re-export of all up.data subsystems and package version metadata. |
-| [Typed Series](#series) | `src/series.up` | 100 | Columnar vectors with null masks, arithmetic, statistics, string ops, rolling windows, and sorting. |
+| [Typed Series](#series) | `src/series.up` | 102 | Columnar vectors with null masks, arithmetic, statistics, string ops, rolling windows, and sorting. |
 | [DataFrame](#dataframe) | `src/dataframe.up` | 55 | Tabular container supporting selection, filtering, sorting, melting, pivoting, correlation, and parallel upflow reductions. |
 | [GroupBy Aggregations](#groupby) | `src/groupby.up` | 17 | Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, and multi-metric summary). |
 | [Relational Hash Joins](#join) | `src/join.up` | 3 | Inner, left, right, outer, semi, anti, and cross joins with automatic column collision suffixes. |
-| [CSV, TSV, JSON, JSONL, and .updf I/O](#codec) | `src/codec.up` | 29 | RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files. |
+| [CSV, TSV, JSON, JSONL, and .updf I/O](#codec) | `src/codec.up` | 30 | RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files. |
 | [Lazy Query Planner and Partitioned Frames](#lazy) | `src/lazy.up` | 42 | Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame parallel reductions via upflow. |
 | [Terminal & upnote Display](#terminal) | `src/terminal.up` | 4 | Unicode box-drawing terminal table renderer and upnote structured MIME serializer. |
 
@@ -123,13 +123,43 @@ Parameters:
 
 Returns: Negative if a < b, 0 if equal, positive if a > b.
 
+### `dataArgsortInt`
+
+```up
+func dataArgsortInt(vals: List<int>, valid: List<bool>, ascending: bool) -> List<int>
+```
+
+In-place mergesort of row indices using integer keys and null-last ordering.
+
+Parameters:
+- `vals`: Integer sort keys.
+- `valid`: Validity mask aligned with vals.
+- `ascending`: Sort ascending when true, descending when false.
+
+Returns: Permutation list of row indices.
+
+### `dataArgsortStrDirect`
+
+```up
+func dataArgsortStrDirect(vals: List<str>, valid: List<bool>, ascending: bool) -> List<int>
+```
+
+Direct in-place mergesort of row indices using string keys and null-last ordering.
+
+Parameters:
+- `vals`: String sort keys.
+- `valid`: Validity mask aligned with vals.
+- `ascending`: Sort ascending when true, descending when false.
+
+Returns: Permutation list of row indices.
+
 ### `dataArgsortStr`
 
 ```up
 func dataArgsortStr(vals: List<str>, valid: List<bool>, ascending: bool) -> List<int>
 ```
 
-In-place mergesort of row indices using string keys and null-last ordering.
+In-place mergesort of row indices using string keys and null-last ordering (uses dictionary rank acceleration for low-cardinality columns).
 
 Parameters:
 - `vals`: String sort keys.
@@ -2268,7 +2298,7 @@ RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib
 func dataIsNullToken(tok: str) -> bool
 ```
 
-Check whether a trimmed cell token represents a missing/null value.
+Check whether a raw cell token represents a missing/null value.
 
 Parameters:
 - `tok`: Raw cell string.
@@ -2314,6 +2344,19 @@ Parameters:
 - `sep`: Field delimiter character (for example "," or "\t").
 
 Returns: List of unescaped field strings.
+
+### `dataFastTrim`
+
+```up
+func dataFastTrim(s: str) -> str
+```
+
+Trim surrounding ASCII whitespace only when leading or trailing whitespace is present.
+
+Parameters:
+- `s`: Input string.
+
+Returns: Trimmed string (returns input unchanged when no outer whitespace exists).
 
 ### `buildInferredSeries`
 

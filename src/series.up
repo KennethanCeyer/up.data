@@ -140,13 +140,82 @@ func dataStrCmp(a: str, b: str) -> int {
     return na - nb
 }
 
-## In-place mergesort of row indices using string keys and null-last ordering.
+## In-place mergesort of row indices using integer keys and null-last ordering.
+##
+## @param vals Integer sort keys.
+## @param valid Validity mask aligned with vals.
+## @param ascending Sort ascending when true, descending when false.
+## @return Permutation list of row indices.
+func dataArgsortInt(vals: List<int>, valid: List<bool>, ascending: bool) -> List<int> {
+    n = len(vals)
+    idx = listFill(n, 0)
+    for i in range(n) { idx[i] = i }
+    if n <= 1 { return idx }
+    buf = listFill(n, 0)
+    width = 1
+    while width < n {
+        left = 0
+        while left < n {
+            mid = left + width
+            if mid > n { mid = n }
+            right = left + width * 2
+            if right > n { right = n }
+            i = left
+            j = mid
+            k = left
+            while i < mid && j < right {
+                ai = idx[i]
+                bi = idx[j]
+                takeLeft = true
+                va = valid[ai]
+                vb = valid[bi]
+                if !va && vb {
+                    takeLeft = false
+                } else if va && !vb {
+                    takeLeft = true
+                } else if !va && !vb {
+                    takeLeft = ai <= bi
+                } else {
+                    if ascending {
+                        takeLeft = vals[ai] <= vals[bi]
+                    } else {
+                        takeLeft = vals[ai] >= vals[bi]
+                    }
+                }
+                if takeLeft {
+                    buf[k] = ai
+                    i += 1
+                } else {
+                    buf[k] = bi
+                    j += 1
+                }
+                k += 1
+            }
+            while i < mid {
+                buf[k] = idx[i]
+                i += 1
+                k += 1
+            }
+            while j < right {
+                buf[k] = idx[j]
+                j += 1
+                k += 1
+            }
+            left += width * 2
+        }
+        for p in range(n) { idx[p] = buf[p] }
+        width *= 2
+    }
+    return idx
+}
+
+## Direct in-place mergesort of row indices using string keys and null-last ordering.
 ##
 ## @param vals String sort keys.
 ## @param valid Validity mask aligned with vals.
 ## @param ascending Sort ascending when true, descending when false.
 ## @return Permutation list of row indices.
-func dataArgsortStr(vals: List<str>, valid: List<bool>, ascending: bool) -> List<int> {
+func dataArgsortStrDirect(vals: List<str>, valid: List<bool>, ascending: bool) -> List<int> {
     n = len(vals)
     idx = listFill(n, 0)
     for i in range(n) { idx[i] = i }
@@ -208,6 +277,56 @@ func dataArgsortStr(vals: List<str>, valid: List<bool>, ascending: bool) -> List
         width *= 2
     }
     return idx
+}
+
+## In-place mergesort of row indices using string keys and null-last ordering (uses dictionary rank acceleration for low-cardinality columns).
+##
+## @param vals String sort keys.
+## @param valid Validity mask aligned with vals.
+## @param ascending Sort ascending when true, descending when false.
+## @return Permutation list of row indices.
+func dataArgsortStr(vals: List<str>, valid: List<bool>, ascending: bool) -> List<int> {
+    n = len(vals)
+    if n <= 64 {
+        return dataArgsortStrDirect(vals, valid, ascending)
+    }
+    uniq = List<str>()
+    idMap = Map<str, int>()
+    codes = listFill(n, 0)
+    dictCap = 4096
+    tooMany = false
+    for i in range(n) {
+        if valid[i] {
+            s = vals[i]
+            if idMap.has(s) {
+                codes[i] = idMap.get(s)
+            } else {
+                uid = len(uniq)
+                if uid >= dictCap {
+                    tooMany = true
+                    break
+                }
+                idMap.set(s, uid)
+                uniq.push(s)
+                codes[i] = uid
+            }
+        }
+    }
+    if tooMany {
+        return dataArgsortStrDirect(vals, valid, ascending)
+    }
+    u = len(uniq)
+    uValid = listFill(u, true)
+    uOrder = dataArgsortStrDirect(uniq, uValid, true)
+    rankByUid = listFill(u, 0)
+    for r in range(u) {
+        rankByUid[uOrder[r]] = r
+    }
+    ranks = listFill(n, 0)
+    for i in range(n) {
+        if valid[i] { ranks[i] = rankByUid[codes[i]] }
+    }
+    return dataArgsortInt(ranks, valid, ascending)
 }
 
 ## Summary statistics container produced by Series.describe.
@@ -1100,6 +1219,12 @@ class Series {
     func argsort(ascending: bool) -> List<int> {
         if this.dtype == DTYPE_STR {
             return dataArgsortStr(this.svals, this.valid, ascending)
+        }
+        if this.dtype == DTYPE_INT {
+            return dataArgsortInt(this.ivals, this.valid, ascending)
+        }
+        if this.dtype == DTYPE_FLOAT {
+            return dataArgsortFloat(this.fvals, this.valid, ascending)
         }
         fv = this.toFloatList()
         return dataArgsortFloat(fv, this.valid, ascending)

@@ -394,16 +394,29 @@ class DataFrame {
     ## @param ascendingList Per-column ascending flags (defaults to ascending when shorter than colNames).
     ## @return Multi-key sorted DataFrame.
     func sortByMulti(colNames: List<str>, ascendingList: List<bool>) -> DataFrame {
-        if len(colNames) == 0 { return this }
-        cur = this
-        k = len(colNames) - 1
+        nKeys = len(colNames)
+        if nKeys == 0 { return this }
+        if nKeys == 1 {
+            asc0 = true
+            if len(ascendingList) > 0 { asc0 = ascendingList[0] }
+            return this.sortBy(colNames[0], asc0)
+        }
+        n = this.nrows()
+        if n <= 1 { return this }
+        perm = listFill(n, 0)
+        for i in range(n) { perm[i] = i }
+        k = nKeys - 1
         while k >= 0 {
             asc = true
             if k < len(ascendingList) { asc = ascendingList[k] }
-            cur = cur.sortBy(colNames[k], asc)
+            keyCol = this.col(colNames[k]).take(perm)
+            step = keyCol.argsort(asc)
+            nextPerm = listFill(n, 0)
+            for i in range(n) { nextPerm[i] = perm[step[i]] }
+            perm = nextPerm
             k -= 1
         }
-        return cur
+        return this.take(perm)
     }
 
     ## Deterministically draw up to k rows without replacement using a seeded linear congruential generator.
