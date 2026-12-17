@@ -1,0 +1,127 @@
+// Structured documentation chapters for data.uplang.dev (up.data).
+
+export const DOC_GROUPS = [
+    "Getting Started",
+    "Core Structures",
+    "Queries & I/O"
+]
+
+export const DOC_CHAPTERS = [
+    {
+        slug: "quick-start",
+        group: "Getting Started",
+        title: "Quick Start",
+        subtitle: "Install up.data via upkg and run your first DataFrame pipeline",
+        description: "Add `up.data` to any `up` project and run native columnar DataFrame filtering, sorting, and aggregations.",
+        sections: [
+            {
+                id: "install",
+                heading: "Installation",
+                body: "Install `up.data` directly from `upkg.uplang.dev` using `up pkg`.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `up pkg add up.data
+up pkg install`
+            },
+            {
+                id: "first-frame",
+                heading: "Your First DataFrame Pipeline",
+                body: "Read a CSV file, build a deferred `LazyFrame` query plan, summarize by region, and execute multi-threaded aggregations.",
+                codeTitle: "sales.up",
+                codeLang: "up",
+                code: `import { dfGroupBy, dfPartition, readCsv, renderTerminalTable, scanFrame } from up.data
+
+func main() {
+    df = readCsv("sales.csv")
+    plan = scanFrame(df).filterGt("revenue", 100.0).sortBy("revenue", false)
+    summary = dfGroupBy(plan.collect(), "region").summary("revenue")
+    print(renderTerminalTable(summary, 10, true))
+    print("4 thread total:", dfPartition(df, 4).sumPar("revenue"))
+}`
+            }
+        ]
+    },
+    {
+        slug: "series",
+        group: "Core Structures",
+        title: "Typed Series",
+        subtitle: "f64, i64, str, and bool columns with null masks and windows",
+        description: "Work with typed columnar vectors featuring null-aware imputation, O(n) rolling windows, ranking, z-scores, and binning.",
+        sections: [
+            {
+                id: "null-imputation",
+                heading: "Null Masks & Imputation",
+                body: "Every `Series` stores a compact validity bitmap alongside contiguous `f64`, `i64`, `str`, or `bool` buffers, supporting `dropna`, `fillna`, `ffill`, `bfill`, and linear `interpolate`."
+            },
+            {
+                id: "rolling-windows",
+                heading: "O(n) Rolling Windows & Transforms",
+                body: "Compute rolling sums, means, standard deviations, EWMA, `rank`, `zscore`, `cut`, and `qcut` in linear time with zero Python interpreter overhead."
+            }
+        ]
+    },
+    {
+        slug: "groupby-joins",
+        group: "Core Structures",
+        title: "GroupBy & Joins",
+        subtitle: "Multi-key aggregations, pivoting, 7 hash joins, and as-of joins",
+        description: "Aggregate tabular datasets with single or multi-key `GroupBy`, reshape with `pivot`/`crosstab`/`explode`, and combine tables with 7 relational joins.",
+        sections: [
+            {
+                id: "groupby",
+                heading: "GroupBy Aggregations",
+                body: "Group by one or more key columns and compute vectorized `sum`, `mean`, `min`, `max`, `count`, `std`, and full `summary` reports."
+            },
+            {
+                id: "relational-joins",
+                heading: "Relational & As-Of Joins",
+                body: "Supports inner, left, right, outer, semi, anti, and cross hash joins alongside time-series `asof` joins."
+            }
+        ]
+    },
+    {
+        slug: "lazy-parallel",
+        group: "Queries & I/O",
+        title: "Lazy Plans & Parallel Shards",
+        subtitle: "LazyFrame predicate pushdown and PartitionedFrame over upflow",
+        description: "Optimize multi-stage queries with `LazyFrame` predicate pushdown and scale reductions across CPU cores with `PartitionedFrame`.",
+        sections: [
+            {
+                id: "lazyframe",
+                heading: "LazyFrame Query Planner",
+                body: "Wrap any DataFrame with `scanFrame(df)` to defer execution, inspect plans with `.explain()`, and apply predicate pushdown before `.collect()`."
+            },
+            {
+                id: "partitioned-frame",
+                heading: "PartitionedFrame Parallel Execution",
+                body: "Shard large tables across worker threads via `dfPartition(df, threads)` over `upflow` for linear multi-core reductions."
+            }
+        ]
+    },
+    {
+        slug: "io-formats",
+        group: "Queries & I/O",
+        title: "File I/O (.csv, .jsonl, .updf)",
+        subtitle: "RFC 4180 CSV/TSV, JSON/JSONL, and CRC32-verified .updf containers",
+        description: "Read and write tabular datasets across CSV, TSV, JSON, JSONL, and native zlib-compressed `.updf` binary containers.",
+        sections: [
+            {
+                id: "text-codecs",
+                heading: "CSV, TSV, JSON, and JSONL",
+                body: "Use `readCsv`, `writeCsv`, `readTsv`, `readJson`, and `readJsonl` with automatic column type inference and RFC 4180 quoting."
+            },
+            {
+                id: "updf-binary",
+                heading: "Native .updf Binary Format",
+                body: "Persist typed schemas and null bitmaps losslessly in CRC32-verified zlib-compressed `.updf` files for near-instant reload."
+            }
+        ]
+    }
+]
+
+export func findDocChapter(slug) {
+    for (let i = 0; i < DOC_CHAPTERS.length; i = i + 1) {
+        if DOC_CHAPTERS[i].slug === slug { return DOC_CHAPTERS[i] }
+    }
+    return DOC_CHAPTERS[0]
+}
