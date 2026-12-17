@@ -355,21 +355,21 @@ func csvCountLinesWorker(p: Ptr, start: int, end: int) -> int {
     return cnt
 }
 
-## Pack up to 8 bytes of a raw byte slice into a single int64 key for O(1) dictionary comparison.
+## Pack up to 8 bytes of a raw byte slice in little-endian order into a single int64 key matching readI64().
 ##
 ## @param p Raw byte buffer pointer.
 ## @param s Inclusive start offset.
 ## @param n Byte length (1..8).
-## @return Packed 64-bit key.
+## @return Packed little-endian 64-bit key.
 func csvPackKey64(p: Ptr, s: int, n: int) -> int {
     k = 0
     for i in range(n) {
-        k = (k << 8) | p.readU8(s + i)
+        k = k | (p.readU8(s + i) << (i * 8))
     }
     return k
 }
 
-## Compute a fast 64-bit hash for a string slice using its packed 8-byte prefix key64.
+## Compute a fast 64-bit hash for a string slice using its packed 8-byte little-endian prefix key64.
 ##
 ## @param key64 Packed first min(sLen, 8) bytes of the string.
 ## @return Mixed 64-bit hash value.
@@ -377,21 +377,53 @@ func csvHashKey64(key64: int) -> int {
     return (key64 * 7046029254386353131) >> 24
 }
 
-## Worker helper parsing an unquoted byte chunk [start, end) directly into pre-allocated typed column buffers using sentinel-terminated fast paths.
+## Worker helper copying one parsed chunk's typed column slabs into the final DataFrame column buffers.
+##
+## @param pSrcDesc Source chunk column descriptor array (nc * 24 bytes: [dtype:i64, srcPtr:Ptr, unused]).
+## @param pDstDesc Final column descriptor array (nc * 24 bytes: [dtype:i64, dstPtr:Ptr, unused]).
+## @param nc Column count.
+## @param rowOff Destination starting row offset.
+## @param rowCnt Number of rows parsed in this chunk.
+## @return Number of rows copied.
+func csvCopyChunkWorker(pSrcDesc: Ptr, pDstDesc: Ptr, nc: int, rowOff: int, rowCnt: int) -> int {
+    if rowCnt <= 0 { return 0 }
+    for col in range(nc) {
+        dBase = col * 24
+        dt = pDstDesc.readI64(dBase)
+        if dt < 0 { continue }
+        pSrc = pSrcDesc.readPtr(dBase + 8)
+        pDst = pDstDesc.readPtr(dBase + 8)
+        if dt == DTYPE_STR {
+            pDst.offset(rowOff).copyFrom(pSrc, rowCnt)
+        } else {
+            pDst.offset(rowOff * 8).copyFrom(pSrc, rowCnt * 8)
+        }
+    }
+    return rowCnt
+}
+
+## Worker helper parsing an unquoted byte chunk [start, end) directly into pre-allocated typed column buffers using 64-bit SWAR fast paths.
 ##
 ## @param p Raw CSV bytes pointer (guaranteed NUL-terminated at file end).
 ## @param start Inclusive chunk byte offset.
 ## @param end Exclusive chunk byte offset.
+## @param safeEnd8 Highest byte offset where readI64(pos) stays strictly inside the allocated buffer (totalLen - 8).
 ## @param sepByte Delimiter ASCII byte.
 ## @param nc Total column count.
 ## @param rowStart Starting output row index for this chunk.
+## @param rowLimit Exclusive maximum row index allowed in destination buffers (-1 for unlimited).
 ## @param pColDesc Contiguous column descriptor array (nc * 24 bytes: [dtype:i64, dstPtr:Ptr, dTab:Ptr]).
 ## @param dictMask Hash table mask (cap - 1, where each slot is 32 bytes: [off:i64, len:i64, code:i64, key64:i64]).
-## @return Number of rows parsed, or negative error code (-1=null/parse fail, -2=unseen dict string).
-func csvParseChunkWorker(p: Ptr, start: int, end: int, sepByte: int, nc: int, rowStart: int, pColDesc: Ptr, dictMask: int) -> int {
+## @return Number of rows parsed, or negative error code (-1=null/parse fail, -2=unseen dict string, -3=capacity exceeded).
+func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: int, nc: int, rowStart: int, rowLimit: int, pColDesc: Ptr, dictMask: int) -> int {
     pos = start
     row = rowStart
     lastCol = nc - 1
+    m01 = 72340172838076673
+    m80 = -9187201950435737472
+    mSep = m01 * sepByte
+    mNl = 723401728380766730
+    mCr = 940422246894996749
     while pos < end {
         b0 = p.readU8(pos)
         if b0 == 10 || b0 == 13 {
@@ -411,6 +443,7 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, sepByte: int, nc: int, ro
                 continue
             }
         }
+        if rowLimit >= 0 && row >= rowLimit { return -3 }
 
         for col in range(nc) {
             dBase = col * 24
@@ -437,58 +470,73 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, sepByte: int, nc: int, ro
             dstPtr = pColDesc.readPtr(dBase + 8)
 
             if dt == DTYPE_INT {
-                ch = p.readU8(pos)
-                d0 = ch - 48
-                if d0 >= 0 && d0 <= 9 {
-                    val = d0
-                    pos += 1
-                    ch = p.readU8(pos)
-                    while ch >= 48 && ch <= 57 {
-                        val = val * 10 + (ch - 48)
-                        pos += 1
-                        ch = p.readU8(pos)
-                    }
-                    if col < lastCol {
-                        if ch == sepByte {
+                # 1-load 64-bit word integer fast path (parses 1..7 digit integers + delimiter from a single readI64)
+                if pos <= safeEnd8 {
+                    w = p.readI64(pos)
+                    ch = w & 255
+                    d0 = ch - 48
+                    if d0 >= 0 && d0 <= 9 {
+                        val = d0
+                        adv = 1
+                        w = w >> 8
+                        ch = w & 255
+                        while adv < 8 && ch >= 48 && ch <= 57 {
+                            val = val * 10 + (ch - 48)
+                            adv += 1
+                            w = w >> 8
+                            ch = w & 255
+                        }
+                        pos += adv
+                        if adv == 8 {
+                            ch = p.readU8(pos)
+                            while ch >= 48 && ch <= 57 {
+                                val = val * 10 + (ch - 48)
+                                pos += 1
+                                ch = p.readU8(pos)
+                            }
+                        }
+                        if col < lastCol {
+                            if ch == sepByte {
+                                pos += 1
+                                dstPtr.writeI64(row * 8, val)
+                                continue
+                            }
+                        } else if ch == 10 {
+                            pos += 1
+                            dstPtr.writeI64(row * 8, val)
+                            break
+                        } else if ch == 13 {
+                            pos += 1
+                            if pos < end && p.readU8(pos) == 10 { pos += 1 }
+                            dstPtr.writeI64(row * 8, val)
+                            break
+                        } else if ch == 0 {
+                            dstPtr.writeI64(row * 8, val)
+                            break
+                        }
+                        while ch == 32 || ch == 9 {
+                            pos += 1
+                            ch = p.readU8(pos)
+                        }
+                        if col < lastCol {
+                            if ch != sepByte { return -1 }
                             pos += 1
                             dstPtr.writeI64(row * 8, val)
                             continue
                         }
-                    } else if ch == 10 {
-                        pos += 1
-                        dstPtr.writeI64(row * 8, val)
-                        break
-                    } else if ch == 13 {
-                        pos += 1
-                        if pos < end && p.readU8(pos) == 10 { pos += 1 }
-                        dstPtr.writeI64(row * 8, val)
-                        break
-                    } else if ch == 0 {
+                        if ch == 10 { pos += 1 }
+                        else if ch == 13 {
+                            pos += 1
+                            if pos < end && p.readU8(pos) == 10 { pos += 1 }
+                        } else if ch != 0 {
+                            return -1
+                        }
                         dstPtr.writeI64(row * 8, val)
                         break
                     }
-                    # Trailing whitespace fallback
-                    while ch == 32 || ch == 9 {
-                        pos += 1
-                        ch = p.readU8(pos)
-                    }
-                    if col < lastCol {
-                        if ch != sepByte { return -1 }
-                        pos += 1
-                        dstPtr.writeI64(row * 8, val)
-                        continue
-                    }
-                    if ch == 10 { pos += 1 }
-                    else if ch == 13 {
-                        pos += 1
-                        if pos < end && p.readU8(pos) == 10 { pos += 1 }
-                    } else if ch != 0 {
-                        return -1
-                    }
-                    dstPtr.writeI64(row * 8, val)
-                    break
                 }
-                # Negative / leading-whitespace integer fallback
+                # Tail / negative / leading-whitespace integer fallback
+                ch = p.readU8(pos)
                 while ch == 32 || ch == 9 {
                     pos += 1
                     ch = p.readU8(pos)
@@ -531,66 +579,67 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, sepByte: int, nc: int, ro
                 }
             } else if dt == DTYPE_FLOAT {
                 fStart = pos
-                ch = p.readU8(pos)
-                d0 = ch - 48
-                if d0 >= 0 && d0 <= 9 {
-                    intPart = d0
-                    digits = 1
-                    pos += 1
-                    ch = p.readU8(pos)
-                    while ch >= 48 && ch <= 57 {
-                        intPart = intPart * 10 + (ch - 48)
-                        digits += 1
-                        pos += 1
-                        ch = p.readU8(pos)
-                    }
-                    fv = float(intPart)
-                    fastOk = digits <= 15
-                    if fastOk && ch == 46 {
-                        pos += 1
-                        ch = p.readU8(pos)
-                        fracPart = 0
-                        fracScale = 1
-                        while ch >= 48 && ch <= 57 {
-                            fracPart = fracPart * 10 + (ch - 48)
-                            fracScale *= 10
-                            digits += 1
-                            pos += 1
-                            ch = p.readU8(pos)
+                # 1-load 64-bit word decimal float fast path (parses up to 7-char decimals + delimiter from a single readI64)
+                if pos <= safeEnd8 {
+                    w = p.readI64(pos)
+                    ch = w & 255
+                    d0 = ch - 48
+                    if d0 >= 0 && d0 <= 9 {
+                        intPart = d0
+                        adv = 1
+                        w = w >> 8
+                        ch = w & 255
+                        while adv < 8 && ch >= 48 && ch <= 57 {
+                            intPart = intPart * 10 + (ch - 48)
+                            adv += 1
+                            w = w >> 8
+                            ch = w & 255
                         }
-                        if digits <= 15 {
-                            if fracScale > 1 {
-                                fv = float(intPart * fracScale + fracPart) / float(fracScale)
+                        fv = float(intPart)
+                        fastOk = adv < 8
+                        if fastOk && ch == 46 {
+                            adv += 1
+                            w = w >> 8
+                            ch = w & 255
+                            fracPart = 0
+                            fracScale = 1
+                            while adv < 8 && ch >= 48 && ch <= 57 {
+                                fracPart = fracPart * 10 + (ch - 48)
+                                fracScale *= 10
+                                adv += 1
+                                w = w >> 8
+                                ch = w & 255
                             }
-                        } else {
-                            fastOk = false
+                            if adv < 8 {
+                                if fracScale > 1 {
+                                    fv = float(intPart * fracScale + fracPart) / float(fracScale)
+                                }
+                            } else {
+                                fastOk = false
+                            }
                         }
-                    }
-                    if fastOk {
-                        if col < lastCol {
-                            if ch == sepByte {
-                                pos += 1
+                        if fastOk {
+                            if col < lastCol {
+                                if ch == sepByte {
+                                    pos += adv + 1
+                                    dstPtr.writeF64(row * 8, fv)
+                                    continue
+                                }
+                            } else if ch == 10 {
+                                pos += adv + 1
                                 dstPtr.writeF64(row * 8, fv)
-                                continue
+                                break
+                            } else if ch == 13 {
+                                pos += adv + 1
+                                if pos < end && p.readU8(pos) == 10 { pos += 1 }
+                                dstPtr.writeF64(row * 8, fv)
+                                break
                             }
-                        } else if ch == 10 {
-                            pos += 1
-                            dstPtr.writeF64(row * 8, fv)
-                            break
-                        } else if ch == 13 {
-                            pos += 1
-                            if pos < end && p.readU8(pos) == 10 { pos += 1 }
-                            dstPtr.writeF64(row * 8, fv)
-                            break
-                        } else if ch == 0 {
-                            dstPtr.writeF64(row * 8, fv)
-                            break
                         }
                     }
-                    # Reset to fStart for scientific notation / whitespace / >15 digits
-                    pos = fStart
                 }
-                # General float fallback (negative, scientific, whitespace, >15 digits)
+                # General float fallback (long decimals, negative, scientific, whitespace, EOF tail)
+                pos = fStart
                 ch = p.readU8(pos)
                 while ch == 32 || ch == 9 {
                     pos += 1
@@ -662,25 +711,87 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, sepByte: int, nc: int, ro
                 }
             } else if dt == DTYPE_STR {
                 fStart = pos
-                ch = p.readU8(pos)
+                dTab = pColDesc.readPtr(dBase + 16)
                 key64 = 0
                 sLen = 0
-                while ch != sepByte && ch > 13 {
-                    if sLen < 8 { key64 = (key64 << 8) | ch }
-                    sLen += 1
-                    pos += 1
+                ch = 0
+                if pos <= safeEnd8 {
+                    # 1-load 64-bit SWAR delimiter search + zero-loop key64 extraction
+                    w = p.readI64(pos)
+                    xs = w ^ mSep
+                    xn = w ^ mNl
+                    xr = w ^ mCr
+                    hit = (((xs - m01) & (-1 ^ xs)) | ((xn - m01) & (-1 ^ xn)) | ((xr - m01) & (-1 ^ xr))) & m80
+                    if hit != 0 {
+                        lowBit = hit & (0 - hit)
+                        mask = 0
+                        if lowBit < 0 {
+                            sLen = 7
+                            mask = 72057594037927935
+                            ch = (w >> 56) & 255
+                        } else {
+                            mask = (lowBit >> 7) - 1
+                            if lowBit <= 32768 {
+                                if lowBit == 128 { sLen = 0 } else { sLen = 1 }
+                            } else if lowBit <= 2147483648 {
+                                if lowBit == 8388608 { sLen = 2 } else { sLen = 3 }
+                            } else {
+                                if lowBit == 549755813888 { sLen = 4 }
+                                else if lowBit == 140737488355328 { sLen = 5 }
+                                else { sLen = 6 }
+                            }
+                            ch = (w >> (sLen * 8)) & 255
+                        }
+                        if sLen == 0 { return -1 }
+                        key64 = w & mask
+                        pos += sLen
+                        slot = ((key64 * 7046029254386353131) >> 24) & dictMask
+                        foundCode = -1
+                        while true {
+                            sOff = slot * 32
+                            slotCode = dTab.readI64(sOff + 16)
+                            if slotCode < 0 { break }
+                            if dTab.readI64(sOff + 24) == key64 && dTab.readI64(sOff + 8) == sLen {
+                                foundCode = slotCode
+                                break
+                            }
+                            slot = (slot + 1) & dictMask
+                        }
+                        if foundCode < 0 { return -2 }
+                        dstPtr.writeU8(row, foundCode)
+                        if col < lastCol {
+                            if ch != sepByte { return -1 }
+                            pos += 1
+                            continue
+                        }
+                        if ch == 10 { pos += 1; break }
+                        if ch == 13 {
+                            pos += 1
+                            if pos < end && p.readU8(pos) == 10 { pos += 1 }
+                            break
+                        }
+                        return -1
+                    }
+                    # String length >= 8: first 8 bytes are already in w
+                    key64 = w
+                    sLen = 8
+                    pos += 8
                     ch = p.readU8(pos)
-                }
-                if ch != sepByte && ch != 10 && ch != 13 && ch != 0 {
                     while ch != sepByte && ch != 10 && ch != 13 && ch != 0 {
-                        if sLen < 8 { key64 = (key64 << 8) | ch }
+                        sLen += 1
+                        pos += 1
+                        ch = p.readU8(pos)
+                    }
+                } else {
+                    ch = p.readU8(pos)
+                    while ch != sepByte && ch != 10 && ch != 13 && ch != 0 {
+                        if sLen < 8 { key64 = key64 | (ch << (sLen * 8)) }
                         sLen += 1
                         pos += 1
                         ch = p.readU8(pos)
                     }
                 }
                 if sLen == 0 { return -1 }
-                dTab = pColDesc.readPtr(dBase + 16)
                 slot = ((key64 * 7046029254386353131) >> 24) & dictMask
                 foundCode = -1
                 if sLen <= 8 {
@@ -994,6 +1105,7 @@ func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataF
 
     sp = dataStart
     sampleBad = false
+    minSampleLineLen = 1000000
     while sp < totalLen && sampleRows < 512 {
         ls = sp
         hasNonWs = false
@@ -1008,6 +1120,8 @@ func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataF
         le = sp
         if sp < totalLen && p.readU8(sp) == 10 { sp += 1 }
         if !hasNonWs { continue }
+        rawLineBytes = sp - ls
+        if rawLineBytes > 0 && rawLineBytes < minSampleLineLen { minSampleLineLen = rawLineBytes }
         if le > ls && p.readU8(le - 1) == 13 { le -= 1 }
         fp = ls
         for col in range(nc) {
@@ -1113,8 +1227,149 @@ func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataF
         }
     }
     nw = len(cStarts)
+    safeEnd8 = totalLen - 8
 
-    # Pass 1: Parallel line count + quote check
+    # Single-pass parallel chunked parse (skips full-file line-count pass for large CSVs!)
+    if nw > 1 && minSampleLineLen < 1000000 {
+        minEst = minSampleLineLen - 4
+        if minEst < nc * 2 { minEst = nc * 2 }
+        if minEst < 2 { minEst = 2 }
+        bytesPerRow = 0
+        for col in range(nc) {
+            dt = colTypes[col]
+            if dt == DTYPE_STR { bytesPerRow += 1 }
+            else if dt >= 0 { bytesPerRow += 8 }
+        }
+        chunkSlabs = List<CMem>()
+        chunkDescs = List<CMem>()
+        chunkCaps = listFill(nw, 0)
+        for ti in range(nw) {
+            cBytes = cEnds[ti] - cStarts[ti]
+            capR = (cBytes / minEst) + 256
+            chunkCaps[ti] = capR
+            slab = c.alloc(capR * bytesPerRow + 64)
+            pSlab = slab.ptr()
+            dm = c.alloc(nc * 24)
+            pDm = dm.ptr()
+            slabOff = 0
+            for col in range(nc) {
+                dt = colTypes[col]
+                dBase = col * 24
+                pDm.writeI64(dBase, dt)
+                pDm.writePtr(dBase + 16, dictTables[col].ptr())
+                if dt == DTYPE_STR {
+                    pDm.writePtr(dBase + 8, pSlab.offset(slabOff))
+                    slabOff += capR
+                } else if dt >= 0 {
+                    # Keep 8-byte alignment
+                    rem8 = slabOff & 7
+                    if rem8 != 0 { slabOff += 8 - rem8 }
+                    pDm.writePtr(dBase + 8, pSlab.offset(slabOff))
+                    slabOff += capR * 8
+                } else {
+                    pDm.writeI64(dBase + 8, 0)
+                }
+            }
+            chunkSlabs.push(slab)
+            chunkDescs.push(dm)
+        }
+
+        spFlows = List<UpFlow<int>>()
+        for ti in range(nw) {
+            spFlows.push(up csvParseChunkWorker(p, cStarts[ti], cEnds[ti], safeEnd8, sepByte, nc, 0, chunkCaps[ti], chunkDescs[ti].ptr(), dictMask))
+        }
+        spOk = true
+        spOverflow = false
+        chunkCounts = listFill(nw, 0)
+        chunkOffs = listFill(nw, 0)
+        totalRows = 0
+        for ti in range(len(spFlows)) {
+            r = down spFlows[ti]
+            if r == -3 {
+                spOverflow = true
+                spOk = false
+            } else if r < 0 {
+                spOk = false
+            } else {
+                chunkOffs[ti] = totalRows
+                chunkCounts[ti] = r
+                totalRows += r
+            }
+        }
+
+        if spOk && totalRows > 0 {
+            fCols = List<List<float>>()
+            iCols = List<List<int>>()
+            bCols = List<List<bool>>()
+            sCodes = List<Bytes>()
+            dstDescMem = c.alloc(nc * 24)
+            pDstDesc = dstDescMem.ptr()
+            for col in range(nc) {
+                dt = colTypes[col]
+                dBase = col * 24
+                pDstDesc.writeI64(dBase, dt)
+                pDstDesc.writeI64(dBase + 16, 0)
+                if dt == DTYPE_FLOAT {
+                    fv = listFill(totalRows, 0.0)
+                    pDstDesc.writePtr(dBase + 8, c.listPtr(fv))
+                    fCols.push(fv); iCols.push(List<int>()); bCols.push(List<bool>()); sCodes.push(bytes.alloc(0))
+                } else if dt == DTYPE_INT {
+                    iv = listFill(totalRows, 0)
+                    pDstDesc.writePtr(dBase + 8, c.listPtr(iv))
+                    fCols.push(List<float>()); iCols.push(iv); bCols.push(List<bool>()); sCodes.push(bytes.alloc(0))
+                } else if dt == DTYPE_STR {
+                    sc = bytes.alloc(totalRows)
+                    pDstDesc.writePtr(dBase + 8, c.bytesPtr(sc))
+                    fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(List<bool>()); sCodes.push(sc)
+                } else if dt == DTYPE_BOOL {
+                    bv = listFill(totalRows, false)
+                    pDstDesc.writePtr(dBase + 8, c.listPtr(bv))
+                    fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(bv); sCodes.push(bytes.alloc(0))
+                } else {
+                    pDstDesc.writeI64(dBase + 8, 0)
+                    fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(List<bool>()); sCodes.push(bytes.alloc(0))
+                }
+            }
+            cpFlows = List<UpFlow<int>>()
+            for ti in range(nw) {
+                cpFlows.push(up csvCopyChunkWorker(chunkDescs[ti].ptr(), pDstDesc, nc, chunkOffs[ti], chunkCounts[ti]))
+            }
+            for ti in range(len(cpFlows)) { _ = down cpFlows[ti] }
+
+            outSeries = List<Series>()
+            if len(keepCols) > 0 {
+                for ki in range(len(keepCols)) {
+                    targetName = keepCols[ki]
+                    for col in range(nc) {
+                        if headers[col] == targetName {
+                            dt = colTypes[col]
+                            if dt == DTYPE_FLOAT { outSeries.push(seriesFloat(headers[col], fCols[col])) }
+                            else if dt == DTYPE_INT { outSeries.push(seriesInt(headers[col], iCols[col])) }
+                            else if dt == DTYPE_STR { outSeries.push(seriesDictStr(headers[col], dictPools[col], sCodes[col], 1, totalRows)) }
+                            else { outSeries.push(seriesBool(headers[col], bCols[col])) }
+                            break
+                        }
+                    }
+                }
+            } else {
+                for col in range(nc) {
+                    dt = colTypes[col]
+                    if dt == DTYPE_FLOAT { outSeries.push(seriesFloat(headers[col], fCols[col])) }
+                    else if dt == DTYPE_INT { outSeries.push(seriesInt(headers[col], iCols[col])) }
+                    else if dt == DTYPE_STR { outSeries.push(seriesDictStr(headers[col], dictPools[col], sCodes[col], 1, totalRows)) }
+                    else { outSeries.push(seriesBool(headers[col], bCols[col])) }
+                }
+            }
+            return DataFrame(outSeries)
+        }
+        if !spOverflow {
+            df = parseDelimitedLegacy(raw.toStr(), sep)
+            if len(keepCols) > 0 { return df.select(keepCols) }
+            return df
+        }
+    }
+
+    # Exact 2-pass path (used for small single-chunk CSVs or if chunk row estimate overflowed)
     rowOffs = listFill(nw, 0)
     totalRows = 0
     hasQuote = false
@@ -1191,15 +1446,15 @@ func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataF
         }
     }
 
-    # Pass 2: Parallel zero-copy byte-slice parsing into typed buffers
+    # Pass 2: Parallel zero-copy 64-bit SWAR byte-slice parsing into typed buffers
     parseOk = true
     if nw == 1 {
-        res = csvParseChunkWorker(p, cStarts[0], cEnds[0], sepByte, nc, 0, pColDesc, dictMask)
+        res = csvParseChunkWorker(p, cStarts[0], cEnds[0], safeEnd8, sepByte, nc, 0, -1, pColDesc, dictMask)
         if res != totalRows { parseOk = false }
     } else {
         pFlows = List<UpFlow<int>>()
         for ti in range(nw) {
-            pFlows.push(up csvParseChunkWorker(p, cStarts[ti], cEnds[ti], sepByte, nc, rowOffs[ti], pColDesc, dictMask))
+            pFlows.push(up csvParseChunkWorker(p, cStarts[ti], cEnds[ti], safeEnd8, sepByte, nc, rowOffs[ti], -1, pColDesc, dictMask))
         }
         parsedTot = 0
         for ti in range(len(pFlows)) {
