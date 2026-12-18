@@ -35,25 +35,25 @@ jobs:
         with:
           path: pkg
 
-      - name: Checkout up v0.3.0 leak harness (Linux)
+      - name: Checkout up v0.4.1 leak harness (Linux)
         if: matrix.linux_gate
         uses: actions/checkout@v4
         with:
           repository: KennethanCeyer/up
-          ref: v0.3.0
+          ref: v0.4.1
           path: up
 
-      - name: Install up v0.3.0 toolchain (Unix)
+      - name: Install up v0.4.1 toolchain (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.3.0/install.sh | UP_VERSION=v0.3.0 sh
+          curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.4.1/install.sh | UP_VERSION=v0.4.1 sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$PATH"
           VER_OUT="$(up version --verbose)"
           printf '%s\n' "$VER_OUT"
-          printf '%s\n' "$VER_OUT" | grep -q "up 0.3.0"
+          printf '%s\n' "$VER_OUT" | grep -q "up 0.4.1"
           if printf '%s\n' "$VER_OUT" | grep -q "libLLVM 18 in-process"; then
             echo "UP_BACKEND=embedded" >> "$GITHUB_ENV"
           elif [ "${{ runner.os }}" = "macOS" ]; then
@@ -62,23 +62,23 @@ jobs:
             ln -sf "$HOME/.local/opt/zig-macos-aarch64-0.13.0/zig" "$HOME/.local/bin/zig"
           fi
 
-      - name: Install up v0.3.0 toolchain (Windows)
+      - name: Install up v0.4.1 toolchain (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          UP_VERSION: v0.3.0
+          UP_VERSION: v0.4.1
         run: |
           $ErrorActionPreference = "Stop"
           $Script = Join-Path $env:RUNNER_TEMP "install-up.ps1"
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/KennethanCeyer/up/v0.3.0/install.ps1" -OutFile $Script -UseBasicParsing
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/KennethanCeyer/up/v0.4.1/install.ps1" -OutFile $Script -UseBasicParsing
           pwsh -NoProfile -File $Script
           $UpBinDir = Join-Path $env:LOCALAPPDATA "up\bin"
           Add-Content -Path $env:GITHUB_PATH -Value $UpBinDir
           $ver = & (Join-Path $UpBinDir "up.exe") version --verbose
           Write-Host ($ver -join "`n")
-          if (($ver -join "`n") -notmatch "up 0\.3\.0") {
-            throw "Expected standalone up 0.3.0 release on Windows"
+          if (($ver -join "`n") -notmatch "up 0\.4\.1") {
+            throw "Expected standalone up 0.4.1 release on Windows"
           }
           if (($ver -join "`n") -notmatch "libLLVM 18 in-process") {
             throw "Expected embedded libLLVM 18 backend on Windows"
