@@ -37,8 +37,8 @@ export func BenchmarksPage({ theme }) {
     return (
         <div>
             <section className="sec">
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "flex-start", gap: "16px" }}>
-                    <div>
+                <div className="bench-hero-head">
+                    <div className="bench-hero-copy">
                         <div className="install-pill" style={{ marginBottom: "14px" }}>
                             <code>GCP {BENCH_ENV.machineType || "n2-standard-8"} | {BENCH_ENV.cpuPlatform || "Intel Ice Lake"} | {BENCH_ENV.vcpus || 8} vCPU | {BENCH_ENV.memoryGb || 32} GB RAM</code>
                         </div>
@@ -76,7 +76,7 @@ export func BenchmarksPage({ theme }) {
                 <p className="sec-sub">
                     Every engine executes identical logical queries on the same generated CSV ({BENCH_META.csvMb} MiB) and columnar binary fixtures ({BENCH_META.parquetMb} MiB Snappy Parquet for peers, {BENCH_META.updfMb} MiB striped LZ4 xxhash64 <code>.updf</code> for <code>up.data</code>). Lower values are better.
                 </p>
-                <div style={{ overflowX: "auto" }}>
+                <div className="table-scroll-wrap">
                     <table className="nb-tbl">
                         <thead>
                             <tr>
@@ -113,6 +113,7 @@ export func BenchmarksPage({ theme }) {
                         </tbody>
                     </table>
                 </div>
+                <div className="table-scroll-hint" aria-hidden="true">Swipe table horizontally to view all engines</div>
             </section>
 
             <section className="sec">
@@ -145,7 +146,7 @@ export func BenchmarksPage({ theme }) {
             <section className="sec">
                 <h2>Feature Comparison Matrix</h2>
                 <p className="sec-sub">API parity across native up.data and equivalent-tier DataFrame / OLAP libraries.</p>
-                <div style={{ overflowX: "auto" }}>
+                <div className="table-scroll-wrap">
                     <table className="nb-tbl">
                         <thead>
                             <tr>
@@ -171,6 +172,7 @@ export func BenchmarksPage({ theme }) {
                         </tbody>
                     </table>
                 </div>
+                <div className="table-scroll-hint" aria-hidden="true">Swipe table horizontally to compare all peers</div>
             </section>
 
             <section className="sec" style={{ borderBottom: "none" }}>

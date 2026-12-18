@@ -50,15 +50,19 @@ html, body {
 
 .hero {
   display: grid;
-  grid-template-columns: 1.1fr 0.9fr;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
   gap: 32px;
   align-items: start;
   padding: 28px 0 48px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.hero > * {
+  min-width: 0;
+}
+
 @media (max-width: 860px) {
-  .hero { grid-template-columns: 1fr; }
+  .hero { grid-template-columns: minmax(0, 1fr); }
 }
 
 .hero h1 {
@@ -89,6 +93,11 @@ html, body {
   font-size: 13px;
   max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.install-pill code {
+  white-space: nowrap;
 }
 
 .btn-row {
@@ -144,7 +153,9 @@ html, body {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   padding: 18px;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.65;
@@ -174,8 +185,12 @@ html, body {
   gap: 18px;
 }
 
+.grid-2 > * {
+  min-width: 0;
+}
+
 @media (max-width: 760px) {
-  .grid-2 { grid-template-columns: 1fr; }
+  .grid-2 { grid-template-columns: minmax(0, 1fr); }
 }
 
 .card {
@@ -183,6 +198,8 @@ html, body {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   padding: 20px;
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
 }
 
@@ -196,6 +213,11 @@ html, body {
   color: var(--text-secondary);
   font-size: 14px;
   line-height: 1.6;
+  overflow-wrap: break-word;
+}
+
+.card code {
+  overflow-wrap: anywhere;
 }
 
 .chart-img {
@@ -211,6 +233,20 @@ html, body {
   padding: 16px 18px;
   margin-bottom: 12px;
   background: var(--bg-subtle);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.ref-sig-heading {
+  margin: 0 0 8px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.ref-sig-heading code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .ref-sig {
@@ -218,6 +254,7 @@ html, body {
   font-size: 13px;
   font-weight: 600;
   margin-bottom: 6px;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -225,6 +262,7 @@ html, body {
   font-size: 13.5px;
   color: var(--text-secondary);
   margin: 0;
+  overflow-wrap: break-word;
 }
 
 .search-input {
@@ -265,8 +303,120 @@ html, body {
 .nb-slider-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 18px;
+  gap: 16px;
+  align-items: flex-end;
+}
+
+.nb-control {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 180px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.nb-control-head {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nb-control-head strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.nb-control-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.nb-select {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.nb-select:focus {
+  outline: none;
+  border-color: var(--border-focus);
+}
+
+.nb-range {
+  width: 100%;
+  min-height: 36px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.nb-code-preview {
+  margin-top: 12px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  font-size: 12px;
+}
+
+/* Horizontal scroll wrapper for all DataFrame / benchmark / comparison tables.
+ * Uses pure-CSS scroll shadows (local/scroll background-attachment) + thin scrollbar
+ * so mobile users get a clear right-edge cue whenever additional columns scroll off-screen.
+ */
+.table-scroll-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-canvas);
+  background-image:
+    linear-gradient(to right, var(--bg-canvas) 35%, transparent),
+    linear-gradient(to left, var(--bg-canvas) 35%, transparent),
+    radial-gradient(farthest-side at 0 50%, rgba(var(--pattern-rgb), 0.18), transparent),
+    radial-gradient(farthest-side at 100% 50%, rgba(var(--pattern-rgb), 0.18), transparent);
+  background-position: left center, right center, left center, right center;
+  background-repeat: no-repeat;
+  background-size: 28px 100%, 28px 100%, 14px 100%, 14px 100%;
+  background-attachment: local, local, scroll, scroll;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.table-scroll-wrap::-webkit-scrollbar {
+  height: 6px;
+}
+
+.table-scroll-wrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.table-scroll-wrap::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+.table-scroll-hint {
+  display: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
 }
 
 .nb-tbl {
@@ -283,21 +433,113 @@ html, body {
   background: var(--bg-canvas);
 }
 
+.table-scroll-wrap .nb-tbl {
+  margin-top: 0;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  background: transparent;
+}
+
 .nb-tbl th,
 .nb-tbl td {
   border-bottom: 1px solid var(--border-subtle);
   padding: 9px 12px;
   text-align: left;
+  vertical-align: middle;
 }
 
 .nb-tbl th {
-  background: var(--bg-subtle);
+  background: rgba(var(--pattern-rgb), 0.04);
   color: var(--text-secondary);
   font-size: 11.5px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 .nb-tbl tbody tr:last-child td {
   border-bottom: none;
+}
+
+.nb-bar {
+  height: 10px;
+  border-radius: 2px;
+}
+
+.bench-hero-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.bench-hero-copy {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 320px;
+}
+
+@media (max-width: 640px) {
+  .site-main {
+    padding: 24px 16px 64px;
+  }
+
+  .hero {
+    gap: 22px;
+    padding: 16px 0 32px;
+  }
+
+  .sec {
+    padding: 32px 0;
+  }
+
+  .card {
+    padding: 16px;
+  }
+
+  .code-card {
+    padding: 14px;
+    font-size: 12px;
+  }
+
+  .nb-slider-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .nb-control {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+
+  .nb-select {
+    font-size: 16px;
+  }
+
+  .nb-tbl {
+    font-size: 11.5px;
+  }
+
+  .nb-tbl th,
+  .nb-tbl td {
+    padding: 7px 8px;
+    font-size: 11.5px;
+  }
+
+  .nb-tbl th {
+    font-size: 10.5px;
+  }
+
+  .docs-table th,
+  .docs-table td {
+    padding: 7px 8px;
+    font-size: 11.5px;
+  }
+
+  .table-scroll-hint {
+    display: flex;
+  }
 }

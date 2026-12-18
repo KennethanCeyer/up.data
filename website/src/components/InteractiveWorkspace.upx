@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { highlightCode } from 'wrapup'
 
 const SAMPLE_ROWS = [
     { region: "west", quarter: "Q1", revenue: 120.5, units: 12 },
@@ -9,34 +10,97 @@ const SAMPLE_ROWS = [
     { region: "north", quarter: "Q2", revenue: 115.0, units: 11 }
 ]
 
+const REGIONS = ["all", "west", "east", "north"]
+
 export func InteractiveWorkspace({ theme }) {
     const [minRev, setMinRev] = useState(90)
-    const filtered = SAMPLE_ROWS.filter((r) => r.revenue >= minRev)
+    const [region, setRegion] = useState("all")
+
+    const filtered = SAMPLE_ROWS.filter((r) => {
+        if r.revenue < minRev { return false }
+        if region !== "all" && r.region !== region { return false }
+        return true
+    })
     const maxV = Math.max(1, ...filtered.map((r) => r.revenue))
     const barCol = theme === "dark" ? "#38bdf8" : "#0284c7"
 
+    const pipelineCode = region === "all"
+        ? `df.filterGe("revenue", ${minRev}.0).sortDesc("revenue")`
+        : `df.filterEq("region", "${region}").filterGe("revenue", ${minRev}.0).sortDesc("revenue")`
+
     return (
         <div className="card">
-            <div className="nb-slider-row" style={{ marginBottom: "14px" }}>
-                <label>
-                    <strong>Filter threshold</strong>: <code>df.filterGe("revenue", {minRev})</code> ({filtered.length} rows)<br />
-                    <input type="range" min="80" max="160" step="5" value={minRev} onChange={(e) => setMinRev(Number(e.target.value))} />
+            <div className="nb-slider-row">
+                <label className="nb-control">
+                    <span className="nb-control-head">
+                        <strong>Revenue threshold</strong>
+                        <span className="nb-control-val">{">= "}{minRev}.0 ({filtered.length} rows)</span>
+                    </span>
+                    <input
+                        className="nb-range"
+                        type="range"
+                        min="80"
+                        max="160"
+                        step="5"
+                        value={minRev}
+                        onChange={(e) => setMinRev(Number(e.target.value))}
+                    />
+                </label>
+                <label className="nb-control">
+                    <span className="nb-control-head">
+                        <strong>Region filter</strong>
+                        <span className="nb-control-val">{region}</span>
+                    </span>
+                    <select
+                        className="nb-select"
+                        value={region}
+                        onChange={(e) => setRegion(e.target.value)}
+                    >
+                        {REGIONS.map((reg) => (
+                            <option key={reg} value={reg}>
+                                {reg === "all" ? "All regions" : reg}
+                            </option>
+                        ))}
+                    </select>
                 </label>
             </div>
-            <table className="nb-tbl">
-                <thead><tr><th>region</th><th>quarter</th><th>revenue</th><th>units</th><th>bar (up.plot)</th></tr></thead>
-                <tbody>
-                    {filtered.map((r, idx) => (
-                        <tr key={idx}>
-                            <td>{r.region}</td>
-                            <td>{r.quarter}</td>
-                            <td>{r.revenue.toFixed(1)}</td>
-                            <td>{r.units}</td>
-                            <td><div style={{ width: `${Math.round((r.revenue / maxV) * 140)}px`, height: "10px", background: barCol, borderRadius: "2px" }} /></td>
+            <pre className="code-card nb-code-preview"><code>{highlightCode(pipelineCode, "up")}</code></pre>
+            <div className="table-scroll-wrap">
+                <table className="nb-tbl">
+                    <thead>
+                        <tr>
+                            <th>region</th>
+                            <th>quarter</th>
+                            <th>revenue</th>
+                            <th>units</th>
+                            <th>bar (up.plot)</th>
                         </tr>
-                    ))}
-                </tbody>
-            </table>
+                    </thead>
+                    <tbody>
+                        {filtered.length === 0 ? (
+                            <tr>
+                                <td colSpan="5" style={{ textAlign: "center", opacity: 0.72 }}>
+                                    No matching rows for current filter.
+                                </td>
+                            </tr>
+                        ) : filtered.map((r, idx) => (
+                            <tr key={idx}>
+                                <td>{r.region}</td>
+                                <td>{r.quarter}</td>
+                                <td>{r.revenue.toFixed(1)}</td>
+                                <td>{r.units}</td>
+                                <td>
+                                    <div
+                                        className="nb-bar"
+                                        style={{ width: `${Math.round((r.revenue / maxV) * 140)}px`, background: barCol }}
+                                    />
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+            <div className="table-scroll-hint" aria-hidden="true">Swipe table horizontally to inspect all columns</div>
         </div>
     )
 }
