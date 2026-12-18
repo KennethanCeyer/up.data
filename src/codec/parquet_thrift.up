@@ -1,0 +1,406 @@
+# up.data: Apache Thrift Compact Protocol encoder/decoder, Parquet RLE/BitPacked hybrid codec, and page compression
+
+import bytes
+import c
+import compress
+
+## Growable little-endian byte buffer for Thrift Compact Protocol and Parquet page encoding.
+class PqBuf {
+    data: Bytes
+    pos: int
+
+    ## Initialize a growable PqBuf with an initial byte capacity.
+    ##
+    ## @param initCap Initial allocation size in bytes.
+    func init(initCap: int) {
+        cap = initCap
+        if cap < 64 { cap = 64 }
+        this.data = bytes.alloc(cap)
+        this.pos = 0
+    }
+
+    ## Ensure at least need additional bytes can be appended without overflow.
+    ##
+    ## @param need Additional bytes required.
+    func ensure(need: int) {
+        req = this.pos + need
+        cur = this.data.len()
+        if req <= cur { return }
+        newCap = cur * 2
+        while newCap < req { newCap *= 2 }
+        nb = bytes.alloc(newCap)
+        if this.pos > 0 { c.bytesPtr(nb).copyFrom(c.bytesPtr(this.data), this.pos) }
+        this.data = nb
+    }
+
+    ## Append a single unsigned byte.
+    ##
+    ## @param b Byte value in [0, 255].
+    func writeU8(b: int) {
+        this.ensure(1)
+        c.bytesPtr(this.data).writeU8(this.pos, b & 255)
+        this.pos += 1
+    }
+
+    ## Append a 32-bit little-endian integer.
+    ##
+    ## @param v 32-bit integer.
+    func writeI32Le(v: int) {
+        this.ensure(4)
+        c.bytesPtr(this.data).writeI32(this.pos, v)
+        this.pos += 4
+    }
+
+    ## Append a 64-bit little-endian integer.
+    ##
+    ## @param v 64-bit integer.
+    func writeI64Le(v: int) {
+        this.ensure(8)
+        c.bytesPtr(this.data).writeI64(this.pos, v)
+        this.pos += 8
+    }
+
+    ## Append a 64-bit IEEE-754 little-endian float.
+    ##
+    ## @param v Float64 value.
+    func writeF64Le(v: float) {
+        this.ensure(8)
+        c.bytesPtr(this.data).writeF64(this.pos, v)
+        this.pos += 8
+    }
+
+    ## Append raw bytes from src.
+    ##
+    ## @param src Source Bytes buffer.
+    func writeBytes(src: Bytes) {
+        n = src.len()
+        if n <= 0 { return }
+        this.ensure(n)
+        c.bytesPtr(this.data).offset(this.pos).copyFrom(c.bytesPtr(src), n)
+        this.pos += n
+    }
+
+    ## Append raw UTF-8 string bytes without length prefix.
+    ##
+    ## @param s Source string.
+    func writeStrRaw(s: str) {
+        if len(s) > 0 { this.writeBytes(bytes.fromStr(s)) }
+    }
+
+    ## Append an unsigned LEB128 varint (supports non-negative 64-bit integers).
+    ##
+    ## @param v Non-negative integer.
+    func writeUVarint(v: int) {
+        u = v
+        while true {
+            if (u & (-128)) == 0 {
+                this.writeU8(u & 127)
+                return
+            }
+            this.writeU8((u & 127) | 128)
+            # Logical unsigned right shift by 7
+            u = (u >> 7) & 144115188075855871
+        }
+    }
+
+    ## Append a ZigZag-encoded signed varint (Thrift Compact i32/i64).
+    ##
+    ## @param v Signed integer.
+    func writeZigZag(v: int) {
+        zz = (v << 1) ^ (v >> 63)
+        this.writeUVarint(zz)
+    }
+
+    ## Write a Thrift Compact Protocol field header and return the new fieldId.
+    ##
+    ## @param lastId Previous field ID in this struct (0 at struct start).
+    ## @param fieldId Target field ID (> lastId).
+    ## @param typeTag Compact type nibble (1..12).
+    ## @return Updated lastId (fieldId).
+    func writeFieldHeader(lastId: int, fieldId: int, typeTag: int) -> int {
+        delta = fieldId - lastId
+        if delta > 0 && delta <= 15 {
+            this.writeU8((delta << 4) | (typeTag & 15))
+        } else {
+            this.writeU8(typeTag & 15)
+            this.writeZigZag(fieldId)
+        }
+        return fieldId
+    }
+
+    ## Write a Thrift Compact list header (elemType nibble and element count).
+    ##
+    ## @param elemType Compact type nibble of list elements.
+    ## @param count Number of elements in the list.
+    func writeListHeader(elemType: int, count: int) {
+        if count < 15 {
+            this.writeU8((count << 4) | (elemType & 15))
+        } else {
+            this.writeU8(240 | (elemType & 15))
+            this.writeUVarint(count)
+        }
+    }
+
+    ## Write a Thrift Compact length-prefixed UTF-8 string/binary payload.
+    ##
+    ## @param s String value.
+    func writeTString(s: str) {
+        b = bytes.fromStr(s)
+        this.writeUVarint(b.len())
+        this.writeBytes(b)
+    }
+
+    ## Finalize and trim to exact written byte length.
+    ##
+    ## @return Exact-sized Bytes slice.
+    func toBytes() -> Bytes {
+        out = bytes.alloc(this.pos)
+        if this.pos > 0 { c.bytesPtr(out).copyFrom(c.bytesPtr(this.data), this.pos) }
+        return out
+    }
+}
+
+## Cursor reader for Apache Thrift Compact Protocol over a raw Bytes pointer.
+class TCompReader {
+    p: Ptr
+    end: int
+    pos: int
+
+    ## Create a Thrift Compact Protocol reader over [start, end) of p.
+    ##
+    ## @param p Raw byte buffer pointer.
+    ## @param start Start byte offset.
+    ## @param end Exclusive end byte offset.
+    func init(p: Ptr, start: int, end: int) {
+        this.p = p
+        this.pos = start
+        this.end = end
+    }
+
+    ## Read a single unsigned byte.
+    ##
+    ## @return Byte value in [0, 255].
+    func readU8() -> int {
+        if this.pos >= this.end { throw Error("Unexpected EOF in Parquet Thrift metadata") }
+        b = this.p.readU8(this.pos)
+        this.pos += 1
+        return b
+    }
+
+    ## Read an unsigned LEB128 varint.
+    ##
+    ## @return Decoded integer value.
+    func readUVarint() -> int {
+        res = 0
+        shift = 0
+        while true {
+            b = this.readU8()
+            res = res | ((b & 127) << shift)
+            if (b & 128) == 0 { return res }
+            shift += 7
+            if shift > 63 { throw Error("Varint overflow in Parquet Thrift metadata") }
+        }
+        return res
+    }
+
+    ## Read a ZigZag-encoded signed varint.
+    ##
+    ## @return Decoded signed integer.
+    func readZigZag() -> int {
+        u = this.readUVarint()
+        half = (u >> 1) & 9223372036854775807
+        if (u & 1) != 0 { return -half - 1 }
+        return half
+    }
+
+    ## Read a length-prefixed UTF-8 string.
+    ##
+    ## @return Decoded string.
+    func readTString() -> str {
+        n = this.readUVarint()
+        if n < 0 || this.pos + n > this.end { throw Error("Truncated string in Parquet Thrift metadata") }
+        s = ""
+        if n > 0 { s = this.p.offset(this.pos).readStrN(n) }
+        this.pos += n
+        return s
+    }
+
+    ## Read the next field header in a Thrift Compact struct; returns [fieldId, typeTag] ([0, 0] on STOP byte).
+    ##
+    ## @param lastId Previous field ID in the current struct.
+    ## @return 2-element list [fieldId, typeTag].
+    func readFieldHeader(lastId: int) -> List<int> {
+        b = this.readU8()
+        if b == 0 { return [0, 0] }
+        delta = (b >> 4) & 15
+        tag = b & 15
+        fid = lastId + delta
+        if delta == 0 { fid = this.readZigZag() }
+        return [fid, tag]
+    }
+
+    ## Read a Thrift Compact list header, returning [elemTypeTag, count].
+    ##
+    ## @return 2-element list [elemTypeTag, count].
+    func readListHeader() -> List<int> {
+        b = this.readU8()
+        sz = (b >> 4) & 15
+        et = b & 15
+        if sz == 15 { sz = this.readUVarint() }
+        return [et, sz]
+    }
+
+    ## Skip any Thrift Compact value of the given typeTag recursively so unknown metadata fields are safely ignored.
+    ##
+    ## @param typeTag Compact type nibble (1..12).
+    func skipValue(typeTag: int) {
+        if typeTag == 1 || typeTag == 2 { return }
+        if typeTag == 3 { _ = this.readU8(); return }
+        if typeTag == 4 || typeTag == 5 || typeTag == 6 { _ = this.readUVarint(); return }
+        if typeTag == 7 { this.pos += 8; return }
+        if typeTag == 8 {
+            n = this.readUVarint()
+            this.pos += n
+            return
+        }
+        if typeTag == 9 || typeTag == 10 {
+            lh = this.readListHeader()
+            et = lh[0]; cnt = lh[1]
+            for _ in range(cnt) { this.skipValue(et) }
+            return
+        }
+        if typeTag == 11 {
+            sz = this.readUVarint()
+            if sz > 0 {
+                kv = this.readU8()
+                kt = (kv >> 4) & 15
+                vt = kv & 15
+                for _ in range(sz) { this.skipValue(kt); this.skipValue(vt) }
+            }
+            return
+        }
+        if typeTag == 12 {
+            last = 0
+            while true {
+                fh = this.readFieldHeader(last)
+                if fh[1] == 0 { return }
+                last = fh[0]
+                this.skipValue(fh[1])
+            }
+        }
+    }
+}
+
+## Encode a sequence of 1-bit definition levels (0 or 1) using Parquet RLE/BitPacked hybrid encoding (returns payload without 4-byte length prefix).
+##
+## @param valid Validity bitmap (true=1, false=0).
+## @return RLE-encoded definition level bytes.
+func pqEncodeRleBoolLevels(valid: List<bool>) -> Bytes {
+    n = len(valid)
+    buf = PqBuf(32)
+    i = 0
+    while i < n {
+        v = 0
+        if valid[i] { v = 1 }
+        run = 1
+        while i + run < n {
+            nv = 0
+            if valid[i + run] { nv = 1 }
+            if nv != v { break }
+            run += 1
+        }
+        # RLE run header: (run << 1) | 0, followed by 1 byte value (bitWidth=1 -> ceil(1/8)=1 byte)
+        buf.writeUVarint(run << 1)
+        buf.writeU8(v)
+        i += run
+    }
+    return buf.toBytes()
+}
+
+## Decode count integers from a Parquet RLE/BitPacked hybrid stream of bitWidth bits starting at [start, end) of p.
+##
+## @param p Raw byte pointer.
+## @param start Start byte offset of hybrid stream.
+## @param end Exclusive end byte offset.
+## @param bitWidth Bit width per value (0..32).
+## @param count Exact number of values to decode.
+## @return Decoded integer list of length count.
+func pqDecodeRleHybrid(p: Ptr, start: int, end: int, bitWidth: int, count: int) -> List<int> {
+    out = listFill(count, 0)
+    if count <= 0 || bitWidth <= 0 { return out }
+    byteWidth = (bitWidth + 7) / 8
+    mask = (1 << bitWidth) - 1
+    pos = start
+    written = 0
+    while written < count && pos < end {
+        # Read unsigned varint header
+        hdr = 0
+        shift = 0
+        while pos < end {
+            b = p.readU8(pos); pos += 1
+            hdr = hdr | ((b & 127) << shift)
+            if (b & 128) == 0 { break }
+            shift += 7
+        }
+        if (hdr & 1) == 0 {
+            # RLE run
+            runLen = (hdr >> 1) & 9223372036854775807
+            val = 0
+            for k in range(byteWidth) {
+                if pos < end { val = val | (p.readU8(pos) << (k * 8)); pos += 1 }
+            }
+            for _ in range(runLen) {
+                if written >= count { break }
+                out[written] = val
+                written += 1
+            }
+        } else {
+            # Bit-packed run: (hdr >> 1) groups of 8 values
+            groups = (hdr >> 1) & 9223372036854775807
+            nVals = groups * 8
+            totalBytes = groups * bitWidth
+            bitPos = 0
+            for _ in range(nVals) {
+                val = 0
+                for bIdx in range(bitWidth) {
+                    byteIdx = pos + (bitPos >> 3)
+                    bitInByte = bitPos & 7
+                    if byteIdx < end {
+                        bit = (p.readU8(byteIdx) >> bitInByte) & 1
+                        val = val | (bit << bIdx)
+                    }
+                    bitPos += 1
+                }
+                if written < count { out[written] = val & mask; written += 1 }
+            }
+            pos += totalBytes
+        }
+    }
+    return out
+}
+
+## Compress a Parquet page payload using codec code (0=UNCOMPRESSED, 1=SNAPPY, 2=GZIP, 6=ZSTD).
+##
+## @param raw Uncompressed page bytes.
+## @param codec Parquet CompressionCodec enum value.
+## @return Compressed page bytes.
+func pqCompressPage(raw: Bytes, codec: int) -> Bytes {
+    if codec == 0 { return raw }
+    if codec == 1 { return compress.snappyCompressBytes(raw) }
+    if codec == 2 { return compress.gzipCompress(raw) }
+    if codec == 6 { return compress.zstdCompressBytes(raw, 3) }
+    throw Error("Unsupported Parquet write compression codec: " + str(codec))
+}
+
+## Decompress a Parquet page payload using codec code (0=UNCOMPRESSED, 1=SNAPPY, 2=GZIP, 6=ZSTD).
+##
+## @param comp Compressed page bytes.
+## @param codec Parquet CompressionCodec enum value.
+## @return Uncompressed page bytes.
+func pqDecompressPage(comp: Bytes, codec: int) -> Bytes {
+    if codec == 0 { return comp }
+    if codec == 1 { return compress.snappyDecompress(comp) }
+    if codec == 2 { return compress.gzipDecompress(comp) }
+    if codec == 6 { return compress.zstdDecompress(comp) }
+    throw Error("Unsupported Parquet read compression codec: " + str(codec))
+}

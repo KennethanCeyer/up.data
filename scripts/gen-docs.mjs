@@ -27,16 +27,64 @@ const MODULE_META = [
     "summary": "Unified re-export of all up.data subsystems and package version metadata."
   },
   {
-    "id": "series",
-    "file": "series.up",
-    "title": "Typed Series",
-    "summary": "Columnar vectors with null masks, arithmetic, statistics, string ops, rolling windows, and sorting."
+    "id": "series-core",
+    "file": "series/core.up",
+    "title": "Series Core & Typed Accessors",
+    "summary": "Columnar Series container, dtype tags (f64, i64, str, bool, date, timestamp, duration), null masks, and constructors."
   },
   {
-    "id": "dataframe",
-    "file": "dataframe.up",
-    "title": "DataFrame & DataRow",
-    "summary": "Fluent chainable tabular container, DataRow upquery views, filtering, sorting, reshaping, stats, joins, I/O, and parallel reductions."
+    "id": "series-sort",
+    "file": "series/sort.up",
+    "title": "Series Gather, Radix Sort & Uniqueness",
+    "summary": "Parallel gather kernels, O(n) LSD radix sort, dictionary counting sort, argsort, unique, valueCounts, and membership."
+  },
+  {
+    "id": "series-numeric",
+    "file": "series/numeric.up",
+    "title": "Series Numeric & Statistical Ops",
+    "summary": "Vectorized arithmetic, descriptive stats, quantiles, ranking, scaling, binning, comparisons, and functional maps."
+  },
+  {
+    "id": "series-string",
+    "file": "series/string.up",
+    "title": "Series String & Regex Ops",
+    "summary": "Case/trim/slice transforms, substring predicates, regex extract/replace/match, and delimiter splitting."
+  },
+  {
+    "id": "series-datetime",
+    "file": "series/datetime.up",
+    "title": "Series Date, Timestamp & Duration",
+    "summary": "Native calendar Date, tz-aware UTC/offset Timestamp, and Duration Series with ISO-8601 parsing, calendar accessors, and truncation."
+  },
+  {
+    "id": "series-rolling",
+    "file": "series/rolling.up",
+    "title": "Series Rolling, EWMA & Null Fills",
+    "summary": "Parallel O(n) rolling mean/sum/std/min/max/quantile, EWMA, expanding/cumulative ops, and unified fillNull strategies."
+  },
+  {
+    "id": "df-core",
+    "file": "df/core.up",
+    "title": "DataFrame Core & DataRow",
+    "summary": "Columnar DataFrame container, zero-copy DataRow upquery views, single-spawn multi-column gather, joins, and parallel reductions."
+  },
+  {
+    "id": "df-sort-filter",
+    "file": "df/sort_filter.up",
+    "title": "DataFrame Filter, Sort & Null Cleaning",
+    "summary": "Parallel numeric/string filtering, bucket+radix multi-key sorting, sampling, deduplication, and fillNull/dropNulls."
+  },
+  {
+    "id": "df-reshape",
+    "file": "df/reshape.up",
+    "title": "DataFrame Reshape & Fluent I/O",
+    "summary": "Vertical/horizontal concat, melt/unpivot, pivot/crosstab, explode, Markdown/HTML, and fluent CSV/JSON/UPDF/Parquet/Arrow I/O."
+  },
+  {
+    "id": "df-window",
+    "file": "df/window.up",
+    "title": "DataFrame Window Functions & Resampling",
+    "summary": "Partitioned & ordered WindowSpec (`over()`) for rowNumber/rank/denseRank/lag/lead/cum/rolling/ewm plus time-series groupByDynamic/resample."
   },
   {
     "id": "query",
@@ -48,43 +96,79 @@ const MODULE_META = [
     "id": "groupby",
     "file": "groupby.up",
     "title": "GroupBy Aggregations",
-    "summary": "Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, and multi-metric summary)."
+    "summary": "Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, multi-metric, and transforms)."
   },
   {
     "id": "join",
     "file": "join.up",
-    "title": "Relational Hash Joins",
-    "summary": "Inner, left, right, outer, semi, anti, and cross joins with automatic column collision suffixes."
+    "title": "Relational Multi-Key & As-Of Joins",
+    "summary": "Single- and multi-key inner, left, right, full outer, semi, anti, and cross joins plus partitioned as-of joins with tolerance."
   },
   {
-    "id": "codec",
-    "file": "codec.up",
-    "title": "CSV & TSV Parallel Codec",
-    "summary": "Multi-threaded 64-bit SWAR CSV/TSV parser, RFC 4180 multi-line/BOM fallback, projection pushdown, and type inference."
+    "id": "codec-schema",
+    "file": "codec/schema.up",
+    "title": "Shared Schema Inference & Delimited Writer",
+    "summary": "Shared type inference, auto-promotion diagnostics, UTF-8 sanitization, BOM stripping, and RFC 4180 CSV/TSV formatting."
+  },
+  {
+    "id": "codec-csv-rfc4180",
+    "file": "codec/csv_rfc4180.up",
+    "title": "RFC 4180 Fallback & Streaming Readers",
+    "summary": "Quoted/multiline CSV parser plus bounded-memory streaming chunked CSV/JSONL readers with scan-level predicate pushdown."
+  },
+  {
+    "id": "codec-csv-swar",
+    "file": "codec/csv_swar.up",
+    "title": "64-Bit SWAR Parallel CSV/TSV Engine",
+    "summary": "Multi-threaded parallel range I/O and zero-copy 64-bit SWAR byte-slice CSV/TSV parsing with column projection pushdown."
   },
   {
     "id": "codec-structured",
-    "file": "codec_structured.up",
+    "file": "codec/structured.up",
     "title": "JSON, JSONL, TOML, YAML & XLSX Codecs",
     "summary": "Structured document and spreadsheet codecs with BOM stripping, malformed-line tolerance, and ZIP magic guards."
   },
   {
     "id": "codec-updf",
-    "file": "codec_updf.up",
+    "file": "codec/updf.up",
     "title": "UPDF Binary Columnar Codec",
-    "summary": "Parallel row-group striped LZ4 + xxhash64 `.updf` v3/v2 containers with legacy v1 zlib compatibility."
+    "summary": "Parallel row-group striped LZ4 + xxhash64 `.updf` v3/v2 containers with temporal types, projection pushdown, and v1 compatibility."
   },
   {
-    "id": "lazy",
-    "file": "lazy.up",
-    "title": "Lazy Query Planner and Partitioned Frames",
-    "summary": "Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame parallel reductions via upflow."
+    "id": "codec-parquet-thrift",
+    "file": "codec/parquet_thrift.up",
+    "title": "Parquet Thrift Compact & RLE Codec",
+    "summary": "Apache Thrift Compact Protocol wire encoder/decoder, RLE/BitPacked hybrid codec, and Snappy/Zstd/Gzip page compression."
+  },
+  {
+    "id": "codec-parquet",
+    "file": "codec/parquet.up",
+    "title": "Apache Parquet Reader & Writer",
+    "summary": "Interoperable Apache Parquet v1/v2 reader & writer (Uncompressed/Snappy/Gzip/Zstd, PLAIN/RLE_DICTIONARY, column pruning)."
+  },
+  {
+    "id": "codec-arrow",
+    "file": "codec/arrow.up",
+    "title": "Apache Arrow IPC Reader & Writer",
+    "summary": "Interoperable Apache Arrow IPC File Format (.arrow / .feather v2) FlatBuffers reader & writer with Utf8/LargeUtf8/Utf8View and pruning."
+  },
+  {
+    "id": "lazy-plan",
+    "file": "lazy/plan.up",
+    "title": "LazyFrame Query Optimizer",
+    "summary": "Deferred query planner with Predicate Pushdown, Projection Pushdown, Common Subplan Elimination (CSE), explain(), and telemetry."
+  },
+  {
+    "id": "lazy-partitioned",
+    "file": "lazy/partitioned.up",
+    "title": "PartitionedFrame Parallel Shards",
+    "summary": "Dask-style shard-partitioned DataFrames executing map-reduce filters, sums, and GroupBy aggregations in parallel via upflow."
   },
   {
     "id": "terminal",
     "file": "terminal.up",
     "title": "Terminal & upnote Display",
-    "summary": "Unicode box-drawing terminal table renderer and upnote structured MIME serializer."
+    "summary": "UTF-8/CJK width-aligned Unicode box-drawing terminal table renderer and upnote structured MIME serializer."
   }
 ];
 
@@ -443,12 +527,25 @@ function generateUpxData(modules, stats) {
   ].join("\n");
 }
 
+function walkUpFiles(dir, relPrefix = "") {
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      out.push(...walkUpFiles(full, rel));
+    } else if (ent.name.endsWith(".up")) {
+      // Skip pure barrel re-export files (sub/mod.up) that declare no symbols
+      if (relPrefix && ent.name === "mod.up") continue;
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
 function main() {
-  // Verify every .up file in src/ is accounted for
-  const actualFiles = fs
-    .readdirSync(srcDir)
-    .filter((f) => f.endsWith(".up"))
-    .sort();
+  // Verify every .up file in src/ (recursively) is accounted for
+  const actualFiles = walkUpFiles(srcDir).sort();
   const knownFiles = MODULE_META.map((m) => m.file).sort();
   for (const f of actualFiles) {
     if (!knownFiles.includes(f)) {

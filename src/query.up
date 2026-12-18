@@ -5,7 +5,7 @@ import {
     DTYPE_BOOL, DTYPE_FLOAT, DTYPE_STR, Series,
     dataStrCmp, seriesBool, seriesFloat, seriesStr
 } from series
-import { DataFrame } from dataframe
+import { DataFrame } from df
 
 ## Query token kind: end of input.
 const QTOK_EOF: int = 0

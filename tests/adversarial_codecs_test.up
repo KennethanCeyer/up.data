@@ -1,0 +1,117 @@
+# Adversarial codec & input resilience tests: broken CSV quotes, embedded newlines, BOM, wide 120-col CSV, invalid UTF-8, mixed type promotion, corrupted binaries
+
+import bytes
+import c
+import {
+    DTYPE_FLOAT, DTYPE_INT, DTYPE_STR,
+    dataSanitizeUtf8, decodeArrowIpc, decodeParquet, decodeUpdf,
+    inferColumnDiagnostic, parseCsv, parseCsvOptions, parseDelimitedLegacy
+} from src.mod
+
+func approx(a: float, b: float, tol: float) -> bool {
+    d = a - b
+    if d < 0.0 { d = -d }
+    return d <= tol
+}
+
+test "adversarial CSV: broken quotes, embedded CRLF, UTF-8 BOM, wide 120-column table, mixed type promotion, invalid UTF-8" {
+    # 1. Embedded CRLF + doubled quotes + UTF-8 BOM (raw 0xEF 0xBB 0xBF)
+    bomBytes = bytes.alloc(3)
+    c.bytesPtr(bomBytes).writeU8(0, 239)
+    c.bytesPtr(bomBytes).writeU8(1, 187)
+    c.bytesPtr(bomBytes).writeU8(2, 191)
+    bom = bomBytes.toStr()
+    csv1 = bom + "id,note,val\r\n1,\"line1\r\nline2 \"\"quoted\"\"\",10\r\n2,\"plain\",20.5\r\n3,NA,\r\n"
+    df1 = parseCsv(csv1)
+    assertEq(df1.nrows(), 3)
+    assertEq(df1.col("id").dtype, DTYPE_INT)
+    assertEq(df1.col("val").dtype, DTYPE_FLOAT) # int(10) + float(20.5) auto-promoted to f64!
+    assert(df1.col("note").atStr(0).contains("line1"))
+    assert(df1.col("note").atStr(0).contains("\"quoted\""))
+    assert(approx(df1.col("val").atFloat(1), 20.5, 0.001))
+    assert(df1.col("note").isNull(2))
+    assert(df1.col("val").isNull(2))
+
+    # 2. Broken / unclosed trailing quote (must not crash or infinite-loop)
+    broken = "a,b\n1,\"unclosed quote\n"
+    dfBroken = parseDelimitedLegacy(broken, ",")
+    assertEq(dfBroken.nrows(), 1)
+    assertEq(dfBroken.col("a").atInt(0), 1)
+    assert(dfBroken.col("b").atStr(0).contains("unclosed"))
+
+    # 3. Very wide 120-column CSV
+    sb = StrBuf()
+    for col in range(120) {
+        if col > 0 { sb.append(",") }
+        sb.append("c" + str(col))
+    }
+    sb.append("\n")
+    for r in range(5) {
+        for col in range(120) {
+            if col > 0 { sb.append(",") }
+            sb.append(str(r * 1000 + col))
+        }
+        sb.append("\n")
+    }
+    wideDf = parseCsv(sb.str())
+    assertEq(wideDf.ncols(), 120)
+    assertEq(wideDf.nrows(), 5)
+    assertEq(wideDf.col("c119").atInt(4), 4119)
+
+    # 4. Mixed-type column auto-promotion & diagnostics
+    assertEq(inferColumnDiagnostic(["1", "2", "3"]), "i64")
+    assertEq(inferColumnDiagnostic(["1", "2.5", "3"]), "f64 (promoted: i64+f64)")
+    assertEq(inferColumnDiagnostic(["1", "abc", "2.5"]), "str (promoted: mixed types)")
+    assertEq(inferColumnDiagnostic(["", "NA", "null"]), "null (all missing)")
+    assertEq(inferColumnDiagnostic(["true", "false"]), "bool")
+
+    mixedCsv = "k,v\n1,10\n2,hello\n3,3.14\n"
+    dfMixed = parseCsv(mixedCsv)
+    assertEq(dfMixed.col("v").dtype, DTYPE_STR)
+    assertEq(dfMixed.col("v").atStr(1), "hello")
+
+    # 5. Invalid UTF-8 byte sequence sanitization (0xFF, 0xFE replaced by U+FFFD cleanly)
+    badBuf = bytes.alloc(5)
+    pb = c.bytesPtr(badBuf)
+    pb.writeU8(0, 65)  # 'A'
+    pb.writeU8(1, 255) # invalid UTF-8 byte
+    pb.writeU8(2, 66)  # 'B'
+    pb.writeU8(3, 195) # truncated 2-byte lead
+    pb.writeU8(4, 67)  # 'C'
+    san = dataSanitizeUtf8(badBuf.toStr())
+    assert(san.startsWith("A"))
+    assert(san.contains("\ufffd"))
+    assert(san.endsWith("C"))
+
+    # 6. Whitespace-only & headerless custom delimiter CSV
+    assertEq(parseCsv("   \n  \r\n").nrows(), 0)
+    noHdr = parseCsvOptions("1;alpha\n2;beta\n", ";", false, 0)
+    assertEq(noHdr.nrows(), 2)
+    assertEq(noHdr.columns()[0], "c0")
+    assertEq(noHdr.col("c1").atStr(1), "beta")
+}
+
+test "adversarial binary containers: truncated/corrupted Parquet, Arrow IPC, and UPDF rejected cleanly" {
+    shortBuf = bytes.fromStr("BAD")
+    badPq = false
+    try { _ = decodeParquet(shortBuf) } catch e { badPq = true }
+    assert(badPq)
+
+    badPqMagic = bytes.fromStr("NOPE0123456789NOPE")
+    badPq2 = false
+    try { _ = decodeParquet(badPqMagic) } catch e { badPq2 = true }
+    assert(badPq2)
+
+    badArr = false
+    try { _ = decodeArrowIpc(shortBuf) } catch e { badArr = true }
+    assert(badArr)
+
+    badArrMagic = bytes.fromStr("NOTARROW_PAYLOAD_1234567890_NOTARROW")
+    badArr2 = false
+    try { _ = decodeArrowIpc(badArrMagic) } catch e { badArr2 = true }
+    assert(badArr2)
+
+    badUpdf = false
+    try { _ = decodeUpdf(badArrMagic) } catch e { badUpdf = true }
+    assert(badUpdf)
+}

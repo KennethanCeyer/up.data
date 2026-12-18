@@ -1,0 +1,697 @@
+# up.data: Shift, diff, cumulative, expanding, rolling (mean/sum/std/min/max/quantile), and EWMA window kernels
+
+import c
+import math
+import { DTYPE_FLOAT, DTYPE_STR, Series, dataThreadCount, seriesFloat, seriesStr } from series.core
+import { dataArgsortFloat } from series.sort
+
+## Replace null entries with a float64 fill value (casts numeric Series to float64).
+##
+## @param fill Replacement float64 value for nulls.
+## @return Series with no nulls.
+func Series.fillnaFloat(fill: float) -> Series {
+    n = this.nrows
+    fv = listFill(n, fill)
+    for i in range(n) {
+        if this.isValidAt(i) { fv[i] = this.atFloat(i) }
+    }
+    return seriesFloat(this.name, fv)
+}
+
+## Replace null entries with a string fill value.
+##
+## @param fill Replacement string value for nulls.
+## @return String Series with no nulls.
+func Series.fillnaStr(fill: str) -> Series {
+    n = this.nrows
+    sv = listFill(n, fill)
+    for i in range(n) {
+        if this.isValidAt(i) { sv[i] = this.atStr(i) }
+    }
+    return seriesStr(this.name, sv)
+}
+
+## Forward-fill null entries using the last observed non-null value.
+##
+## @return Forward-filled float64 Series (or string Series for text columns).
+func Series.ffill() -> Series {
+    n = this.nrows
+    if this.dtype == DTYPE_STR {
+        sv = listFill(n, "")
+        nv = listFill(n, false)
+        hasPrev = false
+        prev = ""
+        for i in range(n) {
+            if this.isValidAt(i) {
+                prev = this.atStr(i)
+                hasPrev = true
+                sv[i] = prev
+                nv[i] = true
+            } else if hasPrev {
+                sv[i] = prev
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+    }
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    hasPrev = false
+    prevF = 0.0
+    for i in range(n) {
+        if this.isValidAt(i) {
+            prevF = this.atFloat(i)
+            hasPrev = true
+            fv[i] = prevF
+            nv[i] = true
+        } else if hasPrev {
+            fv[i] = prevF
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Backward-fill null entries using the next observed non-null value.
+##
+## @return Backward-filled float64 Series (or string Series for text columns).
+func Series.bfill() -> Series {
+    n = this.nrows
+    if this.dtype == DTYPE_STR {
+        sv = listFill(n, "")
+        nv = listFill(n, false)
+        hasNext = false
+        nextS = ""
+        i = n - 1
+        while i >= 0 {
+            if this.isValidAt(i) {
+                nextS = this.atStr(i)
+                hasNext = true
+                sv[i] = nextS
+                nv[i] = true
+            } else if hasNext {
+                sv[i] = nextS
+                nv[i] = true
+            }
+            i -= 1
+        }
+        return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+    }
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    hasNext = false
+    nextF = 0.0
+    i = n - 1
+    while i >= 0 {
+        if this.isValidAt(i) {
+            nextF = this.atFloat(i)
+            hasNext = true
+            fv[i] = nextF
+            nv[i] = true
+        } else if hasNext {
+            fv[i] = nextF
+            nv[i] = true
+        }
+        i -= 1
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Linearly interpolate missing numeric values between neighboring valid observations.
+##
+## @return Interpolated float64 Series.
+func Series.interpolate() -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            fv[i] = this.atFloat(i)
+            nv[i] = true
+        }
+    }
+    i = 0
+    while i < n {
+        if !nv[i] {
+            start = i
+            while i < n && !nv[i] { i += 1 }
+            leftIdx = start - 1
+            rightIdx = i
+            if leftIdx >= 0 && rightIdx < n {
+                y0 = fv[leftIdx]
+                y1 = fv[rightIdx]
+                span = float(rightIdx - leftIdx)
+                for k in range(start, rightIdx) {
+                    t = float(k - leftIdx) / span
+                    fv[k] = y0 + (y1 - y0) * t
+                    nv[k] = true
+                }
+            } else if leftIdx >= 0 {
+                for k in range(start, rightIdx) { fv[k] = fv[leftIdx]; nv[k] = true }
+            } else if rightIdx < n {
+                for k in range(start, rightIdx) { fv[k] = fv[rightIdx]; nv[k] = true }
+            }
+        } else {
+            i += 1
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Fill null entries using a named strategy ("forward", "backward", "interpolate", "mean", "median", "min", "max", "zero").
+##
+## @param strategy Fill strategy name.
+## @return Filled Series.
+func Series.fillNull(strategy: str) -> Series {
+    st = strategy.trim().toLower()
+    if st == "forward" || st == "ffill" { return this.ffill() }
+    if st == "backward" || st == "bfill" { return this.bfill() }
+    if st == "interpolate" || st == "linear" { return this.interpolate() }
+    if st == "zero" { return this.fillnaFloat(0.0) }
+    if st == "mean" {
+        m = this.mean()
+        if m != m { return this }
+        return this.fillnaFloat(m)
+    }
+    if st == "median" {
+        m = this.median()
+        if m != m { return this }
+        return this.fillnaFloat(m)
+    }
+    if st == "min" {
+        m = this.min()
+        if m != m { return this }
+        return this.fillnaFloat(m)
+    }
+    if st == "max" {
+        m = this.max()
+        if m != m { return this }
+        return this.fillnaFloat(m)
+    }
+    throw Error("Unsupported fillNull strategy: " + strategy)
+}
+
+## Worker helper computing exact trailing rolling sum or mean over [start, end) for non-null f64 input.
+##
+## @param pSrc Source f64 pointer.
+## @param pDst Destination f64 pointer.
+## @param pValid Destination valid bitmap pointer (List<bool> i64 slots).
+## @param start Inclusive start row (>= window - 1).
+## @param end Exclusive end row.
+## @param window Window width (>= 1).
+## @param scale Multiplier applied to window sum (1.0 for sum, 1.0 / window for mean).
+## @return Number of rows written.
+func seriesRollingF64Worker(pSrc: Ptr, pDst: Ptr, pValid: Ptr, start: int, end: int, window: int, scale: float) -> int {
+    if start >= end { return 0 }
+    acc = 0.0
+    for j in range(start - window + 1, start + 1) {
+        acc += pSrc.readF64(j * 8)
+    }
+    pDst.writeF64(start * 8, acc * scale)
+    pValid.writeI64(start * 8, 1)
+    i = start + 1
+    while i < end {
+        acc += pSrc.readF64(i * 8) - pSrc.readF64((i - window) * 8)
+        pDst.writeF64(i * 8, acc * scale)
+        pValid.writeI64(i * 8, 1)
+        i += 1
+    }
+    return end - start
+}
+
+## Shift elements by periods positions, filling vacated slots with nulls.
+##
+## @param periods Positive shifts forward (lags), negative shifts backward (leads).
+## @return Shifted Series.
+func Series.shift(periods: int) -> Series {
+    n = this.nrows
+    idx = listFill(n, -1)
+    for i in range(n) {
+        src = i - periods
+        if src >= 0 && src < n { idx[i] = src }
+    }
+    return this.take(idx)
+}
+
+## Compute discrete first difference x[i] - x[i - periods].
+##
+## @param periods Lag step (typically 1).
+## @return Float64 Series of differences with leading nulls.
+func Series.diff(periods: int) -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        prev = i - periods
+        if prev >= 0 && prev < n && this.isValidAt(i) && this.isValidAt(prev) {
+            fv[i] = this.atFloat(i) - this.atFloat(prev)
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute fractional percentage change (x[i] - x[i - periods]) / x[i - periods].
+##
+## @param periods Lag step (typically 1).
+## @return Float64 Series of fractional changes.
+func Series.pctChange(periods: int) -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        prev = i - periods
+        if prev >= 0 && prev < n && this.isValidAt(i) && this.isValidAt(prev) {
+            base = this.atFloat(prev)
+            if base != 0.0 {
+                fv[i] = (this.atFloat(i) - base) / base
+                nv[i] = true
+            }
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute running cumulative sum while skipping nulls.
+##
+## @return Float64 cumulative sum Series.
+func Series.cumsum() -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    if this.allValid && this.dtype == DTYPE_FLOAT && n > 0 {
+        ps = c.listPtr(this.fvals)
+        pd = c.listPtr(fv)
+        acc = 0.0
+        for i in range(n) {
+            acc += ps.readF64(i * 8)
+            pd.writeF64(i * 8, acc)
+        }
+        return seriesFloat(this.name, fv)
+    }
+    nv = listFill(n, false)
+    acc = 0.0
+    for i in range(n) {
+        if this.isValidAt(i) {
+            acc += this.atFloat(i)
+            fv[i] = acc
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute cumulative maximum over non-null numeric entries.
+##
+## @return Cumulative maximum float64 Series.
+func Series.cummax() -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    found = false
+    best = 0.0
+    for i in range(n) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            if !found || v > best { best = v; found = true }
+            fv[i] = best
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute cumulative minimum over non-null numeric entries.
+##
+## @return Cumulative minimum float64 Series.
+func Series.cummin() -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    found = false
+    best = 0.0
+    for i in range(n) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            if !found || v < best { best = v; found = true }
+            fv[i] = best
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute cumulative product over non-null numeric entries.
+##
+## @return Cumulative product float64 Series.
+func Series.cumprod() -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    acc = 1.0
+    for i in range(n) {
+        if this.isValidAt(i) {
+            acc *= this.atFloat(i)
+            fv[i] = acc
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute expanding (prefix) sum over all observations up to each index i.
+##
+## @return Float64 expanding sum Series.
+func Series.expandingSum() -> Series {
+    return this.cumsum()
+}
+
+## Compute expanding (prefix) arithmetic mean over all valid observations up to each index i.
+##
+## @return Float64 expanding mean Series.
+func Series.expandingMean() -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    acc = 0.0
+    cnt = 0
+    for i in range(n) {
+        if this.isValidAt(i) {
+            acc += this.atFloat(i)
+            cnt += 1
+            fv[i] = acc / float(cnt)
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute trailing rolling arithmetic mean over a fixed window size in O(n) time (parallelized for large vectors).
+##
+## @param window Window width (>= 1).
+## @return Float64 Series of rolling means.
+func Series.rollingMean(window: int) -> Series {
+    if window <= 0 { throw Error("rolling window must be >= 1") }
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    if n == 0 || n < window {
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+    if this.dtype == DTYPE_FLOAT && this.allValid {
+        ps = c.listPtr(this.fvals)
+        pd = c.listPtr(fv)
+        pv = c.listPtr(nv)
+        invW = 1.0 / float(window)
+        w = dataThreadCount()
+        startIdx = window - 1
+        workN = n - startIdx
+        if w > 1 && workN >= 131072 {
+            chunk = (workN + w - 1) / w
+            flows = List<UpFlow<int>>()
+            r0 = startIdx
+            while r0 < n {
+                r1 = r0 + chunk
+                if r1 > n { r1 = n }
+                flows.push(up seriesRollingF64Worker(ps, pd, pv, r0, r1, window, invW))
+                r0 = r1
+            }
+            for fi in range(len(flows)) { _ = down flows[fi] }
+        } else {
+            _ = seriesRollingF64Worker(ps, pd, pv, startIdx, n, window, invW)
+        }
+        s = Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+        s.nrows = n
+        s.allValid = window == 1
+        return s
+    }
+    acc = 0.0
+    cnt = 0
+    for i in range(n) {
+        if this.isValidAt(i) { acc += this.atFloat(i); cnt += 1 }
+        if i >= window {
+            outIdx = i - window
+            if this.isValidAt(outIdx) { acc -= this.atFloat(outIdx); cnt -= 1 }
+        }
+        if i + 1 >= window && cnt > 0 {
+            fv[i] = acc / float(cnt)
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute trailing rolling sum over a fixed window size in O(n) time (parallelized for large vectors).
+##
+## @param window Window width (>= 1).
+## @return Float64 Series of window sums.
+func Series.rollingSum(window: int) -> Series {
+    if window <= 0 { throw Error("rolling window must be >= 1") }
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    if n == 0 || n < window {
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+    if this.dtype == DTYPE_FLOAT && this.allValid {
+        ps = c.listPtr(this.fvals)
+        pd = c.listPtr(fv)
+        pv = c.listPtr(nv)
+        w = dataThreadCount()
+        startIdx = window - 1
+        workN = n - startIdx
+        if w > 1 && workN >= 131072 {
+            chunk = (workN + w - 1) / w
+            flows = List<UpFlow<int>>()
+            r0 = startIdx
+            while r0 < n {
+                r1 = r0 + chunk
+                if r1 > n { r1 = n }
+                flows.push(up seriesRollingF64Worker(ps, pd, pv, r0, r1, window, 1.0))
+                r0 = r1
+            }
+            for fi in range(len(flows)) { _ = down flows[fi] }
+        } else {
+            _ = seriesRollingF64Worker(ps, pd, pv, startIdx, n, window, 1.0)
+        }
+        s = Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+        s.nrows = n
+        s.allValid = window == 1
+        return s
+    }
+    acc = 0.0
+    cnt = 0
+    for i in range(n) {
+        if this.isValidAt(i) { acc += this.atFloat(i); cnt += 1 }
+        if i >= window {
+            outIdx = i - window
+            if this.isValidAt(outIdx) { acc -= this.atFloat(outIdx); cnt -= 1 }
+        }
+        if i + 1 >= window && cnt > 0 {
+            fv[i] = acc
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute trailing rolling sample standard deviation over a fixed window size in O(n) time.
+##
+## @param window Window width (>= 2).
+## @return Float64 Series of rolling standard deviations.
+func Series.rollingStd(window: int) -> Series {
+    if window < 2 { throw Error("rollingStd window must be >= 2") }
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    acc = 0.0
+    accSq = 0.0
+    cnt = 0
+    for i in range(n) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            acc += v
+            accSq += v * v
+            cnt += 1
+        }
+        if i >= window {
+            outIdx = i - window
+            if this.isValidAt(outIdx) {
+                ov = this.atFloat(outIdx)
+                acc -= ov
+                accSq -= ov * ov
+                cnt -= 1
+            }
+        }
+        if i + 1 >= window && cnt >= 2 {
+            mean = acc / float(cnt)
+            num = accSq - float(cnt) * mean * mean
+            if num < 0.0 { num = 0.0 }
+            fv[i] = math.sqrt(num / float(cnt - 1))
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute rolling window minimum over a trailing window of size window in O(n) time via monotonic deque.
+##
+## @param window Window length (>= 1).
+## @return Rolling minimum float64 Series.
+func Series.rollingMin(window: int) -> Series {
+    n = this.nrows
+    w = window
+    if w < 1 { w = 1 }
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    if n == 0 { return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv) }
+    dqIdx = c.alloc(n * 8)
+    dqVal = c.alloc(n * 8)
+    pi = dqIdx.ptr()
+    pv = dqVal.ptr()
+    head = 0
+    tail = 0
+    for i in range(n) {
+        while head < tail && pi.readI64(head * 8) <= i - w { head += 1 }
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            while head < tail && pv.readF64((tail - 1) * 8) >= v { tail -= 1 }
+            pi.writeI64(tail * 8, i)
+            pv.writeF64(tail * 8, v)
+            tail += 1
+        }
+        if i + 1 >= w && head < tail {
+            fv[i] = pv.readF64(head * 8)
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute rolling window maximum over a trailing window of size window in O(n) time via monotonic deque.
+##
+## @param window Window length (>= 1).
+## @return Rolling maximum float64 Series.
+func Series.rollingMax(window: int) -> Series {
+    n = this.nrows
+    w = window
+    if w < 1 { w = 1 }
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    if n == 0 { return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv) }
+    dqIdx = c.alloc(n * 8)
+    dqVal = c.alloc(n * 8)
+    pi = dqIdx.ptr()
+    pv = dqVal.ptr()
+    head = 0
+    tail = 0
+    for i in range(n) {
+        while head < tail && pi.readI64(head * 8) <= i - w { head += 1 }
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            while head < tail && pv.readF64((tail - 1) * 8) <= v { tail -= 1 }
+            pi.writeI64(tail * 8, i)
+            pv.writeF64(tail * 8, v)
+            tail += 1
+        }
+        if i + 1 >= w && head < tail {
+            fv[i] = pv.readF64(head * 8)
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute trailing rolling linear-interpolated quantile q in [0, 1] over a fixed window size.
+##
+## @param window Window width (>= 1).
+## @param q Quantile fraction in [0.0, 1.0].
+## @return Float64 Series of rolling quantiles.
+func Series.rollingQuantile(window: int, q: float) -> Series {
+    if window <= 0 { throw Error("rollingQuantile window must be >= 1") }
+    if q < 0.0 || q > 1.0 { throw Error("rollingQuantile q must be in [0, 1]") }
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(window - 1, n) {
+        winVals = List<float>()
+        for j in range(i - window + 1, i + 1) {
+            if this.isValidAt(j) { winVals.push(this.atFloat(j)) }
+        }
+        m = len(winVals)
+        if m == 0 { continue }
+        if m == 1 {
+            fv[i] = winVals[0]
+            nv[i] = true
+            continue
+        }
+        ord = dataArgsortFloat(winVals, List<bool>(), true)
+        pos = q * float(m - 1)
+        lo = int(math.floor(pos))
+        hi = lo + 1
+        if hi >= m { hi = m - 1 }
+        frac = pos - float(lo)
+        fv[i] = winVals[ord[lo]] * (1.0 - frac) + winVals[ord[hi]] * frac
+        nv[i] = true
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute exponentially weighted moving average (EWMA) with smoothing factor alpha.
+##
+## @param alpha Smoothing weight in (0, 1].
+## @return Float64 EWMA Series.
+func Series.ewmMean(alpha: float) -> Series {
+    if alpha <= 0.0 || alpha > 1.0 { throw Error("ewmMean alpha must be in (0, 1]") }
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    started = false
+    ewm = 0.0
+    for i in range(n) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            if !started {
+                ewm = v
+                started = true
+            } else {
+                ewm = alpha * v + (1.0 - alpha) * ewm
+            }
+            fv[i] = ewm
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute exponentially weighted moving standard deviation with smoothing factor alpha.
+##
+## @param alpha Smoothing weight in (0, 1].
+## @return Exponentially weighted moving standard deviation Series.
+func Series.ewmStd(alpha: float) -> Series {
+    n = this.nrows
+    a = alpha
+    if a <= 0.0 { a = 0.1 }
+    if a > 1.0 { a = 1.0 }
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    started = false
+    meanVal = 0.0
+    varVal = 0.0
+    for i in range(n) {
+        if this.isValidAt(i) {
+            x = this.atFloat(i)
+            if !started {
+                meanVal = x
+                varVal = 0.0
+                started = true
+            } else {
+                diffVal = x - meanVal
+                meanVal = meanVal + a * diffVal
+                varVal = (1.0 - a) * (varVal + a * diffVal * diffVal)
+            }
+            fv[i] = math.sqrt(varVal)
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}

@@ -1,0 +1,728 @@
+# up.data: Native Date, tz-aware Timestamp, and Duration Series types with ISO-8601 parsing and calendar/truncation ops
+
+import { DTYPE_DATE, DTYPE_DURATION, DTYPE_FLOAT, DTYPE_INT, DTYPE_TIMESTAMP, Series } from series.core
+
+## Microseconds per second.
+const DT_US_PER_SEC: int = 1000000
+
+## Microseconds per minute.
+const DT_US_PER_MIN: int = 60000000
+
+## Microseconds per hour.
+const DT_US_PER_HOUR: int = 3600000000
+
+## Microseconds per day.
+const DT_US_PER_DAY: int = 86400000000
+
+## Compute mathematical floor division a / b for possibly negative integers (b > 0).
+##
+## @param a Dividend.
+## @param b Positive divisor.
+## @return Floor quotient.
+func dtFloorDiv(a: int, b: int) -> int {
+    q = a / b
+    r = a - q * b
+    if r < 0 { return q - 1 }
+    return q
+}
+
+## Compute non-negative Euclidean remainder a mod b (b > 0).
+##
+## @param a Dividend.
+## @param b Positive divisor.
+## @return Remainder in [0, b - 1].
+func dtFloorMod(a: int, b: int) -> int {
+    r = a - dtFloorDiv(a, b) * b
+    return r
+}
+
+## Format a non-negative integer left-padded with zeros to the requested width.
+##
+## @param v Non-negative integer value.
+## @param width Minimum digit width.
+## @return Zero-padded decimal string.
+func dtPadZero(v: int, width: int) -> str {
+    neg = v < 0
+    av = v
+    if neg { av = -v }
+    s = str(av)
+    while len(s) < width { s = "0" + s }
+    if neg { return "-" + s }
+    return s
+}
+
+## Convert proleptic Gregorian (year, month 1..12, day 1..31) to days since 1970-01-01 (Howard Hinnant algorithm).
+##
+## @param year Civil year.
+## @param month Month in 1..12.
+## @param day Day of month in 1..31.
+## @return Signed days since 1970-01-01.
+func dtDaysFromCivil(year: int, month: int, day: int) -> int {
+    y = year
+    if month <= 2 { y -= 1 }
+    era = dtFloorDiv(y, 400)
+    yoe = y - era * 400
+    mAdj = month - 3
+    if month <= 2 { mAdj = month + 9 }
+    doy = (153 * mAdj + 2) / 5 + day - 1
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+## Convert signed days since 1970-01-01 into [year, month, day] (Howard Hinnant algorithm).
+##
+## @param days Signed days since 1970-01-01.
+## @return 3-element list [year, month (1..12), day (1..31)].
+func dtCivilFromDays(days: int) -> List<int> {
+    z = days + 719468
+    era = dtFloorDiv(z, 146097)
+    doe = z - era * 146097
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    mp = (5 * doy + 2) / 153
+    d = doy - (153 * mp + 2) / 5 + 1
+    m = mp + 3
+    if mp >= 10 { m = mp - 9 }
+    if m <= 2 { y += 1 }
+    return [y, m, d]
+}
+
+## Compute ISO weekday from days since 1970-01-01 (0=Monday .. 6=Sunday, matching Polars/Pandas).
+##
+## @param days Signed days since 1970-01-01.
+## @return Weekday in 0..6 (0=Mon, 6=Sun).
+func dtWeekdayFromDays(days: int) -> int {
+    # 1970-01-01 was Thursday (3)
+    return dtFloorMod(days + 3, 7)
+}
+
+## Format days since 1970-01-01 as an ISO-8601 date string ("YYYY-MM-DD").
+##
+## @param days Days since 1970-01-01.
+## @return ISO-8601 date string.
+func dtFormatIsoDate(days: int) -> str {
+    ymd = dtCivilFromDays(days)
+    return dtPadZero(ymd[0], 4) + "-" + dtPadZero(ymd[1], 2) + "-" + dtPadZero(ymd[2], 2)
+}
+
+## Format UTC microseconds and timezone offset as an ISO-8601 timestamp string.
+##
+## @param microsUtc Microseconds since 1970-01-01T00:00:00Z.
+## @param tzOffsetSec Fixed timezone offset in seconds from UTC (0 formats as "Z").
+## @return ISO-8601 timestamp string.
+func dtFormatIsoTimestamp(microsUtc: int, tzOffsetSec: int) -> str {
+    localUs = microsUtc + tzOffsetSec * DT_US_PER_SEC
+    days = dtFloorDiv(localUs, DT_US_PER_DAY)
+    remDay = localUs - days * DT_US_PER_DAY
+    hour = remDay / DT_US_PER_HOUR
+    remHour = remDay - hour * DT_US_PER_HOUR
+    minute = remHour / DT_US_PER_MIN
+    remMin = remHour - minute * DT_US_PER_MIN
+    sec = remMin / DT_US_PER_SEC
+    us = remMin - sec * DT_US_PER_SEC
+    base = dtFormatIsoDate(days) + "T" + dtPadZero(hour, 2) + ":" + dtPadZero(minute, 2) + ":" + dtPadZero(sec, 2)
+    if us > 0 {
+        frac = dtPadZero(us, 6)
+        end = 6
+        while end > 0 && frac.byteAt(end - 1) == 48 { end -= 1 }
+        base = base + "." + frac.slice(0, end)
+    }
+    if tzOffsetSec == 0 { return base + "Z" }
+    sign = "+"
+    absOff = tzOffsetSec
+    if absOff < 0 { sign = "-"; absOff = -absOff }
+    oh = absOff / 3600
+    om = (absOff - oh * 3600) / 60
+    return base + sign + dtPadZero(oh, 2) + ":" + dtPadZero(om, 2)
+}
+
+## Format a duration in microseconds as a compact human-readable string (e.g. "1d2h30m", "500ms", "-15s").
+##
+## @param micros Duration in microseconds.
+## @return Formatted duration string.
+func dtFormatDuration(micros: int) -> str {
+    if micros == 0 { return "0s" }
+    neg = micros < 0
+    rem = micros
+    if neg { rem = -rem }
+    sb = StrBuf()
+    if neg { sb.append("-") }
+    d = rem / DT_US_PER_DAY
+    rem -= d * DT_US_PER_DAY
+    h = rem / DT_US_PER_HOUR
+    rem -= h * DT_US_PER_HOUR
+    m = rem / DT_US_PER_MIN
+    rem -= m * DT_US_PER_MIN
+    s = rem / DT_US_PER_SEC
+    rem -= s * DT_US_PER_SEC
+    ms = rem / 1000
+    us = rem - ms * 1000
+    if d > 0 { sb.append(str(d) + "d") }
+    if h > 0 { sb.append(str(h) + "h") }
+    if m > 0 { sb.append(str(m) + "m") }
+    if s > 0 { sb.append(str(s) + "s") }
+    if ms > 0 { sb.append(str(ms) + "ms") }
+    if us > 0 { sb.append(str(us) + "us") }
+    return sb.str()
+}
+
+## Parse fixed-width ASCII digits starting at offset pos in s (-1 on invalid digits).
+##
+## @param s Source string.
+## @param pos Start byte index.
+## @param count Number of digits to parse.
+## @return Non-negative parsed integer or -1 if malformed.
+func dtParseDigits(s: str, pos: int, count: int) -> int {
+    if pos < 0 || pos + count > len(s) { return -1 }
+    v = 0
+    for i in range(pos, pos + count) {
+        b = s.byteAt(i)
+        if b < 48 || b > 57 { return -1 }
+        v = v * 10 + (b - 48)
+    }
+    return v
+}
+
+## Parse an ISO-8601 date string ("YYYY-MM-DD") into [ok(1/0), daysSinceEpoch].
+##
+## @param raw Date string.
+## @return 2-element list [ok, daysSinceEpoch].
+func dtParseIsoDate(raw: str) -> List<int> {
+    s = raw.trim()
+    if len(s) < 10 { return [0, 0] }
+    if s.byteAt(4) != 45 || s.byteAt(7) != 45 { return [0, 0] }
+    y = dtParseDigits(s, 0, 4)
+    m = dtParseDigits(s, 5, 2)
+    d = dtParseDigits(s, 8, 2)
+    if y < 0 || m < 1 || m > 12 || d < 1 || d > 31 { return [0, 0] }
+    return [1, dtDaysFromCivil(y, m, d)]
+}
+
+## Parse an ISO-8601 timestamp string (UTC 'Z' or '±HH:MM' offset) into [ok(1/0), microsUtc, tzOffsetSec].
+##
+## @param raw Timestamp string (e.g. "2025-03-15T14:30:05.125+09:00" or "2025-03-15 14:30:05Z").
+## @return 3-element list [ok, microsUtc, tzOffsetSec].
+func dtParseIsoTimestamp(raw: str) -> List<int> {
+    s = raw.trim()
+    n = len(s)
+    if n < 10 { return [0, 0, 0] }
+    dp = dtParseIsoDate(s.slice(0, 10))
+    if dp[0] == 0 { return [0, 0, 0] }
+    days = dp[1]
+    if n == 10 { return [1, days * DT_US_PER_DAY, 0] }
+    sep = s.byteAt(10)
+    if sep != 84 && sep != 116 && sep != 32 { return [0, 0, 0] }
+    if n < 16 { return [0, 0, 0] }
+    hh = dtParseDigits(s, 11, 2)
+    if s.byteAt(13) != 58 { return [0, 0, 0] }
+    mm = dtParseDigits(s, 14, 2)
+    if hh < 0 || hh > 23 || mm < 0 || mm > 59 { return [0, 0, 0] }
+    ss = 0
+    pos = 16
+    if pos < n && s.byteAt(pos) == 58 {
+        ss = dtParseDigits(s, pos + 1, 2)
+        if ss < 0 || ss > 59 { return [0, 0, 0] }
+        pos += 3
+    }
+    us = 0
+    if pos < n && s.byteAt(pos) == 46 {
+        pos += 1
+        fDigits = 0
+        fVal = 0
+        while pos < n {
+            b = s.byteAt(pos)
+            if b < 48 || b > 57 { break }
+            if fDigits < 6 {
+                fVal = fVal * 10 + (b - 48)
+                fDigits += 1
+            }
+            pos += 1
+        }
+        while fDigits < 6 {
+            fVal *= 10
+            fDigits += 1
+        }
+        us = fVal
+    }
+    tzOff = 0
+    if pos < n {
+        tb = s.byteAt(pos)
+        if tb == 90 || tb == 122 {
+            tzOff = 0
+            pos += 1
+        } else if tb == 43 || tb == 45 {
+            sign = 1
+            if tb == 45 { sign = -1 }
+            th = dtParseDigits(s, pos + 1, 2)
+            tm = 0
+            if th < 0 || th > 23 { return [0, 0, 0] }
+            pos += 3
+            if pos < n && s.byteAt(pos) == 58 {
+                tm = dtParseDigits(s, pos + 1, 2)
+                if tm < 0 || tm > 59 { return [0, 0, 0] }
+                pos += 3
+            } else if pos + 2 <= n {
+                tm = dtParseDigits(s, pos, 2)
+                if tm < 0 || tm > 59 { return [0, 0, 0] }
+                pos += 2
+            }
+            tzOff = sign * (th * 3600 + tm * 60)
+        } else {
+            return [0, 0, 0]
+        }
+    }
+    if pos != n { return [0, 0, 0] }
+    localUs = days * DT_US_PER_DAY + hh * DT_US_PER_HOUR + mm * DT_US_PER_MIN + ss * DT_US_PER_SEC + us
+    return [1, localUs - tzOff * DT_US_PER_SEC, tzOff]
+}
+
+## Parse a duration specification string (e.g. "1d", "2h", "15m", "30s", "500ms", "100us", "-5m") into [ok, micros].
+##
+## @param raw Duration string.
+## @return 2-element list [ok(1/0), microseconds].
+func dtParseDurationUs(raw: str) -> List<int> {
+    s = raw.trim().toLower()
+    n = len(s)
+    if n < 2 { return [0, 0] }
+    sign = 1
+    pos = 0
+    if s.byteAt(0) == 45 { sign = -1; pos = 1 }
+    else if s.byteAt(0) == 43 { pos = 1 }
+    numStart = pos
+    while pos < n && s.byteAt(pos) >= 48 && s.byteAt(pos) <= 57 { pos += 1 }
+    if pos == numStart || pos == n { return [0, 0] }
+    mag = s.slice(numStart, pos).toInt()
+    unit = s.slice(pos, n)
+    if unit == "us" { return [1, sign * mag] }
+    if unit == "ms" { return [1, sign * mag * 1000] }
+    if unit == "s" { return [1, sign * mag * DT_US_PER_SEC] }
+    if unit == "m" || unit == "min" { return [1, sign * mag * DT_US_PER_MIN] }
+    if unit == "h" || unit == "hr" { return [1, sign * mag * DT_US_PER_HOUR] }
+    if unit == "d" { return [1, sign * mag * DT_US_PER_DAY] }
+    if unit == "w" { return [1, sign * mag * 7 * DT_US_PER_DAY] }
+    return [0, 0]
+}
+
+## Create a non-null Date Series from signed days since 1970-01-01.
+##
+## @param name Column name.
+## @param days Days since 1970-01-01.
+## @return Date Series.
+func seriesDate(name: str, days: List<int>) -> Series {
+    s = Series(name, DTYPE_DATE, List<float>(), days, List<str>(), List<bool>(), List<bool>())
+    s.nrows = len(days)
+    s.allValid = true
+    return s
+}
+
+## Create a nullable Date Series from signed days since 1970-01-01 and validity bitmap.
+##
+## @param name Column name.
+## @param days Days since 1970-01-01.
+## @param valid Validity bitmap.
+## @return Nullable Date Series.
+func seriesNullableDate(name: str, days: List<int>, valid: List<bool>) -> Series {
+    if len(days) != len(valid) { throw Error("days and valid lengths must match") }
+    return Series(name, DTYPE_DATE, List<float>(), days, List<str>(), List<bool>(), valid)
+}
+
+## Parse a list of ISO-8601 date strings ("YYYY-MM-DD") into a Date Series (invalid/empty entries become null).
+##
+## @param name Column name.
+## @param isoStrings List of ISO-8601 date strings.
+## @return Date Series.
+func seriesDateFromIso(name: str, isoStrings: List<str>) -> Series {
+    n = len(isoStrings)
+    days = listFill(n, 0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        r = dtParseIsoDate(isoStrings[i])
+        if r[0] == 1 {
+            days[i] = r[1]
+            nv[i] = true
+        }
+    }
+    return Series(name, DTYPE_DATE, List<float>(), days, List<str>(), List<bool>(), nv)
+}
+
+## Create a non-null timezone-aware Timestamp Series from UTC microseconds and fixed offset seconds.
+##
+## @param name Column name.
+## @param microsUtc Microseconds since 1970-01-01T00:00:00Z.
+## @param tzOffsetSec Timezone offset in seconds from UTC (0 for UTC).
+## @return Timestamp Series.
+func seriesTimestamp(name: str, microsUtc: List<int>, tzOffsetSec: int) -> Series {
+    s = Series(name, DTYPE_TIMESTAMP, List<float>(), microsUtc, List<str>(), List<bool>(), List<bool>())
+    s.nrows = len(microsUtc)
+    s.allValid = true
+    s.tzOffsetSec = tzOffsetSec
+    return s
+}
+
+## Create a nullable timezone-aware Timestamp Series.
+##
+## @param name Column name.
+## @param microsUtc Microseconds since 1970-01-01T00:00:00Z.
+## @param valid Validity bitmap.
+## @param tzOffsetSec Timezone offset in seconds from UTC.
+## @return Nullable Timestamp Series.
+func seriesNullableTimestamp(name: str, microsUtc: List<int>, valid: List<bool>, tzOffsetSec: int) -> Series {
+    if len(microsUtc) != len(valid) { throw Error("microsUtc and valid lengths must match") }
+    s = Series(name, DTYPE_TIMESTAMP, List<float>(), microsUtc, List<str>(), List<bool>(), valid)
+    s.tzOffsetSec = tzOffsetSec
+    return s
+}
+
+## Parse a list of ISO-8601 timestamp strings into a timezone-aware Timestamp Series (inherits first valid tz offset).
+##
+## @param name Column name.
+## @param isoStrings List of ISO-8601 timestamp strings.
+## @return Timestamp Series.
+func seriesTimestampFromIso(name: str, isoStrings: List<str>) -> Series {
+    n = len(isoStrings)
+    us = listFill(n, 0)
+    nv = listFill(n, false)
+    tzOff = 0
+    seenTz = false
+    for i in range(n) {
+        r = dtParseIsoTimestamp(isoStrings[i])
+        if r[0] == 1 {
+            us[i] = r[1]
+            nv[i] = true
+            if !seenTz {
+                tzOff = r[2]
+                seenTz = true
+            }
+        }
+    }
+    s = Series(name, DTYPE_TIMESTAMP, List<float>(), us, List<str>(), List<bool>(), nv)
+    s.tzOffsetSec = tzOff
+    return s
+}
+
+## Create a non-null Duration Series from signed microseconds.
+##
+## @param name Column name.
+## @param micros Signed duration values in microseconds.
+## @return Duration Series.
+func seriesDuration(name: str, micros: List<int>) -> Series {
+    s = Series(name, DTYPE_DURATION, List<float>(), micros, List<str>(), List<bool>(), List<bool>())
+    s.nrows = len(micros)
+    s.allValid = true
+    return s
+}
+
+## Create a nullable Duration Series from signed microseconds and validity bitmap.
+##
+## @param name Column name.
+## @param micros Signed duration values in microseconds.
+## @param valid Validity bitmap.
+## @return Nullable Duration Series.
+func seriesNullableDuration(name: str, micros: List<int>, valid: List<bool>) -> Series {
+    if len(micros) != len(valid) { throw Error("micros and valid lengths must match") }
+    return Series(name, DTYPE_DURATION, List<float>(), micros, List<str>(), List<bool>(), valid)
+}
+
+## Parse duration strings ("1d", "2h", "30m", "500ms", "-15s") into a Duration Series.
+##
+## @param name Column name.
+## @param specs List of duration specification strings.
+## @return Duration Series.
+func seriesDurationFromStr(name: str, specs: List<str>) -> Series {
+    n = len(specs)
+    us = listFill(n, 0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        r = dtParseDurationUs(specs[i])
+        if r[0] == 1 {
+            us[i] = r[1]
+            nv[i] = true
+        }
+    }
+    return Series(name, DTYPE_DURATION, List<float>(), us, List<str>(), List<bool>(), nv)
+}
+
+## Extract civil days since 1970-01-01 for row i of a Date or Timestamp Series (respecting tzOffsetSec).
+##
+## @param s Temporal Series (DTYPE_DATE or DTYPE_TIMESTAMP).
+## @param i Zero-based row index.
+## @return Local calendar days since epoch.
+func dtSeriesLocalDays(s: Series, i: int) -> int {
+    if s.dtype == DTYPE_DATE { return s.ivals[i] }
+    return dtFloorDiv(s.ivals[i] + s.tzOffsetSec * DT_US_PER_SEC, DT_US_PER_DAY)
+}
+
+## Extract calendar year from a Date or Timestamp Series.
+##
+## @return Int64 Series of 4-digit years preserving nulls.
+func Series.dtYear() -> Series {
+    n = this.nrows
+    iv = listFill(n, 0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            iv[i] = dtCivilFromDays(dtSeriesLocalDays(this, i))[0]
+            nv[i] = true
+        }
+    }
+    return Series(this.name + "_year", DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), nv)
+}
+
+## Extract calendar month (1..12) from a Date or Timestamp Series.
+##
+## @return Int64 Series of months preserving nulls.
+func Series.dtMonth() -> Series {
+    n = this.nrows
+    iv = listFill(n, 0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            iv[i] = dtCivilFromDays(dtSeriesLocalDays(this, i))[1]
+            nv[i] = true
+        }
+    }
+    return Series(this.name + "_month", DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), nv)
+}
+
+## Extract day of month (1..31) from a Date or Timestamp Series.
+##
+## @return Int64 Series of days preserving nulls.
+func Series.dtDay() -> Series {
+    n = this.nrows
+    iv = listFill(n, 0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            iv[i] = dtCivilFromDays(dtSeriesLocalDays(this, i))[2]
+            nv[i] = true
+        }
+    }
+    return Series(this.name + "_day", DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), nv)
+}
+
+## Extract ISO weekday (0=Monday .. 6=Sunday) from a Date or Timestamp Series.
+##
+## @return Int64 Series of weekdays preserving nulls.
+func Series.dtWeekday() -> Series {
+    n = this.nrows
+    iv = listFill(n, 0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            iv[i] = dtWeekdayFromDays(dtSeriesLocalDays(this, i))
+            nv[i] = true
+        }
+    }
+    return Series(this.name + "_weekday", DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), nv)
+}
+
+## Extract local hour (0..23) from a Timestamp or Date Series.
+##
+## @return Int64 Series of hours preserving nulls.
+func Series.dtHour() -> Series {
+    n = this.nrows
+    iv = listFill(n, 0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            if this.dtype == DTYPE_TIMESTAMP {
+                localUs = this.ivals[i] + this.tzOffsetSec * DT_US_PER_SEC
+                remDay = dtFloorMod(localUs, DT_US_PER_DAY)
+                iv[i] = remDay / DT_US_PER_HOUR
+            }
+            nv[i] = true
+        }
+    }
+    return Series(this.name + "_hour", DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), nv)
+}
+
+## Extract local minute (0..59) from a Timestamp or Date Series.
+##
+## @return Int64 Series of minutes preserving nulls.
+func Series.dtMinute() -> Series {
+    n = this.nrows
+    iv = listFill(n, 0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            if this.dtype == DTYPE_TIMESTAMP {
+                localUs = this.ivals[i] + this.tzOffsetSec * DT_US_PER_SEC
+                remHour = dtFloorMod(localUs, DT_US_PER_HOUR)
+                iv[i] = remHour / DT_US_PER_MIN
+            }
+            nv[i] = true
+        }
+    }
+    return Series(this.name + "_minute", DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), nv)
+}
+
+## Extract local second (0..59) from a Timestamp or Date Series.
+##
+## @return Int64 Series of seconds preserving nulls.
+func Series.dtSecond() -> Series {
+    n = this.nrows
+    iv = listFill(n, 0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            if this.dtype == DTYPE_TIMESTAMP {
+                localUs = this.ivals[i] + this.tzOffsetSec * DT_US_PER_SEC
+                remMin = dtFloorMod(localUs, DT_US_PER_MIN)
+                iv[i] = remMin / DT_US_PER_SEC
+            }
+            nv[i] = true
+        }
+    }
+    return Series(this.name + "_second", DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), nv)
+}
+
+## Truncate a Date or Timestamp Series down to the start of a fixed or calendar interval ("1s", "5m", "1h", "1d", "1w", "1mo", "1y").
+##
+## @param every Interval specification string.
+## @return Truncated temporal Series preserving dtype and timezone.
+func Series.dtTruncate(every: str) -> Series {
+    spec = every.trim().toLower()
+    n = this.nrows
+    iv = listFill(n, 0)
+    nv = listFill(n, false)
+    if spec == "1mo" || spec == "1y" {
+        for i in range(n) {
+            if this.isValidAt(i) {
+                ymd = dtCivilFromDays(dtSeriesLocalDays(this, i))
+                tDay = 0
+                if spec == "1mo" { tDay = dtDaysFromCivil(ymd[0], ymd[1], 1) }
+                else { tDay = dtDaysFromCivil(ymd[0], 1, 1) }
+                if this.dtype == DTYPE_DATE { iv[i] = tDay }
+                else { iv[i] = tDay * DT_US_PER_DAY - this.tzOffsetSec * DT_US_PER_SEC }
+                nv[i] = true
+            }
+        }
+        s = Series(this.name, this.dtype, List<float>(), iv, List<str>(), List<bool>(), nv)
+        s.tzOffsetSec = this.tzOffsetSec
+        return s
+    }
+    parsed = dtParseDurationUs(spec)
+    if parsed[0] == 0 || parsed[1] <= 0 { throw Error("Unsupported dtTruncate interval: " + every) }
+    stepUs = parsed[1]
+    for i in range(n) {
+        if this.isValidAt(i) {
+            if this.dtype == DTYPE_DATE {
+                stepDays = stepUs / DT_US_PER_DAY
+                if stepDays < 1 { stepDays = 1 }
+                if spec == "1w" {
+                    d = this.ivals[i]
+                    iv[i] = d - dtWeekdayFromDays(d)
+                } else {
+                    iv[i] = dtFloorDiv(this.ivals[i], stepDays) * stepDays
+                }
+            } else {
+                localUs = this.ivals[i] + this.tzOffsetSec * DT_US_PER_SEC
+                if spec == "1w" {
+                    d = dtFloorDiv(localUs, DT_US_PER_DAY)
+                    monDay = d - dtWeekdayFromDays(d)
+                    iv[i] = monDay * DT_US_PER_DAY - this.tzOffsetSec * DT_US_PER_SEC
+                } else {
+                    tLocal = dtFloorDiv(localUs, stepUs) * stepUs
+                    iv[i] = tLocal - this.tzOffsetSec * DT_US_PER_SEC
+                }
+            }
+            nv[i] = true
+        }
+    }
+    s = Series(this.name, this.dtype, List<float>(), iv, List<str>(), List<bool>(), nv)
+    s.tzOffsetSec = this.tzOffsetSec
+    return s
+}
+
+## Re-tag a Timestamp Series with a different display timezone offset in seconds (preserves underlying UTC instant).
+##
+## @param tzOffsetSec New timezone offset in seconds from UTC (e.g. 32400 for +09:00).
+## @return Timestamp Series sharing exact UTC instants with updated tzOffsetSec.
+func Series.dtWithTimezone(tzOffsetSec: int) -> Series {
+    s = this.rename(this.name)
+    s.tzOffsetSec = tzOffsetSec
+    return s
+}
+
+## Convert a Timestamp Series to UTC display offset (0).
+##
+## @return UTC Timestamp Series.
+func Series.dtToUtc() -> Series {
+    return this.dtWithTimezone(0)
+}
+
+## Add a fixed duration (in microseconds) to every valid Date, Timestamp, or Duration entry.
+##
+## @param deltaUs Signed duration offset in microseconds.
+## @return Shifted temporal Series.
+func Series.dtAddDuration(deltaUs: int) -> Series {
+    n = this.nrows
+    iv = listFill(n, 0)
+    nv = listFill(n, false)
+    deltaVal = deltaUs
+    if this.dtype == DTYPE_DATE { deltaVal = deltaUs / DT_US_PER_DAY }
+    for i in range(n) {
+        if this.isValidAt(i) {
+            iv[i] = this.ivals[i] + deltaVal
+            nv[i] = true
+        }
+    }
+    s = Series(this.name, this.dtype, List<float>(), iv, List<str>(), List<bool>(), nv)
+    s.tzOffsetSec = this.tzOffsetSec
+    return s
+}
+
+## Compute elementwise duration difference (this - other) between two temporal Series as a Duration Series.
+##
+## @param other Right-hand Date, Timestamp, or Duration Series.
+## @return Duration Series in microseconds.
+func Series.dtDiff(other: Series) -> Series {
+    n = this.nrows
+    if other.nrows != n { throw Error("Series length mismatch in dtDiff") }
+    iv = listFill(n, 0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) && other.isValidAt(i) {
+            aUs = this.ivals[i]
+            if this.dtype == DTYPE_DATE { aUs *= DT_US_PER_DAY }
+            bUs = other.ivals[i]
+            if other.dtype == DTYPE_DATE { bUs *= DT_US_PER_DAY }
+            iv[i] = aUs - bUs
+            nv[i] = true
+        }
+    }
+    return Series(this.name + "_diff", DTYPE_DURATION, List<float>(), iv, List<str>(), List<bool>(), nv)
+}
+
+## Convert a Duration Series to fractional seconds as a float64 Series.
+##
+## @return Float64 Series of seconds.
+func Series.dtTotalSeconds() -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            fv[i] = float(this.ivals[i]) / float(DT_US_PER_SEC)
+            nv[i] = true
+        }
+    }
+    return Series(this.name + "_sec", DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Convert a Duration Series to fractional milliseconds as a float64 Series.
+##
+## @return Float64 Series of milliseconds.
+func Series.dtTotalMillis() -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            fv[i] = float(this.ivals[i]) / 1000.0
+            nv[i] = true
+        }
+    }
+    return Series(this.name + "_ms", DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}

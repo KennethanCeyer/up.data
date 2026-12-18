@@ -11,8 +11,8 @@ import {
     DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, Series,
     dataFormatFloat
 } from series
-import { DataFrame, dfEmpty } from dataframe
-import { buildInferredSeries, dataStripBom } from codec
+import { DataFrame, dfEmpty } from df
+import { buildInferredSeries, dataStripBom } from codec.schema
 
 ## Escape a string for safe JSON output.
 ##

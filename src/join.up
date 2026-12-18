@@ -1,8 +1,11 @@
-# up.data: High-performance flat-table & parallel hash joins (inner, left, right, outer, semi, anti, cross) and as-of joins
+# up.data: High-performance single- and multi-key hash joins (inner, left, right, full outer, semi, anti, cross) and as-of joins
 
 import c
-import { DTYPE_INT, Series, dataThreadCount, seriesNullableStr } from series
-import { DataFrame } from dataframe
+import {
+    DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
+    dataThreadCount, dtypeIsIntBacked, seriesNullableStr
+} from series
+import { DataFrame } from df.core
 
 ## Worker helper probing a dense unique int64 lookup table over [start, end) of a non-null left key column.
 ##
@@ -19,9 +22,7 @@ func joinProbeDenseUniqueWorker(pLk: Ptr, pTab: Ptr, minKey: int, span: int, pRI
     for i in range(start, end) {
         slot = pLk.readI64(i * 8) - minKey
         rj = -1
-        if slot >= 0 && slot < span {
-            rj = pTab.readI32(slot * 4)
-        }
+        if slot >= 0 && slot < span { rj = pTab.readI32(slot * 4) }
         pRIdx.writeI64(i * 8, rj)
         if rj >= 0 { hits += 1 }
     }
@@ -47,10 +48,7 @@ func joinProbeFlatHashUniqueWorker(pLk: Ptr, pHashKeys: Ptr, pHashVals: Ptr, mas
         while true {
             v = pHashVals.readI32(h * 4)
             if v < 0 { break }
-            if pHashKeys.readI64(h * 8) == k {
-                rj = v
-                break
-            }
+            if pHashKeys.readI64(h * 8) == k { rj = v; break }
             h = (h + 1) & mask
         }
         pRIdx.writeI64(i * 8, rj)
@@ -59,7 +57,99 @@ func joinProbeFlatHashUniqueWorker(pLk: Ptr, pHashKeys: Ptr, pHashVals: Ptr, mas
     return hits
 }
 
-## Fast parallel int64 inner/left join path for unique right-side keys (returns empty DataFrame sentinel when fallback is needed).
+## Normalize join mode aliases ("full" and "full_outer" map to "outer").
+##
+## @param how User-supplied join mode string.
+## @return Canonical join mode name.
+func joinNormalizeHow(how: str) -> str {
+    h = how.trim().toLower()
+    if h == "full" || h == "full_outer" || h == "full outer" { return "outer" }
+    return h
+}
+
+## Build and probe a dense unique int64 lookup table, returning hit count or -1 if right keys contain duplicates.
+##
+## @param pLk Left key pointer.
+## @param nl Left row count.
+## @param pRk Right key pointer.
+## @param nr Right row count.
+## @param minKey Minimum right key.
+## @param span Table span.
+## @param pRIdx Destination right-index array pointer.
+## @return Total matches (>= 0) or -1 on duplicate right key.
+func joinIntProbeDense(pLk: Ptr, nl: int, pRk: Ptr, nr: int, minKey: int, span: int, pRIdx: Ptr) -> int {
+    tabMem = c.alloc(span * 4)
+    pTab = tabMem.ptr()
+    pTab.fill(255, span * 4)
+    for j in range(nr) {
+        slot = pRk.readI64(j * 8) - minKey
+        if pTab.readI32(slot * 4) != -1 { return -1 }
+        pTab.writeI32(slot * 4, j)
+    }
+    w = dataThreadCount()
+    if w > 1 && nl >= 65536 {
+        chunk = (nl + w - 1) / w
+        flows = List<UpFlow<int>>()
+        r0 = 0
+        while r0 < nl {
+            r1 = r0 + chunk
+            if r1 > nl { r1 = nl }
+            flows.push(up joinProbeDenseUniqueWorker(pLk, pTab, minKey, span, pRIdx, r0, r1))
+            r0 = r1
+        }
+        tot = 0
+        for fi in range(len(flows)) { tot += down flows[fi] }
+        return tot
+    }
+    return joinProbeDenseUniqueWorker(pLk, pTab, minKey, span, pRIdx, 0, nl)
+}
+
+## Build and probe a flat open-addressing unique int64 hash table, returning hit count or -1 on duplicate right key.
+##
+## @param pLk Left key pointer.
+## @param nl Left row count.
+## @param pRk Right key pointer.
+## @param nr Right row count.
+## @param pRIdx Destination right-index array pointer.
+## @return Total matches (>= 0) or -1 on duplicate right key.
+func joinIntProbeHash(pLk: Ptr, nl: int, pRk: Ptr, nr: int, pRIdx: Ptr) -> int {
+    cap = 16
+    while cap < nr * 2 { cap *= 2 }
+    mask = cap - 1
+    hkMem = c.alloc(cap * 8)
+    hvMem = c.alloc(cap * 4)
+    pHk = hkMem.ptr()
+    pHv = hvMem.ptr()
+    pHv.fill(255, cap * 4)
+    for j in range(nr) {
+        k = pRk.readI64(j * 8)
+        h = ((k * 7046029254386353131) >> 24) & mask
+        while true {
+            cur = pHv.readI32(h * 4)
+            if cur < 0 { pHk.writeI64(h * 8, k); pHv.writeI32(h * 4, j); break }
+            if pHk.readI64(h * 8) == k { return -1 }
+            h = (h + 1) & mask
+        }
+    }
+    w = dataThreadCount()
+    if w > 1 && nl >= 65536 {
+        chunk = (nl + w - 1) / w
+        flows = List<UpFlow<int>>()
+        r0 = 0
+        while r0 < nl {
+            r1 = r0 + chunk
+            if r1 > nl { r1 = nl }
+            flows.push(up joinProbeFlatHashUniqueWorker(pLk, pHk, pHv, mask, pRIdx, r0, r1))
+            r0 = r1
+        }
+        tot = 0
+        for fi in range(len(flows)) { tot += down flows[fi] }
+        return tot
+    }
+    return joinProbeFlatHashUniqueWorker(pLk, pHk, pHv, mask, pRIdx, 0, nl)
+}
+
+## Fast parallel int64 inner/left join path for unique right-side keys (sets handled=1 when fast path succeeded).
 ##
 ## @param left Left DataFrame.
 ## @param right Right DataFrame.
@@ -79,7 +169,6 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
     }
     pLk = c.listPtr(lk.ivals)
     pRk = c.listPtr(rk.ivals)
-
     minKey = pRk.readI64(0)
     maxKey = minKey
     for j in range(1, nr) {
@@ -94,84 +183,21 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
 
     rIdxMem = c.alloc(nl * 8)
     pRIdx = rIdxMem.ptr()
-    w = dataThreadCount()
-    totalHits = 0
-
+    totalHits = -1
     if span > 0 && span <= maxDense {
-        tabMem = c.alloc(span * 4)
-        pTab = tabMem.ptr()
-        pTab.fill(255, span * 4)
-        for j in range(nr) {
-            slot = pRk.readI64(j * 8) - minKey
-            if pTab.readI32(slot * 4) != -1 {
-                # Duplicate right key detected -> delegate to general multi-match join
-                handled.writeI64(0, 0)
-                return left
-            }
-            pTab.writeI32(slot * 4, j)
-        }
-        if w > 1 && nl >= 65536 {
-            chunk = (nl + w - 1) / w
-            flows = List<UpFlow<int>>()
-            r0 = 0
-            while r0 < nl {
-                r1 = r0 + chunk
-                if r1 > nl { r1 = nl }
-                flows.push(up joinProbeDenseUniqueWorker(pLk, pTab, minKey, span, pRIdx, r0, r1))
-                r0 = r1
-            }
-            for fi in range(len(flows)) { totalHits += down flows[fi] }
-        } else {
-            totalHits = joinProbeDenseUniqueWorker(pLk, pTab, minKey, span, pRIdx, 0, nl)
-        }
+        totalHits = joinIntProbeDense(pLk, nl, pRk, nr, minKey, span, pRIdx)
     } else {
-        cap = 16
-        while cap < nr * 2 { cap *= 2 }
-        mask = cap - 1
-        hkMem = c.alloc(cap * 8)
-        hvMem = c.alloc(cap * 4)
-        pHk = hkMem.ptr()
-        pHv = hvMem.ptr()
-        pHv.fill(255, cap * 4)
-        for j in range(nr) {
-            k = pRk.readI64(j * 8)
-            h = ((k * 7046029254386353131) >> 24) & mask
-            while true {
-                cur = pHv.readI32(h * 4)
-                if cur < 0 {
-                    pHk.writeI64(h * 8, k)
-                    pHv.writeI32(h * 4, j)
-                    break
-                }
-                if pHk.readI64(h * 8) == k {
-                    handled.writeI64(0, 0)
-                    return left
-                }
-                h = (h + 1) & mask
-            }
-        }
-        if w > 1 && nl >= 65536 {
-            chunk = (nl + w - 1) / w
-            flows = List<UpFlow<int>>()
-            r0 = 0
-            while r0 < nl {
-                r1 = r0 + chunk
-                if r1 > nl { r1 = nl }
-                flows.push(up joinProbeFlatHashUniqueWorker(pLk, pHk, pHv, mask, pRIdx, r0, r1))
-                r0 = r1
-            }
-            for fi in range(len(flows)) { totalHits += down flows[fi] }
-        } else {
-            totalHits = joinProbeFlatHashUniqueWorker(pLk, pHk, pHv, mask, pRIdx, 0, nl)
-        }
+        totalHits = joinIntProbeHash(pLk, nl, pRk, nr, pRIdx)
+    }
+    if totalHits < 0 {
+        handled.writeI64(0, 0)
+        return left
     }
 
     handled.writeI64(0, 1)
     sameKey = leftKey == rightKey
     outCols = List<Series>()
     used = Map<str, bool>()
-
-    # Identity left-order fast path (every left row preserved in exact 0..nl-1 order)
     if how == "left" || totalHits == nl {
         allRightValid = totalHits == nl
         for colIdx in range(left.ncols()) {
@@ -188,14 +214,11 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
         }
         return DataFrame(outCols)
     }
-
-    # Partial inner match: compact matched (lIdx, rIdx)
     if totalHits == 0 {
         emptyIdx = c.alloc(8).ptr()
         for colIdx in range(left.ncols()) {
             s = left.cols[colIdx].takePtr(emptyIdx, 0, true)
-            outCols.push(s)
-            used.set(s.name, true)
+            outCols.push(s); used.set(s.name, true)
         }
         for colIdx in range(right.ncols()) {
             rc = right.cols[colIdx]
@@ -206,7 +229,6 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
         }
         return DataFrame(outCols)
     }
-
     lOutMem = c.alloc(totalHits * 8)
     rOutMem = c.alloc(totalHits * 8)
     pLOut = lOutMem.ptr()
@@ -214,16 +236,11 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
     pos = 0
     for i in range(nl) {
         rj = pRIdx.readI64(i * 8)
-        if rj >= 0 {
-            pLOut.writeI64(pos * 8, i)
-            pROut.writeI64(pos * 8, rj)
-            pos += 1
-        }
+        if rj >= 0 { pLOut.writeI64(pos * 8, i); pROut.writeI64(pos * 8, rj); pos += 1 }
     }
     for colIdx in range(left.ncols()) {
         s = left.cols[colIdx].takePtr(pLOut, totalHits, true)
-        outCols.push(s)
-        used.set(s.name, true)
+        outCols.push(s); used.set(s.name, true)
     }
     for colIdx in range(right.ncols()) {
         rc = right.cols[colIdx]
@@ -235,180 +252,76 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
     return DataFrame(outCols)
 }
 
-## Perform a relational hash join between two DataFrames on distinct left and right key columns.
+## Coalesce a shared join key column from left and right rows while preserving original dtype and temporal metadata.
+##
+## @param lk Left key Series.
+## @param rk Right key Series.
+## @param lIdx Left row indices (-1 for unmatched right rows).
+## @param rIdx Right row indices (-1 for unmatched left rows).
+## @return Coalesced Series preserving dtype.
+func joinCoalesceKeySeries(lk: Series, rk: Series, lIdx: List<int>, rIdx: List<int>) -> Series {
+    n = len(lIdx)
+    dt = lk.dtype
+    if dt == DTYPE_FLOAT && rk.dtype == DTYPE_FLOAT {
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        for p in range(n) {
+            if lIdx[p] >= 0 && lk.isValidAt(lIdx[p]) { fv[p] = lk.atFloat(lIdx[p]); nv[p] = true }
+            else if rIdx[p] >= 0 && rk.isValidAt(rIdx[p]) { fv[p] = rk.atFloat(rIdx[p]); nv[p] = true }
+        }
+        return Series(lk.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+    if dtypeIsIntBacked(dt) && rk.dtype == dt {
+        iv = listFill(n, 0)
+        nv = listFill(n, false)
+        for p in range(n) {
+            if lIdx[p] >= 0 && lk.isValidAt(lIdx[p]) { iv[p] = lk.atInt(lIdx[p]); nv[p] = true }
+            else if rIdx[p] >= 0 && rk.isValidAt(rIdx[p]) { iv[p] = rk.atInt(rIdx[p]); nv[p] = true }
+        }
+        s = Series(lk.name, dt, List<float>(), iv, List<str>(), List<bool>(), nv)
+        s.tzOffsetSec = lk.tzOffsetSec
+        return s
+    }
+    if dt == DTYPE_BOOL && rk.dtype == DTYPE_BOOL {
+        bv = listFill(n, false)
+        nv = listFill(n, false)
+        for p in range(n) {
+            if lIdx[p] >= 0 && lk.isValidAt(lIdx[p]) { bv[p] = lk.atBool(lIdx[p]); nv[p] = true }
+            else if rIdx[p] >= 0 && rk.isValidAt(rIdx[p]) { bv[p] = rk.atBool(rIdx[p]); nv[p] = true }
+        }
+        return Series(lk.name, DTYPE_BOOL, List<float>(), List<int>(), List<str>(), bv, nv)
+    }
+    sv = listFill(n, "")
+    nv = listFill(n, false)
+    for p in range(n) {
+        if lIdx[p] >= 0 && lk.isValidAt(lIdx[p]) { sv[p] = lk.atStr(lIdx[p]); nv[p] = true }
+        else if rIdx[p] >= 0 && rk.isValidAt(rIdx[p]) { sv[p] = rk.atStr(rIdx[p]); nv[p] = true }
+    }
+    return seriesNullableStr(lk.name, sv, nv)
+}
+
+## Perform a Cartesian cross join between left and right DataFrames.
 ##
 ## @param left Left DataFrame.
 ## @param right Right DataFrame.
-## @param leftKey Join key column in left.
-## @param rightKey Join key column in right.
-## @param how Join mode: "inner", "left", "right", "outer", "semi", "anti", or "cross".
-## @return Joined DataFrame with "_right" suffix on colliding non-key column names.
-func dfJoinOn(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, how: str) -> DataFrame {
-    if how == "cross" {
-        nl = left.nrows()
-        nr = right.nrows()
-        lIdx = listFill(nl * nr, 0)
-        rIdx = listFill(nl * nr, 0)
-        p = 0
-        for i in range(nl) {
-            for j in range(nr) {
-                lIdx[p] = i
-                rIdx[p] = j
-                p += 1
-            }
-        }
-        outCols = List<Series>()
-        used = Map<str, bool>()
-        for colIdx in range(left.ncols()) {
-            s = left.cols[colIdx].take(lIdx)
-            outCols.push(s)
-            used.set(s.name, true)
-        }
-        for colIdx in range(right.ncols()) {
-            rc = right.cols[colIdx]
-            s = rc.take(rIdx)
-            if used.has(s.name) { s = s.rename(s.name + "_right") }
-            outCols.push(s)
-        }
-        return DataFrame(outCols)
+## @return Cross-joined DataFrame with left.nrows() * right.nrows() rows.
+func dfJoinCross(left: DataFrame, right: DataFrame) -> DataFrame {
+    nl = left.nrows()
+    nr = right.nrows()
+    lIdx = listFill(nl * nr, 0)
+    rIdx = listFill(nl * nr, 0)
+    p = 0
+    for i in range(nl) {
+        for j in range(nr) { lIdx[p] = i; rIdx[p] = j; p += 1 }
     }
-
-    lk = left.col(leftKey)
-    rk = right.col(rightKey)
-    useIntKey = lk.dtype == DTYPE_INT && rk.dtype == DTYPE_INT
-
-    if useIntKey && (how == "inner" || how == "left") {
-        flagMem = c.alloc(8)
-        flagPtr = flagMem.ptr()
-        flagPtr.writeI64(0, 0)
-        fastRes = dfJoinIntUniqueFast(left, right, leftKey, rightKey, how, flagPtr)
-        if flagPtr.readI64(0) == 1 { return fastRes }
-    }
-
-    rBuckets = Map<str, List<int>>()
-    rIntBuckets = Map<int, List<int>>()
-    if useIntKey {
-        for j in range(rk.len()) {
-            if rk.isValidAt(j) {
-                ki = rk.ivals[j]
-                if !rIntBuckets.has(ki) {
-                    rIntBuckets.set(ki, [j])
-                } else {
-                    rIntBuckets.get(ki).push(j)
-                }
-            }
-        }
-    } else {
-        for j in range(rk.len()) {
-            if rk.isValidAt(j) {
-                k = rk.atStr(j)
-                if !rBuckets.has(k) {
-                    rBuckets.set(k, [j])
-                } else {
-                    rBuckets.get(k).push(j)
-                }
-            }
-        }
-    }
-
-    if how == "semi" || how == "anti" {
-        keep = List<int>()
-        for i in range(lk.len()) {
-            matched = false
-            if lk.isValidAt(i) {
-                if useIntKey { matched = rIntBuckets.has(lk.ivals[i]) }
-                else { matched = rBuckets.has(lk.atStr(i)) }
-            }
-            if (how == "semi" && matched) || (how == "anti" && !matched) {
-                keep.push(i)
-            }
-        }
-        return left.take(keep)
-    }
-
-    if how != "inner" && how != "left" && how != "right" && how != "outer" {
-        throw Error("Unsupported join mode: " + how)
-    }
-
-    lIdx = List<int>()
-    rIdx = List<int>()
-    rMatched = listFill(right.nrows(), false)
-
-    for i in range(lk.len()) {
-        if lk.isValidAt(i) {
-            if useIntKey {
-                ki = lk.ivals[i]
-                if rIntBuckets.has(ki) {
-                    hits = rIntBuckets.get(ki)
-                    for h in range(len(hits)) {
-                        rj = hits[h]
-                        lIdx.push(i)
-                        rIdx.push(rj)
-                        rMatched[rj] = true
-                    }
-                } else if how == "left" || how == "outer" {
-                    lIdx.push(i)
-                    rIdx.push(-1)
-                }
-            } else {
-                k = lk.atStr(i)
-                if rBuckets.has(k) {
-                    hits = rBuckets.get(k)
-                    for h in range(len(hits)) {
-                        rj = hits[h]
-                        lIdx.push(i)
-                        rIdx.push(rj)
-                        rMatched[rj] = true
-                    }
-                } else if how == "left" || how == "outer" {
-                    lIdx.push(i)
-                    rIdx.push(-1)
-                }
-            }
-        } else if how == "left" || how == "outer" {
-            lIdx.push(i)
-            rIdx.push(-1)
-        }
-    }
-
-    if how == "right" || how == "outer" {
-        for j in range(right.nrows()) {
-            if !rMatched[j] {
-                lIdx.push(-1)
-                rIdx.push(j)
-            }
-        }
-    }
-
     outCols = List<Series>()
     used = Map<str, bool>()
-    sameKey = leftKey == rightKey
     for colIdx in range(left.ncols()) {
-        lc = left.cols[colIdx]
-        s = lc.take(lIdx)
-        if sameKey && lc.name == leftKey && (how == "right" || how == "outer") {
-            n = len(lIdx)
-            sv = listFill(n, "")
-            nv = listFill(n, false)
-            for p in range(n) {
-                if lIdx[p] >= 0 && lk.isValidAt(lIdx[p]) {
-                    sv[p] = lk.atStr(lIdx[p])
-                    nv[p] = true
-                } else if rIdx[p] >= 0 && rk.isValidAt(rIdx[p]) {
-                    sv[p] = rk.atStr(rIdx[p])
-                    nv[p] = true
-                }
-            }
-            s = seriesNullableStr(leftKey, sv, nv)
-        }
-        outCols.push(s)
-        used.set(s.name, true)
+        s = left.cols[colIdx].take(lIdx)
+        outCols.push(s); used.set(s.name, true)
     }
     for colIdx in range(right.ncols()) {
         rc = right.cols[colIdx]
-        if sameKey && rc.name == rightKey {
-            continue
-        }
         s = rc.take(rIdx)
         if used.has(s.name) { s = s.rename(s.name + "_right") }
         outCols.push(s)
@@ -416,25 +329,305 @@ func dfJoinOn(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, ho
     return DataFrame(outCols)
 }
 
+## Build a composite join key string across keyCols for row r (returns empty string and ok=false when any key is null).
+##
+## @param cols Ordered key Series list.
+## @param r Row index.
+## @param okOut Single-element bool list receiving true iff all key columns are valid at row r.
+## @return Encoded composite key string.
+func joinCompositeKey(cols: List<Series>, r: int, okOut: List<bool>) -> str {
+    sb = StrBuf()
+    for k in range(len(cols)) {
+        c0 = cols[k]
+        if !c0.isValidAt(r) {
+            okOut[0] = false
+            return ""
+        }
+        if k > 0 { sb.append("\u001f") }
+        if dtypeIsIntBacked(c0.dtype) { sb.append(str(c0.ivals[r])) }
+        else { sb.append(c0.atStr(r)) }
+    }
+    okOut[0] = true
+    return sb.str()
+}
+
+## Materialize joined output columns from aligned (lIdx, rIdx) pairs, coalescing shared keys on right/outer joins.
+##
+## @param left Left DataFrame.
+## @param right Right DataFrame.
+## @param leftKeys Left join key column names.
+## @param rightKeys Right join key column names.
+## @param how Canonical join mode.
+## @param lIdx Left row indices.
+## @param rIdx Right row indices.
+## @return Materialized joined DataFrame.
+func joinAssembleOutput(left: DataFrame, right: DataFrame, leftKeys: List<str>, rightKeys: List<str>, how: str, lIdx: List<int>, rIdx: List<int>) -> DataFrame {
+    sharedKeySet = Map<str, bool>()
+    for k in range(len(leftKeys)) {
+        if leftKeys[k] == rightKeys[k] { sharedKeySet.set(leftKeys[k], true) }
+    }
+    outCols = List<Series>()
+    used = Map<str, bool>()
+    for colIdx in range(left.ncols()) {
+        lc = left.cols[colIdx]
+        s = lc.take(lIdx)
+        if sharedKeySet.has(lc.name) && (how == "right" || how == "outer") {
+            s = joinCoalesceKeySeries(lc, right.col(lc.name), lIdx, rIdx)
+        }
+        outCols.push(s)
+        used.set(s.name, true)
+    }
+    for colIdx in range(right.ncols()) {
+        rc = right.cols[colIdx]
+        if sharedKeySet.has(rc.name) { continue }
+        s = rc.take(rIdx)
+        if used.has(s.name) { s = s.rename(s.name + "_right") }
+        outCols.push(s)
+    }
+    return DataFrame(outCols)
+}
+
+## Perform a multi-key relational hash join supporting all 7 modes (inner, left, right, outer/full, semi, anti, cross).
+##
+## @param left Left DataFrame.
+## @param right Right DataFrame.
+## @param leftKeys Left join key column names.
+## @param rightKeys Right join key column names (must match leftKeys length).
+## @param how Join mode ("inner", "left", "right", "outer", "full", "semi", "anti", or "cross").
+## @return Joined DataFrame with SQL/Polars null-join semantics (NULL != NULL) and exact 1:N / M:N cardinality.
+func dfJoinMulti(left: DataFrame, right: DataFrame, leftKeys: List<str>, rightKeys: List<str>, how: str) -> DataFrame {
+    mode = joinNormalizeHow(how)
+    if mode == "cross" { return dfJoinCross(left, right) }
+    if len(leftKeys) == 0 || len(leftKeys) != len(rightKeys) {
+        throw Error("dfJoinMulti requires non-empty equal-length leftKeys and rightKeys")
+    }
+    if len(leftKeys) == 1 {
+        return dfJoinOn(left, right, leftKeys[0], rightKeys[0], mode)
+    }
+    if mode != "inner" && mode != "left" && mode != "right" && mode != "outer" && mode != "semi" && mode != "anti" {
+        throw Error("Unsupported join mode: " + how)
+    }
+
+    lCols = List<Series>()
+    rCols = List<Series>()
+    for k in range(len(leftKeys)) {
+        lCols.push(left.col(leftKeys[k]))
+        rCols.push(right.col(rightKeys[k]))
+    }
+
+    rBuckets = Map<str, List<int>>()
+    okFlag = [false]
+    nr = right.nrows()
+    for j in range(nr) {
+        key = joinCompositeKey(rCols, j, okFlag)
+        if okFlag[0] {
+            if !rBuckets.has(key) { rBuckets.set(key, [j]) }
+            else { rBuckets.get(key).push(j) }
+        }
+    }
+
+    nl = left.nrows()
+    if mode == "semi" || mode == "anti" {
+        keep = List<int>()
+        for i in range(nl) {
+            key = joinCompositeKey(lCols, i, okFlag)
+            matched = okFlag[0] && rBuckets.has(key)
+            if (mode == "semi" && matched) || (mode == "anti" && !matched) { keep.push(i) }
+        }
+        return left.take(keep)
+    }
+
+    lIdx = List<int>()
+    rIdx = List<int>()
+    rMatched = listFill(nr, false)
+    for i in range(nl) {
+        key = joinCompositeKey(lCols, i, okFlag)
+        if okFlag[0] && rBuckets.has(key) {
+            hits = rBuckets.get(key)
+            for h in range(len(hits)) {
+                rj = hits[h]
+                lIdx.push(i); rIdx.push(rj); rMatched[rj] = true
+            }
+        } else if mode == "left" || mode == "outer" {
+            lIdx.push(i); rIdx.push(-1)
+        }
+    }
+    if mode == "right" || mode == "outer" {
+        for j in range(nr) {
+            if !rMatched[j] { lIdx.push(-1); rIdx.push(j) }
+        }
+    }
+    return joinAssembleOutput(left, right, leftKeys, rightKeys, mode, lIdx, rIdx)
+}
+
+## Perform a relational hash join between two DataFrames on distinct left and right key columns.
+##
+## @param left Left DataFrame.
+## @param right Right DataFrame.
+## @param leftKey Join key column in left.
+## @param rightKey Join key column in right.
+## @param how Join mode: "inner", "left", "right", "outer"/"full", "semi", "anti", or "cross".
+## @return Joined DataFrame with "_right" suffix on colliding non-key column names.
+func dfJoinOn(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, how: str) -> DataFrame {
+    mode = joinNormalizeHow(how)
+    if mode == "cross" { return dfJoinCross(left, right) }
+    if mode != "inner" && mode != "left" && mode != "right" && mode != "outer" && mode != "semi" && mode != "anti" {
+        throw Error("Unsupported join mode: " + how)
+    }
+
+    lk = left.col(leftKey)
+    rk = right.col(rightKey)
+    useIntKey = dtypeIsIntBacked(lk.dtype) && lk.dtype == rk.dtype
+
+    if useIntKey && (mode == "inner" || mode == "left") {
+        flagMem = c.alloc(8)
+        flagPtr = flagMem.ptr()
+        flagPtr.writeI64(0, 0)
+        fastRes = dfJoinIntUniqueFast(left, right, leftKey, rightKey, mode, flagPtr)
+        if flagPtr.readI64(0) == 1 { return fastRes }
+    }
+
+    rBuckets = Map<str, List<int>>()
+    rIntBuckets = Map<int, List<int>>()
+    for j in range(rk.len()) {
+        if !rk.isValidAt(j) { continue }
+        if useIntKey {
+            ki = rk.ivals[j]
+            if !rIntBuckets.has(ki) { rIntBuckets.set(ki, [j]) } else { rIntBuckets.get(ki).push(j) }
+        } else {
+            k = rk.atStr(j)
+            if !rBuckets.has(k) { rBuckets.set(k, [j]) } else { rBuckets.get(k).push(j) }
+        }
+    }
+
+    if mode == "semi" || mode == "anti" {
+        keep = List<int>()
+        for i in range(lk.len()) {
+            matched = false
+            if lk.isValidAt(i) {
+                if useIntKey { matched = rIntBuckets.has(lk.ivals[i]) }
+                else { matched = rBuckets.has(lk.atStr(i)) }
+            }
+            if (mode == "semi" && matched) || (mode == "anti" && !matched) { keep.push(i) }
+        }
+        return left.take(keep)
+    }
+
+    lIdx = List<int>()
+    rIdx = List<int>()
+    rMatched = listFill(right.nrows(), false)
+    for i in range(lk.len()) {
+        matchedAny = false
+        if lk.isValidAt(i) {
+            if useIntKey {
+                ki = lk.ivals[i]
+                if rIntBuckets.has(ki) {
+                    hits = rIntBuckets.get(ki)
+                    for h in range(len(hits)) {
+                        rj = hits[h]
+                        lIdx.push(i); rIdx.push(rj); rMatched[rj] = true
+                    }
+                    matchedAny = true
+                }
+            } else {
+                k = lk.atStr(i)
+                if rBuckets.has(k) {
+                    hits = rBuckets.get(k)
+                    for h in range(len(hits)) {
+                        rj = hits[h]
+                        lIdx.push(i); rIdx.push(rj); rMatched[rj] = true
+                    }
+                    matchedAny = true
+                }
+            }
+        }
+        if !matchedAny && (mode == "left" || mode == "outer") {
+            lIdx.push(i); rIdx.push(-1)
+        }
+    }
+    if mode == "right" || mode == "outer" {
+        for j in range(right.nrows()) {
+            if !rMatched[j] { lIdx.push(-1); rIdx.push(j) }
+        }
+    }
+    return joinAssembleOutput(left, right, [leftKey], [rightKey], mode, lIdx, rIdx)
+}
+
 ## Perform a relational hash join between two DataFrames sharing the same key column name.
 ##
 ## @param left Left DataFrame.
 ## @param right Right DataFrame.
 ## @param keyCol Shared join key column name.
-## @param how Join mode: "inner", "left", "right", "outer", "semi", "anti", or "cross".
+## @param how Join mode: "inner", "left", "right", "outer"/"full", "semi", "anti", or "cross".
 ## @return Joined DataFrame.
 func dfJoin(left: DataFrame, right: DataFrame, keyCol: str, how: str) -> DataFrame {
     return dfJoinOn(left, right, keyCol, keyCol, how)
 }
 
-## Perform an ordered as-of join matching each numeric left key to the closest right key.
+## Core two-pointer as-of matcher mapping sorted left row indices to closest sorted right row indices with tolerance.
 ##
-## @param left Left DataFrame containing numeric keyCol.
-## @param right Right DataFrame containing numeric keyCol.
-## @param keyCol Shared numeric ordering key column (such as timestamp).
+## @param lk Left key Series.
+## @param lRows Ordered left row indices (sorted ascending by lk).
+## @param rk Right key Series.
+## @param rRows Ordered right row indices (sorted ascending by rk).
 ## @param direction Match direction: "backward" (<= left), "forward" (>= left), or "nearest".
-## @return Left-aligned DataFrame enriched with matched right columns.
-func dfJoinAsof(left: DataFrame, right: DataFrame, keyCol: str, direction: str) -> DataFrame {
+## @param tolerance Maximum allowed absolute difference (<= 0 disables tolerance check).
+## @param outRIdx Output right row indices array indexed by original left row index.
+func joinAsofMatchBucket(lk: Series, lRows: List<int>, rk: Series, rRows: List<int>, direction: str, tolerance: float, outRIdx: List<int>) {
+    nl = len(lRows)
+    nr = len(rRows)
+    if nl == 0 || nr == 0 { return }
+    hasTol = tolerance > 0.0
+    rPos = 0
+    for i in range(nl) {
+        li = lRows[i]
+        if !lk.isValidAt(li) { continue }
+        lv = lk.atFloat(li)
+        while rPos < nr && (!rk.isValidAt(rRows[rPos]) || rk.atFloat(rRows[rPos]) < lv) { rPos += 1 }
+        chosen = -1
+        if direction == "forward" {
+            if rPos < nr && rk.isValidAt(rRows[rPos]) { chosen = rRows[rPos] }
+        } else if direction == "nearest" {
+            candHi = -1
+            if rPos < nr && rk.isValidAt(rRows[rPos]) { candHi = rRows[rPos] }
+            candLo = -1
+            pLo = rPos - 1
+            while pLo >= 0 && !rk.isValidAt(rRows[pLo]) { pLo -= 1 }
+            if pLo >= 0 { candLo = rRows[pLo] }
+            if candLo >= 0 && candHi >= 0 {
+                dLo = lv - rk.atFloat(candLo)
+                dHi = rk.atFloat(candHi) - lv
+                if dLo <= dHi { chosen = candLo } else { chosen = candHi }
+            } else if candLo >= 0 { chosen = candLo }
+            else if candHi >= 0 { chosen = candHi }
+        } else {
+            if rPos < nr && rk.isValidAt(rRows[rPos]) && rk.atFloat(rRows[rPos]) == lv {
+                chosen = rRows[rPos]
+            } else {
+                pLo = rPos - 1
+                while pLo >= 0 && !rk.isValidAt(rRows[pLo]) { pLo -= 1 }
+                if pLo >= 0 { chosen = rRows[pLo] }
+            }
+        }
+        if chosen >= 0 && hasTol {
+            diff = lv - rk.atFloat(chosen)
+            if diff < 0.0 { diff = -diff }
+            if diff > tolerance { chosen = -1 }
+        }
+        outRIdx[li] = chosen
+    }
+}
+
+## Perform an ordered as-of join partitioned by exact equality on `byCols` with optional tolerance.
+##
+## @param left Left DataFrame containing numeric or temporal keyCol.
+## @param right Right DataFrame containing numeric or temporal keyCol.
+## @param keyCol Shared numeric/Date/Timestamp ordering key column.
+## @param byCols Exact-match grouping columns (empty for unpartitioned as-of join).
+## @param direction Match direction: "backward" (<= left), "forward" (>= left), or "nearest".
+## @param tolerance Maximum allowed absolute key difference (<= 0 disables tolerance).
+## @return Left-aligned DataFrame (sorted by keyCol) enriched with matched right columns.
+func dfJoinAsofBy(left: DataFrame, right: DataFrame, keyCol: str, byCols: List<str>, direction: str, tolerance: float) -> DataFrame {
     ls = left.sortBy(keyCol, true)
     rs = right.sortBy(keyCol, true)
     lk = ls.col(keyCol)
@@ -442,41 +635,43 @@ func dfJoinAsof(left: DataFrame, right: DataFrame, keyCol: str, direction: str) 
     nl = ls.nrows()
     nr = rs.nrows()
     rIdx = listFill(nl, -1)
-    if nr > 0 {
-        rPos = 0
-        for i in range(nl) {
-            if !lk.isValidAt(i) { continue }
-            lv = lk.atFloat(i)
-            while rPos < nr && (!rk.isValidAt(rPos) || rk.atFloat(rPos) < lv) {
-                rPos += 1
-            }
-            if direction == "forward" {
-                if rPos < nr && rk.isValidAt(rPos) { rIdx[i] = rPos }
-            } else if direction == "nearest" {
-                candHi = -1
-                if rPos < nr && rk.isValidAt(rPos) { candHi = rPos }
-                candLo = rPos - 1
-                while candLo >= 0 && !rk.isValidAt(candLo) { candLo -= 1 }
-                if candLo >= 0 && candHi >= 0 {
-                    dLo = lv - rk.atFloat(candLo)
-                    dHi = rk.atFloat(candHi) - lv
-                    if dLo <= dHi { rIdx[i] = candLo } else { rIdx[i] = candHi }
-                } else if candLo >= 0 {
-                    rIdx[i] = candLo
-                } else if candHi >= 0 {
-                    rIdx[i] = candHi
-                }
-            } else {
-                if rPos < nr && rk.isValidAt(rPos) && rk.atFloat(rPos) == lv {
-                    rIdx[i] = rPos
-                } else {
-                    candLo = rPos - 1
-                    while candLo >= 0 && !rk.isValidAt(candLo) { candLo -= 1 }
-                    if candLo >= 0 { rIdx[i] = candLo }
-                }
+
+    if len(byCols) == 0 {
+        lAll = listFill(nl, 0)
+        for i in range(nl) { lAll[i] = i }
+        rAll = listFill(nr, 0)
+        for j in range(nr) { rAll[j] = j }
+        joinAsofMatchBucket(lk, lAll, rk, rAll, direction, tolerance, rIdx)
+    } else {
+        lBy = List<Series>()
+        rBy = List<Series>()
+        for k in range(len(byCols)) { lBy.push(ls.col(byCols[k])); rBy.push(rs.col(byCols[k])) }
+        okFlag = [false]
+        rMap = Map<str, List<int>>()
+        for j in range(nr) {
+            key = joinCompositeKey(rBy, j, okFlag)
+            if okFlag[0] {
+                if !rMap.has(key) { rMap.set(key, [j]) } else { rMap.get(key).push(j) }
             }
         }
+        lMap = Map<str, List<int>>()
+        lOrder = List<str>()
+        for i in range(nl) {
+            key = joinCompositeKey(lBy, i, okFlag)
+            if okFlag[0] && rMap.has(key) {
+                if !lMap.has(key) { lMap.set(key, [i]); lOrder.push(key) }
+                else { lMap.get(key).push(i) }
+            }
+        }
+        for b in range(len(lOrder)) {
+            key = lOrder[b]
+            joinAsofMatchBucket(lk, lMap.get(key), rk, rMap.get(key), direction, tolerance, rIdx)
+        }
     }
+
+    skipRight = Map<str, bool>()
+    skipRight.set(keyCol, true)
+    for k in range(len(byCols)) { skipRight.set(byCols[k], true) }
     outCols = List<Series>()
     used = Map<str, bool>()
     for colIdx in range(ls.ncols()) {
@@ -485,10 +680,33 @@ func dfJoinAsof(left: DataFrame, right: DataFrame, keyCol: str, direction: str) 
     }
     for colIdx in range(rs.ncols()) {
         rc = rs.cols[colIdx]
-        if rc.name == keyCol { continue }
+        if skipRight.has(rc.name) { continue }
         s = rc.take(rIdx)
         if used.has(s.name) { s = s.rename(s.name + "_right") }
         outCols.push(s)
     }
     return DataFrame(outCols)
+}
+
+## Perform an ordered as-of join with maximum distance tolerance (unlimited when tolerance <= 0).
+##
+## @param left Left DataFrame containing numeric or temporal keyCol.
+## @param right Right DataFrame containing numeric or temporal keyCol.
+## @param keyCol Shared numeric/Date/Timestamp ordering key column.
+## @param direction Match direction: "backward" (<= left), "forward" (>= left), or "nearest".
+## @param tolerance Maximum allowed absolute key difference (<= 0 disables tolerance).
+## @return Left-aligned DataFrame enriched with matched right columns.
+func dfJoinAsofTolerance(left: DataFrame, right: DataFrame, keyCol: str, direction: str, tolerance: float) -> DataFrame {
+    return dfJoinAsofBy(left, right, keyCol, List<str>(), direction, tolerance)
+}
+
+## Perform an ordered as-of join matching each numeric/temporal left key to the closest right key.
+##
+## @param left Left DataFrame containing numeric or temporal keyCol.
+## @param right Right DataFrame containing numeric or temporal keyCol.
+## @param keyCol Shared numeric/Date/Timestamp ordering key column.
+## @param direction Match direction: "backward" (<= left), "forward" (>= left), or "nearest".
+## @return Left-aligned DataFrame enriched with matched right columns.
+func dfJoinAsof(left: DataFrame, right: DataFrame, keyCol: str, direction: str) -> DataFrame {
+    return dfJoinAsofBy(left, right, keyCol, List<str>(), direction, 0.0)
 }

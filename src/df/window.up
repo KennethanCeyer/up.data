@@ -1,0 +1,639 @@
+# up.data: Window functions (over partitionBy/orderBy), column window shortcuts, and time-series groupByDynamic/resample
+
+import math
+import {
+    DTYPE_DATE, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, DTYPE_TIMESTAMP, Series,
+    seriesFloat, seriesInt, seriesStr, seriesTimestampFromIso
+} from series
+import { DataFrame } from df.core
+import { dfGroupBy, dfGroupByMulti } from groupby
+
+## Partitioned and ordered window specification bound to a DataFrame (SQL/Polars `OVER (PARTITION BY ... ORDER BY ...)`).
+class WindowSpec {
+    df: DataFrame
+    partitionBy: List<str>
+    orderBy: List<str>
+    ascendingList: List<bool>
+
+    ## Construct a WindowSpec over df with partitioning and ordering columns.
+    ##
+    ## @param df Backing DataFrame.
+    ## @param partitionBy Grouping columns defining independent window partitions (empty means whole table).
+    ## @param orderBy Ordering columns applied within each partition (empty preserves input row order).
+    ## @param ascendingList Per-column ascending flags for orderBy (defaults to ascending).
+    func init(df: DataFrame, partitionBy: List<str>, orderBy: List<str>, ascendingList: List<bool>) {
+        this.df = df
+        this.partitionBy = partitionBy
+        this.orderBy = orderBy
+        this.ascendingList = ascendingList
+    }
+
+    ## Build ordered row index lists for every partition, preserving original DataFrame row indices.
+    ##
+    ## @return List of ordered row-index partitions.
+    func orderedPartitions() -> List<List<int>> {
+        n = this.df.nrows()
+        if n == 0 { return List<List<int>>() }
+        rawParts = List<List<int>>()
+        if len(this.partitionBy) == 0 {
+            allRows = listFill(n, 0)
+            for i in range(n) { allRows[i] = i }
+            rawParts.push(allRows)
+        } else {
+            pCols = List<Series>()
+            for k in range(len(this.partitionBy)) { pCols.push(this.df.col(this.partitionBy[k])) }
+            gMap = Map<str, int>()
+            for i in range(n) {
+                sb = StrBuf()
+                for j in range(len(pCols)) {
+                    if j > 0 { sb.append("\u001f") }
+                    if pCols[j].isValidAt(i) { sb.append("1:" + pCols[j].atStr(i)) }
+                    else { sb.append("0:") }
+                }
+                key = sb.str()
+                if !gMap.has(key) {
+                    gMap.set(key, len(rawParts))
+                    rawParts.push([i])
+                } else {
+                    rawParts[gMap.get(key)].push(i)
+                }
+            }
+        }
+        if len(this.orderBy) == 0 { return rawParts }
+        outParts = List<List<int>>()
+        for p in range(len(rawParts)) {
+            rows = rawParts[p]
+            m = len(rows)
+            if m <= 1 {
+                outParts.push(rows)
+                continue
+            }
+            cur = rows
+            k = len(this.orderBy) - 1
+            while k >= 0 {
+                asc = true
+                if k < len(this.ascendingList) { asc = this.ascendingList[k] }
+                keyCol = this.df.col(this.orderBy[k]).take(cur)
+                step = keyCol.argsort(asc)
+                next = listFill(m, 0)
+                for j in range(m) { next[j] = cur[step[j]] }
+                cur = next
+                k -= 1
+            }
+            outParts.push(cur)
+        }
+        return outParts
+    }
+
+    ## Check whether two rows have identical values across all orderBy columns (for tie ranking).
+    ##
+    ## @param rA First row index.
+    ## @param rB Second row index.
+    ## @return True when all orderBy keys match (including null == null for tie grouping).
+    func orderKeysEqual(rA: int, rB: int) -> bool {
+        if len(this.orderBy) == 0 { return false }
+        for k in range(len(this.orderBy)) {
+            col = this.df.col(this.orderBy[k])
+            va = col.isValidAt(rA)
+            vb = col.isValidAt(rB)
+            if va != vb { return false }
+            if va && col.atStr(rA) != col.atStr(rB) { return false }
+        }
+        return true
+    }
+
+    ## Assign 1-based sequential row numbers within each ordered partition (`ROW_NUMBER() OVER (...)`).
+    ##
+    ## @param outName Destination int64 column name.
+    ## @return DataFrame with outName attached.
+    func rowNumber(outName: str) -> DataFrame {
+        n = this.df.nrows()
+        iv = listFill(n, 0)
+        parts = this.orderedPartitions()
+        for p in range(len(parts)) {
+            rows = parts[p]
+            for j in range(len(rows)) { iv[rows[j]] = j + 1 }
+        }
+        return this.df.withCol(seriesInt(outName, iv))
+    }
+
+    ## Assign 1-based SQL competition ranks (1, 1, 3) within each ordered partition (`RANK() OVER (...)`).
+    ##
+    ## @param outName Destination int64 column name.
+    ## @return DataFrame with outName attached.
+    func rank(outName: str) -> DataFrame {
+        n = this.df.nrows()
+        iv = listFill(n, 0)
+        parts = this.orderedPartitions()
+        for p in range(len(parts)) {
+            rows = parts[p]
+            curRank = 1
+            for j in range(len(rows)) {
+                if j > 0 && !this.orderKeysEqual(rows[j - 1], rows[j]) { curRank = j + 1 }
+                iv[rows[j]] = curRank
+            }
+        }
+        return this.df.withCol(seriesInt(outName, iv))
+    }
+
+    ## Assign 1-based SQL dense ranks (1, 1, 2) within each ordered partition (`DENSE_RANK() OVER (...)`).
+    ##
+    ## @param outName Destination int64 column name.
+    ## @return DataFrame with outName attached.
+    func denseRank(outName: str) -> DataFrame {
+        n = this.df.nrows()
+        iv = listFill(n, 0)
+        parts = this.orderedPartitions()
+        for p in range(len(parts)) {
+            rows = parts[p]
+            curRank = 1
+            for j in range(len(rows)) {
+                if j > 0 && !this.orderKeysEqual(rows[j - 1], rows[j]) { curRank += 1 }
+                iv[rows[j]] = curRank
+            }
+        }
+        return this.df.withCol(seriesInt(outName, iv))
+    }
+
+    ## Shift values backward within each partition (`LAG(col, periods) OVER (...)`), preserving original dtype and nulls.
+    ##
+    ## @param colName Source column name.
+    ## @param periods Positive lag offset.
+    ## @param outName Destination column name.
+    ## @return DataFrame with outName attached.
+    func lag(colName: str, periods: int, outName: str) -> DataFrame {
+        n = this.df.nrows()
+        srcIdx = listFill(n, -1)
+        parts = this.orderedPartitions()
+        for p in range(len(parts)) {
+            rows = parts[p]
+            m = len(rows)
+            for j in range(m) {
+                prev = j - periods
+                if prev >= 0 && prev < m { srcIdx[rows[j]] = rows[prev] }
+            }
+        }
+        return this.df.withCol(this.df.col(colName).take(srcIdx).rename(outName))
+    }
+
+    ## Shift values forward within each partition (`LEAD(col, periods) OVER (...)`), preserving original dtype and nulls.
+    ##
+    ## @param colName Source column name.
+    ## @param periods Positive lead offset.
+    ## @param outName Destination column name.
+    ## @return DataFrame with outName attached.
+    func lead(colName: str, periods: int, outName: str) -> DataFrame {
+        return this.lag(colName, -periods, outName)
+    }
+
+    ## Compute partitioned cumulative sum (`SUM(col) OVER (PARTITION BY ... ORDER BY ... ROWS UNBOUNDED PRECEDING)`).
+    ##
+    ## @param colName Source numeric column name.
+    ## @param outName Destination float64 column name.
+    ## @return DataFrame with outName attached.
+    func cumSum(colName: str, outName: str) -> DataFrame {
+        col = this.df.col(colName)
+        n = this.df.nrows()
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        parts = this.orderedPartitions()
+        for p in range(len(parts)) {
+            rows = parts[p]
+            acc = 0.0
+            for j in range(len(rows)) {
+                r = rows[j]
+                if col.isValidAt(r) {
+                    acc += col.atFloat(r)
+                    fv[r] = acc
+                    nv[r] = true
+                }
+            }
+        }
+        return this.df.withCol(Series(outName, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv))
+    }
+
+    ## Compute partitioned cumulative minimum (`MIN(col) OVER (... ROWS UNBOUNDED PRECEDING)`).
+    ##
+    ## @param colName Source numeric column name.
+    ## @param outName Destination float64 column name.
+    ## @return DataFrame with outName attached.
+    func cumMin(colName: str, outName: str) -> DataFrame {
+        col = this.df.col(colName)
+        n = this.df.nrows()
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        parts = this.orderedPartitions()
+        for p in range(len(parts)) {
+            rows = parts[p]
+            found = false
+            best = 0.0
+            for j in range(len(rows)) {
+                r = rows[j]
+                if col.isValidAt(r) {
+                    v = col.atFloat(r)
+                    if !found || v < best { best = v; found = true }
+                    fv[r] = best
+                    nv[r] = true
+                }
+            }
+        }
+        return this.df.withCol(Series(outName, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv))
+    }
+
+    ## Compute partitioned cumulative maximum (`MAX(col) OVER (... ROWS UNBOUNDED PRECEDING)`).
+    ##
+    ## @param colName Source numeric column name.
+    ## @param outName Destination float64 column name.
+    ## @return DataFrame with outName attached.
+    func cumMax(colName: str, outName: str) -> DataFrame {
+        col = this.df.col(colName)
+        n = this.df.nrows()
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        parts = this.orderedPartitions()
+        for p in range(len(parts)) {
+            rows = parts[p]
+            found = false
+            best = 0.0
+            for j in range(len(rows)) {
+                r = rows[j]
+                if col.isValidAt(r) {
+                    v = col.atFloat(r)
+                    if !found || v > best { best = v; found = true }
+                    fv[r] = best
+                    nv[r] = true
+                }
+            }
+        }
+        return this.df.withCol(Series(outName, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv))
+    }
+
+    ## Apply a per-partition Series transformation (rolling/ewm) and scatter results back to original row indices.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param outName Destination float64 column name.
+    ## @param op Kind tag: 1=rollingMean, 2=rollingSum, 3=rollingStd, 4=rollingMin, 5=rollingMax, 6=rollingQuantile, 7=ewmMean.
+    ## @param window Window size for rolling ops.
+    ## @param param Float parameter (quantile q or EWMA alpha).
+    ## @return DataFrame with outName attached.
+    func applyPartitionSeriesOp(colName: str, outName: str, op: int, window: int, param: float) -> DataFrame {
+        col = this.df.col(colName)
+        n = this.df.nrows()
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        parts = this.orderedPartitions()
+        for p in range(len(parts)) {
+            rows = parts[p]
+            sub = col.take(rows)
+            res = sub
+            if op == 1 { res = sub.rollingMean(window) }
+            else if op == 2 { res = sub.rollingSum(window) }
+            else if op == 3 { res = sub.rollingStd(window) }
+            else if op == 4 { res = sub.rollingMin(window) }
+            else if op == 5 { res = sub.rollingMax(window) }
+            else if op == 6 { res = sub.rollingQuantile(window, param) }
+            else { res = sub.ewmMean(param) }
+            for j in range(len(rows)) {
+                if res.isValidAt(j) {
+                    fv[rows[j]] = res.atFloat(j)
+                    nv[rows[j]] = true
+                }
+            }
+        }
+        return this.df.withCol(Series(outName, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv))
+    }
+
+    ## Compute partitioned rolling mean over a trailing window of size window.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param window Window width (>= 1).
+    ## @param outName Destination column name.
+    ## @return DataFrame with outName attached.
+    func rollingMean(colName: str, window: int, outName: str) -> DataFrame {
+        return this.applyPartitionSeriesOp(colName, outName, 1, window, 0.0)
+    }
+
+    ## Compute partitioned rolling sum over a trailing window of size window.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param window Window width (>= 1).
+    ## @param outName Destination column name.
+    ## @return DataFrame with outName attached.
+    func rollingSum(colName: str, window: int, outName: str) -> DataFrame {
+        return this.applyPartitionSeriesOp(colName, outName, 2, window, 0.0)
+    }
+
+    ## Compute partitioned rolling sample standard deviation over a trailing window of size window.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param window Window width (>= 2).
+    ## @param outName Destination column name.
+    ## @return DataFrame with outName attached.
+    func rollingStd(colName: str, window: int, outName: str) -> DataFrame {
+        return this.applyPartitionSeriesOp(colName, outName, 3, window, 0.0)
+    }
+
+    ## Compute partitioned rolling minimum over a trailing window of size window.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param window Window width (>= 1).
+    ## @param outName Destination column name.
+    ## @return DataFrame with outName attached.
+    func rollingMin(colName: str, window: int, outName: str) -> DataFrame {
+        return this.applyPartitionSeriesOp(colName, outName, 4, window, 0.0)
+    }
+
+    ## Compute partitioned rolling maximum over a trailing window of size window.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param window Window width (>= 1).
+    ## @param outName Destination column name.
+    ## @return DataFrame with outName attached.
+    func rollingMax(colName: str, window: int, outName: str) -> DataFrame {
+        return this.applyPartitionSeriesOp(colName, outName, 5, window, 0.0)
+    }
+
+    ## Compute partitioned rolling linear-interpolated quantile q in [0, 1] over a trailing window.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param window Window width (>= 1).
+    ## @param q Quantile fraction in [0.0, 1.0].
+    ## @param outName Destination column name.
+    ## @return DataFrame with outName attached.
+    func rollingQuantile(colName: str, window: int, q: float, outName: str) -> DataFrame {
+        return this.applyPartitionSeriesOp(colName, outName, 6, window, q)
+    }
+
+    ## Compute partitioned exponentially weighted moving average (EWMA) with smoothing factor alpha.
+    ##
+    ## @param colName Source numeric column name.
+    ## @param alpha Smoothing weight in (0, 1].
+    ## @param outName Destination column name.
+    ## @return DataFrame with outName attached.
+    func ewmMean(colName: str, alpha: float, outName: str) -> DataFrame {
+        return this.applyPartitionSeriesOp(colName, outName, 7, 1, alpha)
+    }
+
+    ## Broadcast the total partition sum back to every row (`SUM(col) OVER (PARTITION BY ...)`).
+    ##
+    ## @param colName Source numeric column name.
+    ## @param outName Destination float64 column name.
+    ## @return DataFrame with outName attached.
+    func sum(colName: str, outName: str) -> DataFrame {
+        col = this.df.col(colName)
+        n = this.df.nrows()
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        parts = this.orderedPartitions()
+        for p in range(len(parts)) {
+            rows = parts[p]
+            acc = 0.0
+            cnt = 0
+            for j in range(len(rows)) {
+                r = rows[j]
+                if col.isValidAt(r) { acc += col.atFloat(r); cnt += 1 }
+            }
+            if cnt > 0 {
+                for j in range(len(rows)) { fv[rows[j]] = acc; nv[rows[j]] = true }
+            }
+        }
+        return this.df.withCol(Series(outName, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv))
+    }
+
+    ## Broadcast the partition arithmetic mean back to every row (`AVG(col) OVER (PARTITION BY ...)`).
+    ##
+    ## @param colName Source numeric column name.
+    ## @param outName Destination float64 column name.
+    ## @return DataFrame with outName attached.
+    func mean(colName: str, outName: str) -> DataFrame {
+        col = this.df.col(colName)
+        n = this.df.nrows()
+        fv = listFill(n, 0.0)
+        nv = listFill(n, false)
+        parts = this.orderedPartitions()
+        for p in range(len(parts)) {
+            rows = parts[p]
+            acc = 0.0
+            cnt = 0
+            for j in range(len(rows)) {
+                r = rows[j]
+                if col.isValidAt(r) { acc += col.atFloat(r); cnt += 1 }
+            }
+            if cnt > 0 {
+                avg = acc / float(cnt)
+                for j in range(len(rows)) { fv[rows[j]] = avg; nv[rows[j]] = true }
+            }
+        }
+        return this.df.withCol(Series(outName, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv))
+    }
+
+    ## Broadcast the partition non-null observation count back to every row (`COUNT(col) OVER (PARTITION BY ...)`).
+    ##
+    ## @param colName Source column name.
+    ## @param outName Destination int64 column name.
+    ## @return DataFrame with outName attached.
+    func count(colName: str, outName: str) -> DataFrame {
+        col = this.df.col(colName)
+        n = this.df.nrows()
+        iv = listFill(n, 0)
+        parts = this.orderedPartitions()
+        for p in range(len(parts)) {
+            rows = parts[p]
+            cnt = 0
+            for j in range(len(rows)) {
+                if col.isValidAt(rows[j]) { cnt += 1 }
+            }
+            for j in range(len(rows)) { iv[rows[j]] = cnt }
+        }
+        return this.df.withCol(seriesInt(outName, iv))
+    }
+}
+
+## Open a SQL/Polars-style window specification over this DataFrame (`df.over(["dept"], ["ts"], [true]).rank("rk")`).
+##
+## @param partitionBy Grouping columns (empty for whole-table window).
+## @param orderBy Ordering columns within each partition (empty for input order).
+## @param ascendingList Ascending sort flags for orderBy.
+## @return WindowSpec handle ready for window functions.
+func DataFrame.over(partitionBy: List<str>, orderBy: List<str>, ascendingList: List<bool>) -> WindowSpec {
+    return WindowSpec(this, partitionBy, orderBy, ascendingList)
+}
+
+## Shorthand for single-column partition and ascending single-column order window specification.
+##
+## @param partitionCol Single partition key column (empty string for whole-table window).
+## @param orderCol Single ascending order column (empty string for input order).
+## @return WindowSpec handle.
+func DataFrame.overPartition(partitionCol: str, orderCol: str) -> WindowSpec {
+    pCols = List<str>()
+    if len(partitionCol) > 0 { pCols.push(partitionCol) }
+    oCols = List<str>()
+    aCols = List<bool>()
+    if len(orderCol) > 0 { oCols.push(orderCol); aCols.push(true) }
+    return WindowSpec(this, pCols, oCols, aCols)
+}
+
+## Compute rolling arithmetic mean over colName and attach as outName.
+##
+## @param colName Source numeric column name.
+## @param window Window size (>= 1).
+## @param outName Destination column name.
+## @return Updated DataFrame.
+func DataFrame.rollingMeanCol(colName: str, window: int, outName: str) -> DataFrame {
+    return this.withCol(this.col(colName).rollingMean(window).rename(outName))
+}
+
+## Compute rolling sum over colName and attach as outName.
+##
+## @param colName Source numeric column name.
+## @param window Window size (>= 1).
+## @param outName Destination column name.
+## @return Updated DataFrame.
+func DataFrame.rollingSumCol(colName: str, window: int, outName: str) -> DataFrame {
+    return this.withCol(this.col(colName).rollingSum(window).rename(outName))
+}
+
+## Compute rolling standard deviation over colName and attach as outName.
+##
+## @param colName Source numeric column name.
+## @param window Window size (>= 2).
+## @param outName Destination column name.
+## @return Updated DataFrame.
+func DataFrame.rollingStdCol(colName: str, window: int, outName: str) -> DataFrame {
+    return this.withCol(this.col(colName).rollingStd(window).rename(outName))
+}
+
+## Compute rolling quantile q over colName and attach as outName.
+##
+## @param colName Source numeric column name.
+## @param window Window size (>= 1).
+## @param q Quantile fraction in [0, 1].
+## @param outName Destination column name.
+## @return Updated DataFrame.
+func DataFrame.rollingQuantileCol(colName: str, window: int, q: float, outName: str) -> DataFrame {
+    return this.withCol(this.col(colName).rollingQuantile(window, q).rename(outName))
+}
+
+## Compute exponentially weighted moving average over colName and attach as outName.
+##
+## @param colName Source numeric column name.
+## @param alpha Smoothing factor in (0, 1].
+## @param outName Destination column name.
+## @return Updated DataFrame.
+func DataFrame.ewmMeanCol(colName: str, alpha: float, outName: str) -> DataFrame {
+    return this.withCol(this.col(colName).ewmMean(alpha).rename(outName))
+}
+
+## Compute cumulative sum over colName and attach as outName.
+##
+## @param colName Source numeric column name.
+## @param outName Destination column name.
+## @return Updated DataFrame.
+func DataFrame.cumsumCol(colName: str, outName: str) -> DataFrame {
+    return this.withCol(this.col(colName).cumsum().rename(outName))
+}
+
+## Compute rank over colName and attach as outName.
+##
+## @param colName Source numeric column name.
+## @param outName Destination column name.
+## @param ascending Rank smallest first when true.
+## @return Updated DataFrame.
+func DataFrame.rankCol(colName: str, outName: str, ascending: bool) -> DataFrame {
+    return this.withCol(this.col(colName).rank(ascending, false).rename(outName))
+}
+
+## Compute z-score standardization over colName and attach as outName.
+##
+## @param colName Source numeric column name.
+## @param outName Destination column name.
+## @return Updated DataFrame.
+func DataFrame.zscoreCol(colName: str, outName: str) -> DataFrame {
+    return this.withCol(this.col(colName).zscore().rename(outName))
+}
+
+## Resolve a time column as a Date or Timestamp Series (auto-parsing ISO-8601 strings when needed).
+##
+## @param df Source DataFrame.
+## @param timeCol Column name.
+## @return Temporal Series (DTYPE_DATE or DTYPE_TIMESTAMP).
+func dfResolveTemporalCol(df: DataFrame, timeCol: str) -> Series {
+    col = df.col(timeCol)
+    if col.dtype == DTYPE_DATE || col.dtype == DTYPE_TIMESTAMP { return col }
+    if col.dtype == DTYPE_STR { return seriesTimestampFromIso(timeCol, col.toStrList()) }
+    throw Error("groupByDynamic/resample requires a Date, Timestamp, or ISO-8601 str column: " + timeCol)
+}
+
+## Aggregate rows into fixed or calendar time buckets (Polars `group_by_dynamic`), sorted chronologically.
+##
+## @param timeCol Date, Timestamp, or ISO-8601 string column.
+## @param every Bucket interval ("1s", "5m", "15m", "1h", "1d", "1w", "1mo", "1y").
+## @param valCol Numeric column to aggregate.
+## @param metrics Metrics list ("count", "sum", "mean", "min", "max", "std", "median").
+## @return Chronologically sorted bucket aggregation DataFrame.
+func DataFrame.groupByDynamic(timeCol: str, every: str, valCol: str, metrics: List<str>) -> DataFrame {
+    tcol = dfResolveTemporalCol(this, timeCol)
+    buckets = tcol.dtTruncate(every).rename(timeCol)
+    work = this.withCol(buckets).filterNotNull(timeCol)
+    grouped = dfGroupBy(work, timeCol).agg(valCol, metrics)
+    # Re-attach typed temporal bucket column and sort chronologically
+    bStrs = grouped.col(timeCol).toStrList()
+    if tcol.dtype == DTYPE_DATE {
+        # Sort ISO-8601 YYYY-MM-DD ascending (lexicographic == chronological)
+        return grouped.sortBy(timeCol, true)
+    }
+    tsTyped = seriesTimestampFromIso(timeCol, bStrs).dtWithTimezone(tcol.tzOffsetSec)
+    return grouped.withCol(tsTyped).sortBy(timeCol, true)
+}
+
+## Aggregate rows into time buckets partitioned by additional `byCols` grouping keys.
+##
+## @param timeCol Date, Timestamp, or ISO-8601 string column.
+## @param every Bucket interval ("1m", "1h", "1d", "1w", "1mo", "1y").
+## @param byCols Additional categorical/key grouping columns.
+## @param valCol Numeric column to aggregate.
+## @param metrics Metrics list ("count", "sum", "mean", "min", "max", "std", "median").
+## @return Chronologically sorted bucket aggregation DataFrame.
+func DataFrame.groupByDynamicBy(timeCol: str, every: str, byCols: List<str>, valCol: str, metrics: List<str>) -> DataFrame {
+    if len(byCols) == 0 { return this.groupByDynamic(timeCol, every, valCol, metrics) }
+    tcol = dfResolveTemporalCol(this, timeCol)
+    buckets = tcol.dtTruncate(every).rename(timeCol)
+    work = this.withCol(buckets).filterNotNull(timeCol)
+    keys = List<str>()
+    for i in range(len(byCols)) { keys.push(byCols[i]) }
+    keys.push(timeCol)
+    grouped = dfGroupByMulti(work, keys, "\u001f").agg(valCol, metrics)
+    compCol = grouped.cols[0]
+    ng = grouped.nrows()
+    outCols = List<Series>()
+    for k in range(len(keys)) {
+        vals = listFill(ng, "")
+        for r in range(ng) {
+            parts = compCol.atStr(r).split("\u001f")
+            if k < len(parts) { vals[r] = parts[k] }
+        }
+        if k == len(keys) - 1 && tcol.dtype == DTYPE_TIMESTAMP {
+            outCols.push(seriesTimestampFromIso(timeCol, vals).dtWithTimezone(tcol.tzOffsetSec))
+        } else {
+            outCols.push(seriesStr(keys[k], vals))
+        }
+    }
+    for m in range(1, grouped.ncols()) { outCols.push(grouped.cols[m]) }
+    resDf = DataFrame(outCols)
+    sortCols = List<str>()
+    sortAsc = List<bool>()
+    for i in range(len(keys)) { sortCols.push(keys[i]); sortAsc.push(true) }
+    return resDf.sortByMulti(sortCols, sortAsc)
+}
+
+## Pandas-style time-series resampling over fixed or calendar buckets ("1m", "1h", "1d", "1w", "1mo", "1y").
+##
+## @param timeCol Date, Timestamp, or ISO-8601 string column.
+## @param rule Resample interval specification.
+## @param valCol Numeric column to aggregate.
+## @param agg Single metric name ("sum", "mean", "min", "max", "count", "std", "median").
+## @return Resampled DataFrame with columns [timeCol, valCol].
+func DataFrame.resample(timeCol: str, rule: str, valCol: str, agg: str) -> DataFrame {
+    res = this.groupByDynamic(timeCol, rule, valCol, [agg])
+    return res.rename(agg, valCol)
+}

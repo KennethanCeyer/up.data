@@ -1,0 +1,524 @@
+# up.data: DataFrame reshaping (concat, melt/unpivot, pivot, crosstab, explode), formatting, and fluent I/O methods
+
+import c
+import {
+    DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
+    dtypeIsIntBacked, seriesBool, seriesFloat, seriesInt, seriesNullableFloat, seriesNullableStr, seriesStr
+} from series
+import { DataFrame } from df.core
+import {
+    dfToCsv, dfToJson, dfToJsonl, dfToToml, dfToTsv, dfToYaml,
+    encodeArrowIpc, encodeParquet, encodeUpdf, encodeXlsx,
+    writeArrowIpc, writeCsv, writeJson, writeJsonl, writeParquet,
+    writeToml, writeTsv, writeUpdf, writeXlsx, writeYaml
+} from codec
+import { renderTerminalTable, toUpnoteTableJson } from terminal
+
+## Vertically concatenate two DataFrames with identical schemas (preserves temporal dtypes and timezones).
+##
+## @param a Top DataFrame.
+## @param b Bottom DataFrame.
+## @return Combined DataFrame with a.nrows() + b.nrows() rows.
+func dfConcatRows(a: DataFrame, b: DataFrame) -> DataFrame {
+    if a.ncols() == 0 { return b }
+    if b.ncols() == 0 { return a }
+    if a.ncols() != b.ncols() { throw Error("dfConcatRows column count mismatch") }
+    out = List<Series>()
+    na = a.nrows()
+    nb = b.nrows()
+    ntot = na + nb
+    for j in range(a.ncols()) {
+        ca = a.cols[j]
+        cb = b.col(ca.name)
+        bothValid = ca.allValid && cb.allValid
+        if ca.dtype == DTYPE_FLOAT || cb.dtype == DTYPE_FLOAT {
+            fv = listFill(ntot, 0.0)
+            if bothValid {
+                for i in range(na) { fv[i] = ca.atFloat(i) }
+                for i in range(nb) { fv[na + i] = cb.atFloat(i) }
+                out.push(seriesFloat(ca.name, fv))
+            } else {
+                nv = listFill(ntot, false)
+                for i in range(na) { if ca.isValidAt(i) { fv[i] = ca.atFloat(i); nv[i] = true } }
+                for i in range(nb) { if cb.isValidAt(i) { fv[na + i] = cb.atFloat(i); nv[na + i] = true } }
+                out.push(Series(ca.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv))
+            }
+        } else if dtypeIsIntBacked(ca.dtype) && ca.dtype == cb.dtype {
+            iv = listFill(ntot, 0)
+            if bothValid {
+                if na > 0 { c.listPtr(iv).copyFrom(c.listPtr(ca.ivals), na * 8) }
+                if nb > 0 { c.listPtr(iv).offset(na * 8).copyFrom(c.listPtr(cb.ivals), nb * 8) }
+                s = Series(ca.name, ca.dtype, List<float>(), iv, List<str>(), List<bool>(), List<bool>())
+                s.nrows = ntot
+                s.allValid = true
+                s.tzOffsetSec = ca.tzOffsetSec
+                out.push(s)
+            } else {
+                nv = listFill(ntot, false)
+                for i in range(na) { if ca.isValidAt(i) { iv[i] = ca.ivals[i]; nv[i] = true } }
+                for i in range(nb) { if cb.isValidAt(i) { iv[na + i] = cb.ivals[i]; nv[na + i] = true } }
+                s = Series(ca.name, ca.dtype, List<float>(), iv, List<str>(), List<bool>(), nv)
+                s.tzOffsetSec = ca.tzOffsetSec
+                out.push(s)
+            }
+        } else if ca.dtype == DTYPE_BOOL && cb.dtype == DTYPE_BOOL {
+            bv = listFill(ntot, false)
+            if bothValid {
+                for i in range(na) { bv[i] = ca.bvals[i] }
+                for i in range(nb) { bv[na + i] = cb.bvals[i] }
+                out.push(seriesBool(ca.name, bv))
+            } else {
+                nv = listFill(ntot, false)
+                for i in range(na) { if ca.isValidAt(i) { bv[i] = ca.bvals[i]; nv[i] = true } }
+                for i in range(nb) { if cb.isValidAt(i) { bv[na + i] = cb.bvals[i]; nv[na + i] = true } }
+                out.push(Series(ca.name, DTYPE_BOOL, List<float>(), List<int>(), List<str>(), bv, nv))
+            }
+        } else {
+            sv = listFill(ntot, "")
+            if bothValid {
+                for i in range(na) { sv[i] = ca.atStr(i) }
+                for i in range(nb) { sv[na + i] = cb.atStr(i) }
+                out.push(seriesStr(ca.name, sv))
+            } else {
+                nv = listFill(ntot, false)
+                for i in range(na) { if ca.isValidAt(i) { sv[i] = ca.atStr(i); nv[i] = true } }
+                for i in range(nb) { if cb.isValidAt(i) { sv[na + i] = cb.atStr(i); nv[na + i] = true } }
+                out.push(Series(ca.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv))
+            }
+        }
+    }
+    return DataFrame(out)
+}
+
+## Horizontally concatenate two DataFrames with identical row counts.
+##
+## @param a Left DataFrame.
+## @param b Right DataFrame (colliding column names receive a "_right" suffix).
+## @return Combined wide DataFrame.
+func dfConcatCols(a: DataFrame, b: DataFrame) -> DataFrame {
+    if a.ncols() == 0 { return b }
+    if b.ncols() == 0 { return a }
+    if a.nrows() != b.nrows() { throw Error("dfConcatCols row count mismatch") }
+    out = List<Series>()
+    used = Map<str, bool>()
+    for i in range(a.ncols()) {
+        out.push(a.cols[i])
+        used.set(a.cols[i].name, true)
+    }
+    for i in range(b.ncols()) {
+        s = b.cols[i]
+        if used.has(s.name) { s = s.rename(s.name + "_right") }
+        out.push(s)
+    }
+    return DataFrame(out)
+}
+
+## Compute a contingency cross-tabulation frequency table between two categorical columns.
+##
+## @param df Source DataFrame.
+## @param rowCol Column defining output rows.
+## @param colCol Column whose unique values become output count columns.
+## @return Cross-tabulation DataFrame with integer frequency counts.
+func dfCrosstab(df: DataFrame, rowCol: str, colCol: str) -> DataFrame {
+    rc = df.col(rowCol)
+    cc = df.col(colCol)
+    rowKeys = rc.unique()
+    colKeys = cc.unique()
+    rowIdx = Map<str, int>()
+    for i in range(len(rowKeys)) { rowIdx.set(rowKeys[i], i) }
+    colIdx = Map<str, int>()
+    for j in range(len(colKeys)) { colIdx.set(colKeys[j], j) }
+    nr = len(rowKeys)
+    nc = len(colKeys)
+    counts = listFill(nr * nc, 0)
+    for i in range(df.nrows()) {
+        if rc.isValidAt(i) && cc.isValidAt(i) {
+            r = rowIdx.get(rc.atStr(i))
+            col = colIdx.get(cc.atStr(i))
+            pos = r * nc + col
+            counts[pos] = counts[pos] + 1
+        }
+    }
+    out = [seriesStr(rowCol, rowKeys)]
+    for col in range(nc) {
+        iv = listFill(nr, 0)
+        for r in range(nr) { iv[r] = counts[r * nc + col] }
+        out.push(seriesInt(colKeys[col], iv))
+    }
+    return DataFrame(out)
+}
+
+## Pivot a long DataFrame into a wide summary matrix with configurable aggregation mode.
+##
+## @param df Source DataFrame.
+## @param indexCol Row key column name.
+## @param pivotCol Column whose unique values become output column names.
+## @param valueCol Numeric column to aggregate.
+## @param agg Aggregation function: "sum", "mean", "count", "min", or "max".
+## @return Pivoted wide DataFrame.
+func dfPivotAgg(df: DataFrame, indexCol: str, pivotCol: str, valueCol: str, agg: str) -> DataFrame {
+    ic = df.col(indexCol)
+    pc = df.col(pivotCol)
+    vc = df.col(valueCol)
+    rowKeys = ic.unique()
+    colKeys = pc.unique()
+    rowIdx = Map<str, int>()
+    for i in range(len(rowKeys)) { rowIdx.set(rowKeys[i], i) }
+    colIdx = Map<str, int>()
+    for j in range(len(colKeys)) { colIdx.set(colKeys[j], j) }
+    nr = len(rowKeys)
+    nc = len(colKeys)
+    sums = listFill(nr * nc, 0.0)
+    mins = listFill(nr * nc, 0.0)
+    maxs = listFill(nr * nc, 0.0)
+    cnts = listFill(nr * nc, 0)
+    for i in range(df.nrows()) {
+        if ic.isValidAt(i) && pc.isValidAt(i) && vc.isValidAt(i) {
+            r = rowIdx.get(ic.atStr(i))
+            col = colIdx.get(pc.atStr(i))
+            pos = r * nc + col
+            v = vc.atFloat(i)
+            if cnts[pos] == 0 {
+                sums[pos] = v; mins[pos] = v; maxs[pos] = v
+            } else {
+                sums[pos] = sums[pos] + v
+                if v < mins[pos] { mins[pos] = v }
+                if v > maxs[pos] { maxs[pos] = v }
+            }
+            cnts[pos] = cnts[pos] + 1
+        }
+    }
+    out = [seriesStr(indexCol, rowKeys)]
+    for col in range(nc) {
+        fv = listFill(nr, 0.0)
+        mv = listFill(nr, false)
+        for r in range(nr) {
+            pos = r * nc + col
+            if cnts[pos] > 0 {
+                mv[r] = true
+                if agg == "mean" { fv[r] = sums[pos] / float(cnts[pos]) }
+                else if agg == "count" { fv[r] = float(cnts[pos]) }
+                else if agg == "min" { fv[r] = mins[pos] }
+                else if agg == "max" { fv[r] = maxs[pos] }
+                else { fv[r] = sums[pos] }
+            }
+        }
+        out.push(seriesNullableFloat(colKeys[col], fv, mv))
+    }
+    return DataFrame(out)
+}
+
+## Unpivot a wide DataFrame into long format with customizable variable and value column names (Polars unpivot).
+##
+## @param df Input wide DataFrame.
+## @param idCols Identifier columns repeated for each unpivoted measurement.
+## @param valueCols Value columns to stack into variable/value pairs.
+## @param variableName Output column name holding source column names.
+## @param valueName Output column name holding stacked values.
+## @return Long-format DataFrame.
+func dfUnpivot(df: DataFrame, idCols: List<str>, valueCols: List<str>, variableName: str, valueName: str) -> DataFrame {
+    n = df.nrows()
+    nv = len(valueCols)
+    tot = n * nv
+    idSeries = List<Series>()
+    for k in range(len(idCols)) {
+        src = df.col(idCols[k])
+        idx = listFill(tot, 0)
+        p = 0
+        for v in range(nv) {
+            for r in range(n) { idx[p] = r; p += 1 }
+        }
+        idSeries.push(src.take(idx))
+    }
+    varNames = listFill(tot, "")
+    valFloats = listFill(tot, 0.0)
+    valValid = listFill(tot, false)
+    p = 0
+    for v in range(nv) {
+        vc = df.col(valueCols[v])
+        for r in range(n) {
+            varNames[p] = valueCols[v]
+            if vc.isValidAt(r) {
+                valFloats[p] = vc.atFloat(r)
+                valValid[p] = true
+            }
+            p += 1
+        }
+    }
+    idSeries.push(seriesStr(variableName, varNames))
+    idSeries.push(seriesNullableFloat(valueName, valFloats, valValid))
+    return DataFrame(idSeries)
+}
+
+## Unpivot a wide DataFrame into long format (idCols + "variable" + "value").
+##
+## @param df Input wide DataFrame.
+## @param idCols Identifier columns repeated for each melted measurement.
+## @param valueCols Value columns to stack into variable/value pairs.
+## @return Long-format DataFrame.
+func dfMelt(df: DataFrame, idCols: List<str>, valueCols: List<str>) -> DataFrame {
+    return dfUnpivot(df, idCols, valueCols, "variable", "value")
+}
+
+## Pivot a long DataFrame into a wide summary matrix (sum aggregation on collisions).
+##
+## @param df Source DataFrame.
+## @param indexCol Row key column name.
+## @param pivotCol Column whose unique values become output column names.
+## @param valueCol Numeric column whose values fill the pivoted cells.
+## @return Pivoted wide DataFrame.
+func dfPivot(df: DataFrame, indexCol: str, pivotCol: str, valueCol: str) -> DataFrame {
+    return dfPivotAgg(df, indexCol, pivotCol, valueCol, "sum")
+}
+
+## Split delimited string entries in colName into multiple rows while duplicating other columns.
+##
+## @param colName Column containing delimited tokens.
+## @param sep Token separator (for example "," or "|").
+## @return Exploded DataFrame.
+func DataFrame.explode(colName: str, sep: str) -> DataFrame {
+    target = this.col(colName)
+    rowIdx = List<int>()
+    explodedVals = List<str>()
+    explodedValid = List<bool>()
+    for i in range(this.nrows()) {
+        if !target.isValidAt(i) {
+            rowIdx.push(i)
+            explodedVals.push("")
+            explodedValid.push(false)
+        } else {
+            parts = target.atStr(i).split(sep)
+            for p in range(len(parts)) {
+                rowIdx.push(i)
+                explodedVals.push(parts[p].trim())
+                explodedValid.push(true)
+            }
+        }
+    }
+    base = this.take(rowIdx)
+    return base.withCol(seriesNullableStr(colName, explodedVals, explodedValid))
+}
+
+## Unpivot this wide DataFrame into long format (idCols + variable + value).
+##
+## @param idCols Identifier columns to repeat.
+## @param valueCols Value columns to melt.
+## @return Melted DataFrame.
+func DataFrame.melt(idCols: List<str>, valueCols: List<str>) -> DataFrame {
+    return dfMelt(this, idCols, valueCols)
+}
+
+## Unpivot this wide DataFrame with custom variableName and valueName columns (Polars-style).
+##
+## @param idCols Identifier columns to repeat.
+## @param valueCols Value columns to unpivot.
+## @param variableName Output column name for variable labels.
+## @param valueName Output column name for values.
+## @return Unpivoted long DataFrame.
+func DataFrame.unpivot(idCols: List<str>, valueCols: List<str>, variableName: str, valueName: str) -> DataFrame {
+    return dfUnpivot(this, idCols, valueCols, variableName, valueName)
+}
+
+## Pivot this long DataFrame into a wide summary matrix (sum aggregation).
+##
+## @param indexCol Row key column.
+## @param pivotCol Column whose distinct values become output columns.
+## @param valueCol Numeric column to aggregate.
+## @return Pivoted wide DataFrame.
+func DataFrame.pivot(indexCol: str, pivotCol: str, valueCol: str) -> DataFrame {
+    return dfPivot(this, indexCol, pivotCol, valueCol)
+}
+
+## Pivot this long DataFrame with explicit aggregation mode ("sum", "mean", "count", "min", "max").
+##
+## @param indexCol Row key column.
+## @param pivotCol Column whose distinct values become output columns.
+## @param valueCol Numeric column to aggregate.
+## @param agg Aggregation function name.
+## @return Pivoted wide DataFrame.
+func DataFrame.pivotTable(indexCol: str, pivotCol: str, valueCol: str, agg: str) -> DataFrame {
+    return dfPivotAgg(this, indexCol, pivotCol, valueCol, agg)
+}
+
+## Compute a cross-tabulation frequency table between rowCol and colCol.
+##
+## @param rowCol Row grouping column.
+## @param colCol Column grouping column.
+## @return Frequency cross-tabulation DataFrame.
+func DataFrame.crosstab(rowCol: str, colCol: str) -> DataFrame {
+    return dfCrosstab(this, rowCol, colCol)
+}
+
+## Render the DataFrame as a GitHub-Flavored Markdown table.
+##
+## @return Markdown table string.
+func DataFrame.toMarkdown() -> str {
+    if len(this.cols) == 0 { return "" }
+    sb = StrBuf()
+    sb.append("|")
+    for j in range(len(this.cols)) { sb.append(" " + this.cols[j].name + " |") }
+    sb.append("\n|")
+    for j in range(len(this.cols)) {
+        dt = this.cols[j].dtype
+        if dt == DTYPE_FLOAT || dt == DTYPE_INT { sb.append(" ---: |") } else { sb.append(" --- |") }
+    }
+    sb.append("\n")
+    for i in range(this.nrows()) {
+        sb.append("|")
+        for j in range(len(this.cols)) { sb.append(" " + this.cols[j].atStr(i) + " |") }
+        sb.append("\n")
+    }
+    return sb.str()
+}
+
+## Render the DataFrame as a clean semantic HTML table.
+##
+## @return HTML table markup.
+func DataFrame.toHtml() -> str {
+    sb = StrBuf()
+    sb.append("<table class=\"up-data-table\"><thead><tr>")
+    for j in range(len(this.cols)) { sb.append("<th>" + this.cols[j].name + "</th>") }
+    sb.append("</tr></thead><tbody>")
+    for i in range(this.nrows()) {
+        sb.append("<tr>")
+        for j in range(len(this.cols)) { sb.append("<td>" + this.cols[j].atStr(i) + "</td>") }
+        sb.append("</tr>")
+    }
+    sb.append("</tbody></table>")
+    return sb.str()
+}
+
+## Serialize this DataFrame to CSV text.
+##
+## @return CSV string.
+func DataFrame.toCsv() -> str { return dfToCsv(this) }
+
+## Serialize this DataFrame to TSV text.
+##
+## @return TSV string.
+func DataFrame.toTsv() -> str { return dfToTsv(this) }
+
+## Serialize this DataFrame to JSON array-of-objects text.
+##
+## @return JSON string.
+func DataFrame.toJson() -> str { return dfToJson(this) }
+
+## Serialize this DataFrame to JSON Lines text.
+##
+## @return JSONL string.
+func DataFrame.toJsonl() -> str { return dfToJsonl(this) }
+
+## Encode this DataFrame into the compressed binary UPDF v3 columnar format.
+##
+## @return Encoded UPDF Bytes.
+func DataFrame.toUpdf() -> Bytes { return encodeUpdf(this) }
+
+## Write this DataFrame to a CSV file on disk and return this for continued chaining.
+##
+## @param path Destination .csv path.
+## @return Unmodified this DataFrame.
+func DataFrame.writeCsv(path: str) -> DataFrame { writeCsv(path, this); return this }
+
+## Write this DataFrame to a TSV file on disk and return this for continued chaining.
+##
+## @param path Destination .tsv path.
+## @return Unmodified this DataFrame.
+func DataFrame.writeTsv(path: str) -> DataFrame { writeTsv(path, this); return this }
+
+## Write this DataFrame to a JSON file on disk and return this for continued chaining.
+##
+## @param path Destination .json path.
+## @return Unmodified this DataFrame.
+func DataFrame.writeJson(path: str) -> DataFrame { writeJson(path, this); return this }
+
+## Write this DataFrame to a JSONL file on disk and return this for continued chaining.
+##
+## @param path Destination .jsonl path.
+## @return Unmodified this DataFrame.
+func DataFrame.writeJsonl(path: str) -> DataFrame { writeJsonl(path, this); return this }
+
+## Write this DataFrame to a compressed .updf file on disk and return this for continued chaining.
+##
+## @param path Destination .updf path.
+## @return Unmodified this DataFrame.
+func DataFrame.writeUpdf(path: str) -> DataFrame { writeUpdf(path, this); return this }
+
+## Serialize this DataFrame to TOML text (`[[rows]]` array of tables).
+##
+## @return TOML string.
+func DataFrame.toToml() -> str { return dfToToml(this) }
+
+## Write this DataFrame to a TOML file on disk and return this for continued chaining.
+##
+## @param path Destination .toml path.
+## @return Unmodified this DataFrame.
+func DataFrame.writeToml(path: str) -> DataFrame { writeToml(path, this); return this }
+
+## Serialize this DataFrame to YAML text.
+##
+## @return YAML string.
+func DataFrame.toYaml() -> str { return dfToYaml(this) }
+
+## Write this DataFrame to a YAML file on disk and return this for continued chaining.
+##
+## @param path Destination .yaml path.
+## @return Unmodified this DataFrame.
+func DataFrame.writeYaml(path: str) -> DataFrame { writeYaml(path, this); return this }
+
+## Encode this DataFrame into an Excel (.xlsx) workbook buffer.
+##
+## @param sheetName Target worksheet title (defaults to "Sheet1" when empty).
+## @return Encoded XLSX Bytes.
+func DataFrame.toXlsx(sheetName: str) -> Bytes { return encodeXlsx(this, sheetName) }
+
+## Write this DataFrame to an Excel (.xlsx) file on disk and return this for continued chaining.
+##
+## @param path Destination .xlsx path.
+## @param sheetName Target worksheet title.
+## @return Unmodified this DataFrame.
+func DataFrame.writeXlsx(path: str, sheetName: str) -> DataFrame { writeXlsx(path, this, sheetName); return this }
+
+## Encode this DataFrame into standard Apache Parquet binary format.
+##
+## @param compression Compression codec ("uncompressed", "snappy", "gzip", or "zstd").
+## @return Encoded Parquet Bytes.
+func DataFrame.toParquet(compression: str) -> Bytes { return encodeParquet(this, compression) }
+
+## Write this DataFrame to an Apache Parquet file on disk and return this for continued chaining.
+##
+## @param path Destination .parquet path.
+## @param compression Compression codec ("uncompressed", "snappy", "gzip", or "zstd").
+## @return Unmodified this DataFrame.
+func DataFrame.writeParquet(path: str, compression: str) -> DataFrame { writeParquet(path, this, compression); return this }
+
+## Encode this DataFrame into Apache Arrow IPC File Format (.arrow / .feather v2).
+##
+## @return Encoded Arrow IPC Bytes.
+func DataFrame.toArrowIpc() -> Bytes { return encodeArrowIpc(this) }
+
+## Write this DataFrame to an Apache Arrow IPC file on disk and return this for continued chaining.
+##
+## @param path Destination .arrow / .feather path.
+## @return Unmodified this DataFrame.
+func DataFrame.writeArrowIpc(path: str) -> DataFrame { writeArrowIpc(path, this); return this }
+
+## Render this DataFrame as a Unicode box-drawing terminal table.
+##
+## @param maxRows Maximum rows to display before inserting an ellipsis.
+## @param ansi Emit ANSI color codes when true.
+## @return Formatted table string.
+func DataFrame.toTable(maxRows: int, ansi: bool) -> str { return renderTerminalTable(this, maxRows, ansi) }
+
+## Render this DataFrame as an upnote structured table JSON envelope.
+##
+## @return JSON string.
+func DataFrame.toUpnoteTableJson() -> str { return toUpnoteTableJson(this) }
+
+## Print a formatted Unicode terminal table of this DataFrame and return this for fluent chaining.
+##
+## @param maxRows Maximum rows to display.
+## @return Unmodified this DataFrame.
+func DataFrame.show(maxRows: int) -> DataFrame {
+    print(renderTerminalTable(this, maxRows, true))
+    return this
+}

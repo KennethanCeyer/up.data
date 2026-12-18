@@ -1,0 +1,840 @@
+# up.data: Apache Arrow IPC File Format (.arrow / .feather v2) reader and writer with FlatBuffers wire codec
+
+import bytes
+import c
+import file
+import {
+    DTYPE_BOOL, DTYPE_DATE, DTYPE_DURATION, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, DTYPE_TIMESTAMP, Series,
+    seriesBool, seriesDate, seriesDuration, seriesFloat, seriesInt, seriesStr, seriesTimestamp
+} from series
+import { DataFrame, dfEmpty } from df.core
+import { PqBuf } from codec.parquet_thrift
+
+## Minimal right-to-left FlatBuffers binary builder for Apache Arrow IPC messages and footers.
+class FbWriter {
+    buf: Bytes
+    head: int
+    vtableSlots: List<int>
+    objStart: int
+
+    ## Initialize a right-to-left FlatBuffers builder with initial capacity.
+    ##
+    ## @param initCap Initial buffer size in bytes.
+    func init(initCap: int) {
+        cap = initCap
+        if cap < 512 { cap = 512 }
+        this.buf = bytes.alloc(cap)
+        this.head = cap
+        this.vtableSlots = List<int>()
+        this.objStart = 0
+    }
+
+    ## Return total bytes written so far from the right end of buf.
+    ##
+    ## @return Current FlatBuffer offset from end.
+    func offset() -> int { return this.buf.len() - this.head }
+
+    ## Ensure at least need bytes of free space exist before head, growing to the left if needed.
+    ##
+    ## @param need Required bytes.
+    func growIfNeeded(need: int) {
+        if this.head >= need { return }
+        oldCap = this.buf.len()
+        used = oldCap - this.head
+        newCap = oldCap * 2
+        while newCap - used < need { newCap *= 2 }
+        nb = bytes.alloc(newCap)
+        newHead = newCap - used
+        if used > 0 { c.bytesPtr(nb).offset(newHead).copyFrom(c.bytesPtr(this.buf).offset(this.head), used) }
+        this.buf = nb
+        this.head = newHead
+    }
+
+    ## Align the buffer so offset() + extra is a multiple of align.
+    ##
+    ## @param align Power-of-two alignment (1, 2, 4, or 8).
+    ## @param extra Additional bytes about to be prepended.
+    func prep(align: int, extra: int) {
+        pad = (0 - (this.offset() + extra)) & (align - 1)
+        this.growIfNeeded(pad + extra)
+        p = c.bytesPtr(this.buf)
+        for _ in range(pad) {
+            this.head -= 1
+            p.writeU8(this.head, 0)
+        }
+    }
+
+    ## Prepend a single unsigned byte.
+    ##
+    ## @param v Byte value.
+    func putU8(v: int) {
+        this.prep(1, 1)
+        this.head -= 1
+        c.bytesPtr(this.buf).writeU8(this.head, v & 255)
+    }
+
+    ## Prepend a 16-bit little-endian integer.
+    ##
+    ## @param v Int16 value.
+    func putI16(v: int) {
+        this.prep(2, 2)
+        this.head -= 2
+        p = c.bytesPtr(this.buf)
+        p.writeU8(this.head, v & 255)
+        p.writeU8(this.head + 1, (v >> 8) & 255)
+    }
+
+    ## Prepend a 32-bit little-endian integer.
+    ##
+    ## @param v Int32 value.
+    func putI32(v: int) {
+        this.prep(4, 4)
+        this.head -= 4
+        c.bytesPtr(this.buf).writeI32(this.head, v)
+    }
+
+    ## Prepend a 64-bit little-endian integer.
+    ##
+    ## @param v Int64 value.
+    func putI64(v: int) {
+        this.prep(8, 8)
+        this.head -= 8
+        c.bytesPtr(this.buf).writeI64(this.head, v)
+    }
+
+    ## Prepend a 32-bit relative forward offset pointing to targetOff.
+    ##
+    ## @param targetOff Target offset from end of buffer.
+    func putOffset(targetOff: int) {
+        this.prep(4, 4)
+        rel = (this.offset() + 4) - targetOff
+        this.head -= 4
+        c.bytesPtr(this.buf).writeI32(this.head, rel)
+    }
+
+    ## Create a NUL-terminated FlatBuffers UTF-8 string and return its offset.
+    ##
+    ## @param s String value.
+    ## @return Offset to the created string.
+    func createString(s: str) -> int {
+        sb = bytes.fromStr(s)
+        n = sb.len()
+        this.putU8(0)
+        this.prep(4, n + 4)
+        this.head -= n
+        if n > 0 { c.bytesPtr(this.buf).offset(this.head).copyFrom(c.bytesPtr(sb), n) }
+        this.putI32(n)
+        return this.offset()
+    }
+
+    ## Create a FlatBuffers vector of table/string offsets and return its offset.
+    ##
+    ## @param offs Ordered list of element offsets.
+    ## @return Vector offset.
+    func createOffsetVector(offs: List<int>) -> int {
+        n = len(offs)
+        this.prep(4, (n + 1) * 4)
+        i = n - 1
+        while i >= 0 {
+            this.putOffset(offs[i])
+            i -= 1
+        }
+        this.putI32(n)
+        return this.offset()
+    }
+
+    ## Begin building a FlatBuffers table with numFields slots.
+    ##
+    ## @param numFields Total number of schema fields in the table.
+    func startTable(numFields: int) {
+        this.vtableSlots = listFill(numFields, 0)
+        this.objStart = this.offset()
+    }
+
+    ## Record a byte field in the active table.
+    ##
+    ## @param slot Zero-based field slot.
+    ## @param v Byte value.
+    func addU8(slot: int, v: int) {
+        this.putU8(v)
+        this.vtableSlots[slot] = this.offset()
+    }
+
+    ## Record a 16-bit integer field in the active table.
+    ##
+    ## @param slot Zero-based field slot.
+    ## @param v Int16 value.
+    func addI16(slot: int, v: int) {
+        this.putI16(v)
+        this.vtableSlots[slot] = this.offset()
+    }
+
+    ## Record a 32-bit integer field in the active table.
+    ##
+    ## @param slot Zero-based field slot.
+    ## @param v Int32 value.
+    func addI32(slot: int, v: int) {
+        this.putI32(v)
+        this.vtableSlots[slot] = this.offset()
+    }
+
+    ## Record a 64-bit integer field in the active table.
+    ##
+    ## @param slot Zero-based field slot.
+    ## @param v Int64 value.
+    func addI64(slot: int, v: int) {
+        this.putI64(v)
+        this.vtableSlots[slot] = this.offset()
+    }
+
+    ## Record a table/string/vector offset field in the active table.
+    ##
+    ## @param slot Zero-based field slot.
+    ## @param targetOff Target offset (skipped when 0).
+    func addOffset(slot: int, targetOff: int) {
+        if targetOff == 0 { return }
+        this.putOffset(targetOff)
+        this.vtableSlots[slot] = this.offset()
+    }
+
+    ## Finish the active table, emit its vtable, and return the table offset.
+    ##
+    ## @return Offset to the finished table.
+    func endTable() -> int {
+        this.putI32(0) # placeholder for soffset to vtable
+        tableOff = this.offset()
+        nf = len(this.vtableSlots)
+        i = nf - 1
+        while i >= 0 {
+            fldOff = 0
+            if this.vtableSlots[i] != 0 { fldOff = tableOff - this.vtableSlots[i] }
+            this.putI16(fldOff)
+            i -= 1
+        }
+        objSize = tableOff - this.objStart
+        this.putI16(objSize)
+        vtableSize = (nf + 2) * 2
+        this.putI16(vtableSize)
+        vtableOff = this.offset()
+        # Patch signed offset at tableOff: tablePos - vtablePos = vtableOff - tableOff
+        tablePos = this.buf.len() - tableOff
+        c.bytesPtr(this.buf).writeI32(tablePos, vtableOff - tableOff)
+        return tableOff
+    }
+
+    ## Finish the FlatBuffer with root table offset and return exact 8-byte-aligned Bytes.
+    ##
+    ## @param rootOff Root table offset.
+    ## @return Finalized FlatBuffer bytes.
+    func finish(rootOff: int) -> Bytes {
+        this.prep(8, 4)
+        this.putOffset(rootOff)
+        used = this.buf.len() - this.head
+        out = bytes.alloc(used)
+        if used > 0 { c.bytesPtr(out).copyFrom(c.bytesPtr(this.buf).offset(this.head), used) }
+        return out
+    }
+}
+
+## Read a 16-bit unsigned little-endian integer from p at offset pos.
+##
+## @param p Raw bytes pointer.
+## @param pos Byte offset.
+## @return Unsigned 16-bit integer.
+func fbReadU16(p: Ptr, pos: int) -> int {
+    return p.readU8(pos) | (p.readU8(pos + 1) << 8)
+}
+
+## Resolve the byte position of field slot inside a FlatBuffer table at tablePos (returns 0 if field absent).
+##
+## @param p Raw FlatBuffer pointer.
+## @param tablePos Byte offset of table start within p.
+## @param slot Zero-based field index.
+## @return Byte offset of field payload within p, or 0 if absent.
+func fbFieldPos(p: Ptr, tablePos: int, slot: int) -> int {
+    vtableRel = p.readI32(tablePos)
+    vtablePos = tablePos - vtableRel
+    vtableLen = fbReadU16(p, vtablePos)
+    entryOff = 4 + slot * 2
+    if entryOff >= vtableLen { return 0 }
+    fOff = fbReadU16(p, vtablePos + entryOff)
+    if fOff == 0 { return 0 }
+    return tablePos + fOff
+}
+
+## Read a FlatBuffers UTF-8 string referenced by a uoffset at fieldPos.
+##
+## @param p Raw FlatBuffer pointer.
+## @param fieldPos Byte offset of the uoffset slot.
+## @return Decoded string.
+func fbReadString(p: Ptr, fieldPos: int) -> str {
+    if fieldPos <= 0 { return "" }
+    strPos = fieldPos + p.readI32(fieldPos)
+    sl = p.readI32(strPos)
+    if sl <= 0 { return "" }
+    return p.offset(strPos + 4).readStrN(sl)
+}
+
+## Parsed Arrow IPC schema column metadata.
+class ArrowFieldMeta {
+    name: str
+    typeTag: int
+    bitWidth: int
+    precision: int
+    timeUnit: int
+    tzOffsetSec: int
+
+    ## Construct an Arrow schema field descriptor.
+    ##
+    ## @param name Column name.
+    ## @param typeTag Arrow Type union tag (2=Int, 3=Float, 5=Utf8, 6=Bool, 8=Date, 10=Timestamp, 18=Duration, 20=LargeUtf8).
+    ## @param bitWidth Integer bit width (32 or 64).
+    ## @param precision Float precision enum (1=SINGLE, 2=DOUBLE).
+    ## @param timeUnit TimeUnit enum (0=S, 1=MS, 2=US, 3=NS) or DateUnit (0=DAY, 1=MS).
+    ## @param tzOffsetSec Fixed timezone offset in seconds.
+    func init(name: str, typeTag: int, bitWidth: int, precision: int, timeUnit: int, tzOffsetSec: int) {
+        this.name = name
+        this.typeTag = typeTag
+        this.bitWidth = bitWidth
+        this.precision = precision
+        this.timeUnit = timeUnit
+        this.tzOffsetSec = tzOffsetSec
+    }
+}
+
+## Build an Arrow FlatBuffer Schema table for df inside fb and return its table offset.
+##
+## @param fb Active FbWriter.
+## @param df Source DataFrame.
+## @return Offset to the encoded Schema table.
+func arrowBuildSchema(fb: FbWriter, df: DataFrame) -> int {
+    nc = df.ncols()
+    fieldOffs = listFill(nc, 0)
+    for ci in range(nc) {
+        col = df.cols[ci]
+        nameOff = fb.createString(col.name)
+        childrenOff = fb.createOffsetVector(List<int>())
+        typeTag = 5
+        typeOff = 0
+        if col.dtype == DTYPE_FLOAT {
+            typeTag = 3
+            fb.startTable(1)
+            fb.addI16(0, 2) # Precision.DOUBLE = 2
+            typeOff = fb.endTable()
+        } else if col.dtype == DTYPE_INT {
+            typeTag = 2
+            fb.startTable(2)
+            fb.addI32(0, 64) # bitWidth = 64
+            fb.addU8(1, 1)   # is_signed = true
+            typeOff = fb.endTable()
+        } else if col.dtype == DTYPE_BOOL {
+            typeTag = 6
+            fb.startTable(0)
+            typeOff = fb.endTable()
+        } else if col.dtype == DTYPE_DATE {
+            typeTag = 8
+            fb.startTable(1)
+            fb.addI16(0, 0) # DateUnit.DAY = 0
+            typeOff = fb.endTable()
+        } else if col.dtype == DTYPE_TIMESTAMP {
+            typeTag = 10
+            tzOff = 0
+            if col.tzOffsetSec == 0 { tzOff = fb.createString("UTC") }
+            fb.startTable(2)
+            fb.addI16(0, 2) # TimeUnit.MICROSECOND = 2
+            if tzOff != 0 { fb.addOffset(1, tzOff) }
+            typeOff = fb.endTable()
+        } else if col.dtype == DTYPE_DURATION {
+            typeTag = 18
+            fb.startTable(1)
+            fb.addI16(0, 2) # TimeUnit.MICROSECOND = 2
+            typeOff = fb.endTable()
+        } else {
+            typeTag = 5 # Utf8
+            fb.startTable(0)
+            typeOff = fb.endTable()
+        }
+        fb.startTable(7)
+        fb.addOffset(0, nameOff)
+        fb.addU8(1, 1) # nullable = true
+        fb.addU8(2, typeTag)
+        fb.addOffset(3, typeOff)
+        fb.addOffset(5, childrenOff)
+        fieldOffs[ci] = fb.endTable()
+    }
+    fieldsVec = fb.createOffsetVector(fieldOffs)
+    fb.startTable(4)
+    fb.addI16(0, 0) # Endianness.Little = 0
+    fb.addOffset(1, fieldsVec)
+    return fb.endTable()
+}
+
+## Append an 8-byte aligned raw buffer into bodyBuf and record its [offset, length] into bufOffs/bufLens.
+##
+## @param bodyBuf Accumulating RecordBatch body buffer.
+## @param raw Raw bytes to append.
+## @param bufOffs Output list of buffer offsets.
+## @param bufLens Output list of buffer byte lengths.
+func arrowAppendBodyBuffer(bodyBuf: PqBuf, raw: Bytes, bufOffs: List<int>, bufLens: List<int>) {
+    off = bodyBuf.pos
+    n = raw.len()
+    bufOffs.push(off)
+    bufLens.push(n)
+    bodyBuf.writeBytes(raw)
+    pad = (8 - (bodyBuf.pos & 7)) & 7
+    for _ in range(pad) { bodyBuf.writeU8(0) }
+}
+
+## Pack a Series validity bitmap into an Arrow IPC bitmap Bytes buffer (empty Bytes when allValid).
+##
+## @param col Source Series.
+## @return Validity bitmap Bytes (0 length if allValid).
+func arrowPackValidity(col: Series) -> Bytes {
+    if col.allValid { return bytes.alloc(0) }
+    nr = col.len()
+    nBytes = (nr + 7) / 8
+    bm = bytes.alloc(nBytes)
+    pb = c.bytesPtr(bm)
+    pb.fill(0, nBytes)
+    for i in range(nr) {
+        if col.valid[i] { pb.writeU8(i >> 3, pb.readU8(i >> 3) | (1 << (i & 7))) }
+    }
+    return bm
+}
+
+## Write an encapsulated Arrow IPC message (continuation 0xFFFFFFFF + padded metaLen + flatbuf + zero padding).
+##
+## @param out Destination file buffer.
+## @param fbBytes Raw FlatBuffer Message bytes.
+## @return Total encapsulated metadata length written (including 8-byte prefix and padding).
+func arrowWriteEncapsulatedMsg(out: PqBuf, fbBytes: Bytes) -> int {
+    pad = (8 - (fbBytes.len() & 7)) & 7
+    metaLen = fbBytes.len() + pad
+    out.writeI32Le(-1) # 0xFFFFFFFF continuation token
+    out.writeI32Le(metaLen)
+    out.writeBytes(fbBytes)
+    for _ in range(pad) { out.writeU8(0) }
+    return 8 + metaLen
+}
+
+## Encode a DataFrame into standard Apache Arrow IPC File Format (.arrow / .feather v2) interoperable with PyArrow and Polars.
+##
+## @param df Input DataFrame.
+## @return Encoded Arrow IPC file Bytes.
+func encodeArrowIpc(df: DataFrame) -> Bytes {
+    nc = df.ncols()
+    nr = df.nrows()
+    out = PqBuf(4096)
+    # Leading magic "ARROW1\0\0"
+    out.writeStrRaw("ARROW1")
+    out.writeU8(0); out.writeU8(0)
+
+    # 1. Schema Message
+    fbS = FbWriter(512)
+    schOff = arrowBuildSchema(fbS, df)
+    fbS.startTable(5)
+    fbS.addI16(0, 4)      # MetadataVersion.V5
+    fbS.addU8(1, 1)       # MessageHeader.Schema
+    fbS.addOffset(2, schOff)
+    fbS.addI64(3, 0)      # bodyLength = 0
+    schemaMsg = fbS.finish(fbS.endTable())
+    _ = arrowWriteEncapsulatedMsg(out, schemaMsg)
+
+    # 2. RecordBatch body buffers + FieldNodes
+    body = PqBuf(nr * nc * 8 + 64)
+    bufOffs = List<int>()
+    bufLens = List<int>()
+    nullCounts = listFill(nc, 0)
+    for ci in range(nc) {
+        col = df.cols[ci]
+        nullCounts[ci] = col.nullCount()
+        arrowAppendBodyBuffer(body, arrowPackValidity(col), bufOffs, bufLens)
+        if col.dtype == DTYPE_FLOAT {
+            db = bytes.alloc(nr * 8)
+            if nr > 0 { c.bytesPtr(db).copyFrom(c.listPtr(col.fvals), nr * 8) }
+            arrowAppendBodyBuffer(body, db, bufOffs, bufLens)
+        } else if col.dtype == DTYPE_DATE {
+            db = bytes.alloc(nr * 4)
+            pd = c.bytesPtr(db)
+            for i in range(nr) { pd.writeI32(i * 4, col.ivals[i]) }
+            arrowAppendBodyBuffer(body, db, bufOffs, bufLens)
+        } else if col.dtype == DTYPE_INT || col.dtype == DTYPE_TIMESTAMP || col.dtype == DTYPE_DURATION {
+            db = bytes.alloc(nr * 8)
+            if nr > 0 { c.bytesPtr(db).copyFrom(c.listPtr(col.ivals), nr * 8) }
+            arrowAppendBodyBuffer(body, db, bufOffs, bufLens)
+        } else if col.dtype == DTYPE_BOOL {
+            nb = (nr + 7) / 8
+            db = bytes.alloc(nb)
+            pd = c.bytesPtr(db)
+            pd.fill(0, nb)
+            for i in range(nr) {
+                if col.isValidAt(i) && col.bvals[i] { pd.writeU8(i >> 3, pd.readU8(i >> 3) | (1 << (i & 7))) }
+            }
+            arrowAppendBodyBuffer(body, db, bufOffs, bufLens)
+        } else {
+            offBuf = bytes.alloc((nr + 1) * 4)
+            po = c.bytesPtr(offBuf)
+            strData = PqBuf(nr * 8 + 16)
+            po.writeI32(0, 0)
+            for i in range(nr) {
+                if col.isValidAt(i) { strData.writeStrRaw(col.atStr(i)) }
+                po.writeI32((i + 1) * 4, strData.pos)
+            }
+            arrowAppendBodyBuffer(body, offBuf, bufOffs, bufLens)
+            arrowAppendBodyBuffer(body, strData.toBytes(), bufOffs, bufLens)
+        }
+    }
+    bodyBytes = body.toBytes()
+    batchFileOff = out.pos
+
+    # RecordBatch Message FlatBuffer
+    fbB = FbWriter(512)
+    # Buffers struct vector (16 bytes each: offset:i64, length:i64)
+    nBufs = len(bufOffs)
+    fbB.prep(8, nBufs * 16 + 4)
+    bi = nBufs - 1
+    while bi >= 0 {
+        fbB.putI64(bufLens[bi])
+        fbB.putI64(bufOffs[bi])
+        bi -= 1
+    }
+    fbB.putI32(nBufs)
+    bufsVec = fbB.offset()
+    # FieldNodes struct vector (16 bytes each: length:i64, null_count:i64)
+    fbB.prep(8, nc * 16 + 4)
+    ni = nc - 1
+    while ni >= 0 {
+        fbB.putI64(nullCounts[ni])
+        fbB.putI64(nr)
+        ni -= 1
+    }
+    fbB.putI32(nc)
+    nodesVec = fbB.offset()
+    fbB.startTable(4)
+    fbB.addI64(0, nr)
+    fbB.addOffset(1, nodesVec)
+    fbB.addOffset(2, bufsVec)
+    rbOff = fbB.endTable()
+    fbB.startTable(5)
+    fbB.addI16(0, 4) # V5
+    fbB.addU8(1, 3)  # MessageHeader.RecordBatch
+    fbB.addOffset(2, rbOff)
+    fbB.addI64(3, bodyBytes.len())
+    rbMsg = fbB.finish(fbB.endTable())
+    rbMetaLen = arrowWriteEncapsulatedMsg(out, rbMsg)
+    out.writeBytes(bodyBytes)
+
+    # 3. End-of-Stream (EOS)
+    out.writeI32Le(-1)
+    out.writeI32Le(0)
+
+    # 4. Footer FlatBuffer
+    fbF = FbWriter(512)
+    fSchOff = arrowBuildSchema(fbF, df)
+    # recordBatches: 1 Block struct (24 bytes: offset:i64, metaDataLength:i32, pad:i32, bodyLength:i64)
+    fbF.prep(8, 24 + 4)
+    fbF.putI64(bodyBytes.len())
+    fbF.putI32(0)
+    fbF.putI32(rbMetaLen)
+    fbF.putI64(batchFileOff)
+    fbF.putI32(1)
+    blocksVec = fbF.offset()
+    fbF.startTable(5)
+    fbF.addI16(0, 4) # V5
+    fbF.addOffset(1, fSchOff)
+    fbF.addOffset(3, blocksVec)
+    footerBytes = fbF.finish(fbF.endTable())
+    out.writeBytes(footerBytes)
+    out.writeI32Le(footerBytes.len())
+    out.writeStrRaw("ARROW1")
+    return out.toBytes()
+}
+
+## Parse an Arrow FlatBuffer Schema table at schemaPos into ordered ArrowFieldMeta descriptors.
+##
+## @param p Raw FlatBuffer pointer.
+## @param schemaPos Byte offset of Schema table.
+## @return List of parsed ArrowFieldMeta descriptors.
+func arrowParseSchema(p: Ptr, schemaPos: int) -> List<ArrowFieldMeta> {
+    out = List<ArrowFieldMeta>()
+    fVecField = fbFieldPos(p, schemaPos, 1)
+    if fVecField == 0 { return out }
+    vecPos = fVecField + p.readI32(fVecField)
+    nf = p.readI32(vecPos)
+    for i in range(nf) {
+        slotPos = vecPos + 4 + i * 4
+        tPos = slotPos + p.readI32(slotPos)
+        name = fbReadString(p, fbFieldPos(p, tPos, 0))
+        ttPos = fbFieldPos(p, tPos, 2)
+        typeTag = 0
+        if ttPos > 0 { typeTag = p.readU8(ttPos) }
+        bw = 64; prec = 2; tu = 2
+        tyOffPos = fbFieldPos(p, tPos, 3)
+        if tyOffPos > 0 {
+            tyPos = tyOffPos + p.readI32(tyOffPos)
+            if typeTag == 2 {
+                p0 = fbFieldPos(p, tyPos, 0)
+                if p0 > 0 { bw = p.readI32(p0) }
+            } else if typeTag == 3 {
+                p0 = fbFieldPos(p, tyPos, 0)
+                if p0 > 0 { prec = fbReadU16(p, p0) }
+            } else if typeTag == 8 || typeTag == 10 || typeTag == 18 {
+                p0 = fbFieldPos(p, tyPos, 0)
+                if p0 > 0 { tu = fbReadU16(p, p0) }
+            }
+        }
+        out.push(ArrowFieldMeta(name, typeTag, bw, prec, tu, 0))
+    }
+    return out
+}
+
+## Decode one column from a RecordBatch body at bodyBase using Arrow buffer descriptors (supports Utf8, LargeUtf8, and Utf8View).
+##
+## @param p Raw Arrow file pointer.
+## @param bodyBase Starting byte offset of the RecordBatch body.
+## @param fm ArrowFieldMeta descriptor.
+## @param nr Batch row count.
+## @param bOffs Buffer offsets relative to bodyBase.
+## @param bLens Buffer byte lengths.
+## @param bIdx Starting buffer index for this column.
+## @param variadicBufCount Number of variadic data buffers for Utf8View (0 for non-view types).
+## @param fOut Output float list.
+## @param iOut Output int list.
+## @param sOut Output string list.
+## @param bOut Output bool list.
+## @param vOut Output validity mask list.
+## @return Number of Arrow buffers consumed by this column.
+func arrowDecodeBatchCol(p: Ptr, bodyBase: int, fm: ArrowFieldMeta, nr: int, bOffs: List<int>, bLens: List<int>, bIdx: int, variadicBufCount: int, fOut: List<float>, iOut: List<int>, sOut: List<str>, bOut: List<bool>, vOut: List<bool>) -> int {
+    valOff = bodyBase + bOffs[bIdx]
+    valLen = bLens[bIdx]
+    for r in range(nr) {
+        if valLen == 0 { vOut.push(true) }
+        else { vOut.push(((p.readU8(valOff + (r >> 3)) >> (r & 7)) & 1) != 0) }
+    }
+    if fm.typeTag == 23 || fm.typeTag == 24 {
+        # BinaryView (23) / Utf8View (24): [validity, views (16B/row), variadic data buffers...]
+        viewBase = bodyBase + bOffs[bIdx + 1]
+        for r in range(nr) {
+            vp = viewBase + r * 16
+            slen = p.readI32(vp)
+            if slen <= 0 {
+                sOut.push("")
+            } else if slen <= 12 {
+                sOut.push(p.offset(vp + 4).readStrN(slen))
+            } else {
+                vbi = p.readI32(vp + 8)
+                voff = p.readI32(vp + 12)
+                db = bodyBase + bOffs[bIdx + 2 + vbi]
+                sOut.push(p.offset(db + voff).readStrN(slen))
+            }
+        }
+        return 2 + variadicBufCount
+    }
+    if fm.typeTag == 5 || fm.typeTag == 20 {
+        # Utf8 (i32 offsets) or LargeUtf8 (i64 offsets)
+        offBase = bodyBase + bOffs[bIdx + 1]
+        dataBase = bodyBase + bOffs[bIdx + 2]
+        for r in range(nr) {
+            s0 = 0; s1 = 0
+            if fm.typeTag == 20 {
+                s0 = p.readI64(offBase + r * 8)
+                s1 = p.readI64(offBase + (r + 1) * 8)
+            } else {
+                s0 = p.readI32(offBase + r * 4)
+                s1 = p.readI32(offBase + (r + 1) * 4)
+            }
+            if s1 > s0 { sOut.push(p.offset(dataBase + s0).readStrN(s1 - s0)) } else { sOut.push("") }
+        }
+        return 3
+    }
+    dataBase = bodyBase + bOffs[bIdx + 1]
+    if fm.typeTag == 3 {
+        if fm.precision == 1 {
+            for r in range(nr) { fOut.push(p.readF32(dataBase + r * 4)) }
+        } else {
+            for r in range(nr) { fOut.push(p.readF64(dataBase + r * 8)) }
+        }
+    } else if fm.typeTag == 2 {
+        if fm.bitWidth == 32 {
+            for r in range(nr) { iOut.push(p.readI32(dataBase + r * 4)) }
+        } else {
+            for r in range(nr) { iOut.push(p.readI64(dataBase + r * 8)) }
+        }
+    } else if fm.typeTag == 8 {
+        if fm.timeUnit == 1 {
+            for r in range(nr) { iOut.push(p.readI64(dataBase + r * 8) / 86400000) }
+        } else {
+            for r in range(nr) { iOut.push(p.readI32(dataBase + r * 4)) }
+        }
+    } else if fm.typeTag == 10 || fm.typeTag == 18 {
+        for r in range(nr) {
+            rawV = p.readI64(dataBase + r * 8)
+            if fm.timeUnit == 0 { rawV *= 1000000 }
+            else if fm.timeUnit == 1 { rawV *= 1000 }
+            else if fm.timeUnit == 3 { rawV /= 1000 }
+            iOut.push(rawV)
+        }
+    } else if fm.typeTag == 6 {
+        for r in range(nr) { bOut.push(((p.readU8(dataBase + (r >> 3)) >> (r & 7)) & 1) != 0) }
+    }
+    return 2
+}
+
+## Decode an Apache Arrow IPC File Format (.arrow / .feather v2) buffer with column projection pushdown.
+##
+## @param raw Raw Arrow IPC file bytes.
+## @param columns Optional column names to decode (empty decodes all columns).
+## @return Decoded DataFrame.
+func decodeArrowIpcProjected(raw: Bytes, columns: List<str>) -> DataFrame {
+    n = raw.len()
+    if n < 24 { throw Error("Invalid Arrow IPC file: truncated") }
+    p = c.bytesPtr(raw)
+    if p.readU8(0) != 65 || p.readU8(1) != 82 || p.readU8(2) != 82 || p.readU8(3) != 79 || p.readU8(4) != 87 || p.readU8(5) != 49 {
+        throw Error("Invalid Arrow IPC header magic (expected ARROW1)")
+    }
+    if p.readU8(n - 6) != 65 || p.readU8(n - 5) != 82 || p.readU8(n - 4) != 82 || p.readU8(n - 3) != 79 || p.readU8(n - 2) != 87 || p.readU8(n - 1) != 49 {
+        throw Error("Invalid Arrow IPC footer magic (expected ARROW1)")
+    }
+    footerLen = p.readI32(n - 10)
+    footerStart = n - 10 - footerLen
+    if footerLen <= 0 || footerStart < 8 { throw Error("Invalid Arrow IPC footer length") }
+
+    pf = p.offset(footerStart)
+    rootPos = pf.readI32(0)
+    schField = fbFieldPos(pf, rootPos, 1)
+    if schField == 0 { return dfEmpty() }
+    fields = arrowParseSchema(pf, schField + pf.readI32(schField))
+    nc = len(fields)
+    if nc == 0 { return dfEmpty() }
+
+    keepMask = listFill(nc, true)
+    if len(columns) > 0 {
+        kset = Map<str, bool>()
+        for i in range(len(columns)) { kset.set(columns[i], true) }
+        for ci in range(nc) { keepMask[ci] = kset.has(fields[ci].name) }
+    }
+
+    fCols = List<List<float>>(); iCols = List<List<int>>(); sCols = List<List<str>>(); bCols = List<List<bool>>()
+    vCols = List<List<bool>>()
+    for _ in range(nc) {
+        fCols.push(List<float>()); iCols.push(List<int>()); sCols.push(List<str>()); bCols.push(List<bool>())
+        vCols.push(List<bool>())
+    }
+
+    rbField = fbFieldPos(pf, rootPos, 3)
+    if rbField > 0 {
+        vecPos = rbField + pf.readI32(rbField)
+        nBatches = pf.readI32(vecPos)
+        for bi in range(nBatches) {
+            blkPos = vecPos + 4 + bi * 24
+            bOff = pf.readI64(blkPos)
+            bMetaLen = pf.readI32(blkPos + 8)
+            msgOff = bOff
+            if p.readI32(msgOff) == -1 { msgOff += 8 } else { msgOff += 4 }
+            pm = p.offset(msgOff)
+            mRoot = pm.readI32(0)
+            hdrField = fbFieldPos(pm, mRoot, 2)
+            if hdrField == 0 { continue }
+            rbPos = hdrField + pm.readI32(hdrField)
+            nrPos = fbFieldPos(pm, rbPos, 0)
+            batchRows = 0
+            if nrPos > 0 { batchRows = pm.readI64(nrPos) }
+            bvField = fbFieldPos(pm, rbPos, 2)
+            bOffs = List<int>(); bLens = List<int>()
+            if bvField > 0 {
+                bvPos = bvField + pm.readI32(bvField)
+                nb = pm.readI32(bvPos)
+                for k in range(nb) {
+                    bOffs.push(pm.readI64(bvPos + 4 + k * 16))
+                    bLens.push(pm.readI64(bvPos + 4 + k * 16 + 8))
+                }
+            }
+            varCounts = List<int>()
+            vcField = fbFieldPos(pm, rbPos, 4)
+            if vcField > 0 {
+                vcPos = vcField + pm.readI32(vcField)
+                nvc = pm.readI32(vcPos)
+                for k in range(nvc) { varCounts.push(pm.readI64(vcPos + 4 + k * 8)) }
+            }
+            varCursor = 0
+            bodyBase = bOff + bMetaLen
+            bufCursor = 0
+            for ci in range(nc) {
+                fm = fields[ci]
+                vbc = 0
+                if fm.typeTag == 23 || fm.typeTag == 24 {
+                    if varCursor < len(varCounts) { vbc = varCounts[varCursor] }
+                    varCursor += 1
+                }
+                if !keepMask[ci] {
+                    if fm.typeTag == 23 || fm.typeTag == 24 { bufCursor += 2 + vbc }
+                    else if fm.typeTag == 5 || fm.typeTag == 20 { bufCursor += 3 }
+                    else { bufCursor += 2 }
+                    continue
+                }
+                bufCursor += arrowDecodeBatchCol(p, bodyBase, fm, batchRows, bOffs, bLens, bufCursor, vbc, fCols[ci], iCols[ci], sCols[ci], bCols[ci], vCols[ci])
+            }
+        }
+    }
+
+    outCols = List<Series>()
+    for ci in range(nc) {
+        if !keepMask[ci] { continue }
+        fm = fields[ci]
+        vv = vCols[ci]
+        allOk = true
+        for r in range(len(vv)) { if !vv[r] { allOk = false; break } }
+        if fm.typeTag == 3 {
+            if allOk { outCols.push(seriesFloat(fm.name, fCols[ci])) }
+            else { outCols.push(Series(fm.name, DTYPE_FLOAT, fCols[ci], List<int>(), List<str>(), List<bool>(), vv)) }
+        } else if fm.typeTag == 2 {
+            if allOk { outCols.push(seriesInt(fm.name, iCols[ci])) }
+            else { outCols.push(Series(fm.name, DTYPE_INT, List<float>(), iCols[ci], List<str>(), List<bool>(), vv)) }
+        } else if fm.typeTag == 8 {
+            if allOk { outCols.push(seriesDate(fm.name, iCols[ci])) }
+            else { outCols.push(Series(fm.name, DTYPE_DATE, List<float>(), iCols[ci], List<str>(), List<bool>(), vv)) }
+        } else if fm.typeTag == 10 {
+            if allOk { outCols.push(seriesTimestamp(fm.name, iCols[ci], 0)) }
+            else { outCols.push(Series(fm.name, DTYPE_TIMESTAMP, List<float>(), iCols[ci], List<str>(), List<bool>(), vv)) }
+        } else if fm.typeTag == 18 {
+            if allOk { outCols.push(seriesDuration(fm.name, iCols[ci])) }
+            else { outCols.push(Series(fm.name, DTYPE_DURATION, List<float>(), iCols[ci], List<str>(), List<bool>(), vv)) }
+        } else if fm.typeTag == 6 {
+            if allOk { outCols.push(seriesBool(fm.name, bCols[ci])) }
+            else { outCols.push(Series(fm.name, DTYPE_BOOL, List<float>(), List<int>(), List<str>(), bCols[ci], vv)) }
+        } else {
+            if allOk { outCols.push(seriesStr(fm.name, sCols[ci])) }
+            else { outCols.push(Series(fm.name, DTYPE_STR, List<float>(), List<int>(), sCols[ci], List<bool>(), vv)) }
+        }
+    }
+    res = DataFrame(outCols)
+    if len(columns) > 0 { return res.select(columns) }
+    return res
+}
+
+## Decode an Apache Arrow IPC File Format (.arrow / .feather v2) buffer into a DataFrame.
+##
+## @param raw Raw Arrow IPC file bytes.
+## @return Decoded DataFrame.
+func decodeArrowIpc(raw: Bytes) -> DataFrame { return decodeArrowIpcProjected(raw, List<str>()) }
+
+## Write a DataFrame to an Apache Arrow IPC (.arrow / .feather) file on disk.
+##
+## @param path Output file path.
+## @param df DataFrame to persist.
+func writeArrowIpc(path: str, df: DataFrame) { _ = file.writeBytes(path, encodeArrowIpc(df)) }
+
+## Read an Apache Arrow IPC (.arrow / .feather) file from disk.
+##
+## @param path Input file path.
+## @return Decoded DataFrame.
+func readArrowIpc(path: str) -> DataFrame { return decodeArrowIpc(file.readBytes(path)) }
+
+## Read only a projected subset of columns from an Apache Arrow IPC file on disk.
+##
+## @param path Input file path.
+## @param columns Ordered column names to decode.
+## @return Projected DataFrame.
+func readArrowIpcProjected(path: str, columns: List<str>) -> DataFrame {
+    return decodeArrowIpcProjected(file.readBytes(path), columns)
+}

@@ -1,0 +1,277 @@
+# Strict unit tests for WindowSpec (over partitionBy/orderBy), Date/Timestamp/Duration types, groupByDynamic/resample, and as-of joins with by+tolerance
+
+import math
+import {
+    DTYPE_DATE, DTYPE_DURATION, DTYPE_TIMESTAMP, DataFrame,
+    dfJoinAsofBy, dfJoinAsofTolerance,
+    dtDaysFromCivil, dtFormatDuration, dtFormatIsoDate, dtFormatIsoTimestamp, dtParseDurationUs, dtParseIsoDate, dtParseIsoTimestamp,
+    seriesDate, seriesDateFromIso, seriesDuration, seriesDurationFromStr,
+    seriesFloat, seriesInt, seriesNullableDate, seriesNullableDuration, seriesNullableFloat, seriesNullableInt, seriesNullableStr, seriesNullableTimestamp,
+    seriesStr, seriesTimestamp, seriesTimestampFromIso
+} from src.mod
+
+func approx(a: float, b: float, tol: float) -> bool {
+    d = a - b
+    if d < 0.0 { d = -d }
+    return d <= tol
+}
+
+test "window functions over(partitionBy, orderBy): rowNumber, rank, denseRank, lag, lead, cum*, rolling*, ewm, broadcast" {
+    df = DataFrame([
+        seriesStr("dept", ["eng", "eng", "eng", "eng", "sales", "sales", "sales"]),
+        seriesInt("ts", [3, 1, 2, 2, 10, 20, 10]),
+        seriesFloat("val", [30.0, 10.0, 20.0, 25.0, 100.0, 300.0, 200.0])
+    ])
+
+    w = df
+        .over(["dept"], ["ts"], [true]).rowNumber("rn")
+        .over(["dept"], ["ts"], [true]).rank("rk")
+        .over(["dept"], ["ts"], [true]).denseRank("drk")
+        .over(["dept"], ["ts"], [true]).lag("val", 1, "prev_val")
+        .over(["dept"], ["ts"], [true]).lead("val", 1, "next_val")
+        .over(["dept"], ["ts"], [true]).cumSum("val", "csum")
+        .over(["dept"], ["ts"], [true]).cumMin("val", "cmin")
+        .over(["dept"], ["ts"], [true]).cumMax("val", "cmax")
+        .over(["dept"], ["ts"], [true]).rollingMean("val", 2, "rmean2")
+        .over(["dept"], ["ts"], [true]).rollingSum("val", 2, "rsum2")
+        .over(["dept"], ["ts"], [true]).rollingStd("val", 2, "rstd2")
+        .over(["dept"], ["ts"], [true]).rollingMin("val", 2, "rmin2")
+        .over(["dept"], ["ts"], [true]).rollingMax("val", 2, "rmax2")
+        .over(["dept"], ["ts"], [true]).rollingQuantile("val", 3, 0.5, "rmed3")
+        .over(["dept"], ["ts"], [true]).ewmMean("val", 0.5, "ewm")
+        .over(["dept"], ["ts"], [true]).sum("val", "dept_sum")
+        .over(["dept"], ["ts"], [true]).mean("val", "dept_mean")
+        .over(["dept"], ["ts"], [true]).count("val", "dept_cnt")
+
+    # Original row order preserved!
+    # eng rows: row1(ts=1,val=10), row2(ts=2,val=20), row3(ts=2,val=25), row0(ts=3,val=30)
+    assertEq(w.col("rn").atInt(1), 1)
+    assertEq(w.col("rn").atInt(2), 2)
+    assertEq(w.col("rn").atInt(3), 3)
+    assertEq(w.col("rn").atInt(0), 4)
+
+    # Ties on ts=2: competition rank = 1, 2, 2, 4; dense rank = 1, 2, 2, 3
+    assertEq(w.col("rk").atInt(1), 1)
+    assertEq(w.col("rk").atInt(2), 2)
+    assertEq(w.col("rk").atInt(3), 2)
+    assertEq(w.col("rk").atInt(0), 4)
+
+    assertEq(w.col("drk").atInt(1), 1)
+    assertEq(w.col("drk").atInt(2), 2)
+    assertEq(w.col("drk").atInt(3), 2)
+    assertEq(w.col("drk").atInt(0), 3)
+
+    # lag / lead within eng partition
+    assert(w.col("prev_val").isNull(1))
+    assert(approx(w.col("prev_val").atFloat(2), 10.0, 0.001))
+    assert(approx(w.col("prev_val").atFloat(3), 20.0, 0.001))
+    assert(approx(w.col("prev_val").atFloat(0), 25.0, 0.001))
+    assert(approx(w.col("next_val").atFloat(1), 20.0, 0.001))
+    assert(w.col("next_val").isNull(0))
+
+    # cumSum / cumMin / cumMax within eng
+    assert(approx(w.col("csum").atFloat(1), 10.0, 0.001))
+    assert(approx(w.col("csum").atFloat(2), 30.0, 0.001))
+    assert(approx(w.col("csum").atFloat(3), 55.0, 0.001))
+    assert(approx(w.col("csum").atFloat(0), 85.0, 0.001))
+    assert(approx(w.col("cmin").atFloat(0), 10.0, 0.001))
+    assert(approx(w.col("cmax").atFloat(0), 30.0, 0.001))
+
+    # rolling within eng
+    assert(w.col("rmean2").isNull(1))
+    assert(approx(w.col("rmean2").atFloat(2), 15.0, 0.001))
+    assert(approx(w.col("rsum2").atFloat(0), 55.0, 0.001))
+    assert(approx(w.col("rmin2").atFloat(0), 25.0, 0.001))
+    assert(approx(w.col("rmax2").atFloat(0), 30.0, 0.001))
+    assert(w.col("rstd2").atFloat(0) > 0.0)
+    # 3-row median at row0 (window [20, 25, 30]) = 25.0
+    assert(approx(w.col("rmed3").atFloat(0), 25.0, 0.001))
+    assert(w.col("rmed3").isNull(2))
+    # EWMA alpha=0.5: 10 -> 15 -> 20 -> 25
+    assert(approx(w.col("ewm").atFloat(1), 10.0, 0.001))
+    assert(approx(w.col("ewm").atFloat(2), 15.0, 0.001))
+    assert(approx(w.col("ewm").atFloat(3), 20.0, 0.001))
+    assert(approx(w.col("ewm").atFloat(0), 25.0, 0.001))
+
+    # Partition broadcast aggregates
+    assert(approx(w.col("dept_sum").atFloat(0), 85.0, 0.001))
+    assert(approx(w.col("dept_sum").atFloat(1), 85.0, 0.001))
+    assert(approx(w.col("dept_mean").atFloat(2), 21.25, 0.001))
+    assertEq(w.col("dept_cnt").atInt(0), 4)
+    assert(approx(w.col("dept_sum").atFloat(4), 600.0, 0.001))
+    assert(approx(w.col("dept_mean").atFloat(5), 200.0, 0.001))
+    assertEq(w.col("dept_cnt").atInt(6), 3)
+
+    # Shorthand overPartition + whole-table window (partitionBy=[]) + column shortcuts
+    w2 = df.overPartition("", "val").rowNumber("global_rn").rollingQuantileCol("val", 3, 0.5, "col_rmed").ewmMeanCol("val", 0.5, "col_ewm").rollingStdCol("val", 2, "col_rstd")
+    assertEq(w2.col("global_rn").atInt(1), 1)
+    assertEq(w2.col("global_rn").atInt(5), 7)
+    assert(w2.col("col_rmed").isValidAt(2))
+    assert(w2.col("col_ewm").isValidAt(0))
+    assert(w2.col("col_rstd").isValidAt(1))
+
+    # Empty and single-row boundary safety
+    emptyDf = df.slice(0, 0)
+    assertEq(emptyDf.over(["dept"], ["ts"], [true]).rowNumber("rn").nrows(), 0)
+    singleDf = df.slice(0, 1)
+    sw = singleDf.over(["dept"], ["ts"], [true]).rowNumber("rn").over(["dept"], ["ts"], [true]).lag("val", 1, "lg")
+    assertEq(sw.col("rn").atInt(0), 1)
+    assert(sw.col("lg").isNull(0))
+}
+
+test "native Date, tz-aware Timestamp, and Duration Series: ISO-8601, calendar extractors, truncate, arithmetic" {
+    # Exact Gregorian leap year & pre-1970 epoch checks
+    assertEq(dtDaysFromCivil(1970, 1, 1), 0)
+    assertEq(dtFormatIsoDate(0), "1970-01-01")
+    assertEq(dtFormatIsoDate(dtDaysFromCivil(1969, 12, 31)), "1969-12-31")
+    assertEq(dtFormatIsoDate(dtDaysFromCivil(2000, 2, 29)), "2000-02-29")
+    assertEq(dtFormatIsoDate(dtDaysFromCivil(2024, 2, 29)), "2024-02-29")
+    assertEq(dtParseIsoDate("bad-date")[0], 0)
+    assertEq(dtParseIsoTimestamp("not-a-ts")[0], 0)
+    assertEq(dtParseDurationUs("xyz")[0], 0)
+
+    dates = seriesDateFromIso("d", ["2024-02-29", "2025-01-01", "invalid", "2025-12-31"])
+    assertEq(dates.dtype, DTYPE_DATE)
+    assertEq(dates.nullCount(), 1)
+    assert(dates.isNull(2))
+    assertEq(dates.atStr(0), "2024-02-29")
+    assertEq(dates.atStr(2), "null")
+    assertEq(dates.dtYear().atInt(0), 2024)
+    assertEq(dates.dtMonth().atInt(0), 2)
+    assertEq(dates.dtDay().atInt(0), 29)
+    assertEq(dates.dtWeekday().atInt(0), 3) # 2024-02-29 was Thursday (3)
+    assertEq(dates.dtWeekday().atInt(1), 2) # 2025-01-01 was Wednesday (2)
+    assert(dates.dtYear().isNull(2))
+    assertEq(dates.dtTruncate("1mo").atStr(0), "2024-02-01")
+    assertEq(dates.dtTruncate("1y").atStr(3), "2025-01-01")
+    assertEq(dates.dtTruncate("1w").atStr(0), "2024-02-26") # Monday of that week
+
+    # Timezone-aware Timestamps (+09:00 KST)
+    ts = seriesTimestampFromIso("t", [
+        "2025-03-15T14:37:22.5+09:00",
+        "2025-03-15T14:52:05+09:00",
+        "2025-03-15T15:05:00+09:00"
+    ])
+    assertEq(ts.dtype, DTYPE_TIMESTAMP)
+    assertEq(ts.tzOffsetSec, 32400)
+    assertEq(ts.dtYear().atInt(0), 2025)
+    assertEq(ts.dtMonth().atInt(0), 3)
+    assertEq(ts.dtDay().atInt(0), 15)
+    assertEq(ts.dtHour().atInt(0), 14)
+    assertEq(ts.dtMinute().atInt(0), 37)
+    assertEq(ts.dtSecond().atInt(0), 22)
+    assertEq(ts.atStr(0), "2025-03-15T14:37:22.5+09:00")
+
+    # Converting to UTC preserves exact instant (14:37+09:00 == 05:37Z)
+    tsUtc = ts.dtToUtc()
+    assertEq(tsUtc.atInt(0), ts.atInt(0))
+    assertEq(tsUtc.dtHour().atInt(0), 5)
+    assertEq(tsUtc.atStr(0), "2025-03-15T05:37:22.5Z")
+
+    # Truncation in local timezone (+09:00)
+    assertEq(ts.dtTruncate("15m").atStr(0), "2025-03-15T14:30:00+09:00")
+    assertEq(ts.dtTruncate("15m").atStr(1), "2025-03-15T14:45:00+09:00")
+    assertEq(ts.dtTruncate("1h").atStr(0), "2025-03-15T14:00:00+09:00")
+    assertEq(ts.dtTruncate("1d").atStr(0), "2025-03-15T00:00:00+09:00")
+
+    # Duration arithmetic & formatting
+    durs = seriesDurationFromStr("dur", ["1d", "2h", "30m", "-15s", "500ms", "250us", "bad"])
+    assertEq(durs.dtype, DTYPE_DURATION)
+    assertEq(durs.nullCount(), 1)
+    assertEq(durs.atStr(0), "1d")
+    assertEq(durs.atStr(3), "-15s")
+    assertEq(durs.atStr(4), "500ms")
+    assert(approx(durs.dtTotalSeconds().atFloat(2), 1800.0, 0.001))
+    assert(approx(durs.dtTotalMillis().atFloat(4), 500.0, 0.001))
+    assertEq(dtFormatDuration(0), "0s")
+
+    shifted = ts.dtAddDuration(3600000000) # +1h
+    diffDur = shifted.dtDiff(ts)
+    assertEq(diffDur.dtype, DTYPE_DURATION)
+    assert(approx(diffDur.dtTotalSeconds().atFloat(0), 3600.0, 0.001))
+
+    # Nullable constructors
+    nd = seriesNullableDate("nd", [0, 1], [true, false])
+    nt = seriesNullableTimestamp("nt", [0, 1000000], [true, false], 0)
+    nu = seriesNullableDuration("nu", [1000, 2000], [true, false])
+    ni = seriesNullableInt("ni", [1, 2], [true, false])
+    assertEq(nd.nullCount(), 1)
+    assertEq(nt.nullCount(), 1)
+    assertEq(nu.nullCount(), 1)
+    assertEq(ni.nullCount(), 1)
+}
+
+test "time-series groupByDynamic, groupByDynamicBy, resample, and joinAsofBy with tolerance" {
+    events = DataFrame([
+        seriesTimestampFromIso("ts", [
+            "2025-05-01T10:02:00Z",
+            "2025-05-01T10:14:00Z",
+            "2025-05-01T10:20:00Z",
+            "2025-05-01T11:05:00Z",
+            "2025-05-01T11:45:00Z"
+        ]),
+        seriesStr("sym", ["AAPL", "AAPL", "GOOG", "AAPL", "GOOG"]),
+        seriesFloat("price", [100.0, 110.0, 200.0, 120.0, 220.0])
+    ])
+
+    hourly = events.groupByDynamic("ts", "1h", "price", ["count", "sum", "mean"])
+    assertEq(hourly.nrows(), 2)
+    assertEq(hourly.col("ts").atStr(0), "2025-05-01T10:00:00Z")
+    assertEq(hourly.col("ts").atStr(1), "2025-05-01T11:00:00Z")
+    assertEq(hourly.col("count").atInt(0), 3)
+    assert(approx(hourly.col("sum").atFloat(0), 410.0, 0.001))
+    assertEq(hourly.col("count").atInt(1), 2)
+    assert(approx(hourly.col("mean").atFloat(1), 170.0, 0.001))
+
+    res = events.resample("ts", "1h", "price", "sum")
+    assertEq(res.nrows(), 2)
+    assert(approx(res.col("price").atFloat(0), 410.0, 0.001))
+    assert(approx(res.col("price").atFloat(1), 340.0, 0.001))
+
+    bySym = events.groupByDynamicBy("ts", "1h", ["sym"], "price", ["sum"])
+    assertEq(bySym.nrows(), 4)
+    assertEq(bySym.col("sym").atStr(0), "AAPL")
+    assertEq(bySym.col("ts").atStr(0), "2025-05-01T10:00:00Z")
+    assert(approx(bySym.col("sum").atFloat(0), 210.0, 0.001))
+
+    # As-of join with `by` group keys and time tolerance (in microseconds: 60s = 60_000_000)
+    trades = DataFrame([
+        seriesTimestampFromIso("ts", [
+            "2025-05-01T10:00:10Z",
+            "2025-05-01T10:05:00Z",
+            "2025-05-01T10:00:15Z"
+        ]),
+        seriesStr("sym", ["AAPL", "AAPL", "GOOG"]),
+        seriesFloat("qty", [5.0, 10.0, 2.0])
+    ])
+    quotes = DataFrame([
+        seriesTimestampFromIso("ts", [
+            "2025-05-01T10:00:05Z",
+            "2025-05-01T10:00:12Z",
+            "2025-05-01T10:00:00Z"
+        ]),
+        seriesStr("sym", ["AAPL", "GOOG", "GOOG"]),
+        seriesFloat("bid", [150.0, 2800.0, 2790.0])
+    ])
+
+    # Tolerance = 30s (30,000,000 us): AAPL 10:00:10 matches 10:00:05 (5s <= 30s),
+    # GOOG 10:00:15 matches 10:00:12 (3s <= 30s), AAPL 10:05:00 exceeds 30s tolerance -> null!
+    joined = trades.joinAsofBy(quotes, "ts", ["sym"], "backward", 30000000.0)
+    assertEq(joined.nrows(), 3)
+    # Sorted by ts: 10:00:10 (AAPL), 10:00:15 (GOOG), 10:05:00 (AAPL)
+    assert(approx(joined.col("bid").atFloat(0), 150.0, 0.001))
+    assert(approx(joined.col("bid").atFloat(1), 2800.0, 0.001))
+    assert(joined.col("bid").isNull(2))
+
+    # Forward & nearest tolerance checks
+    tNum = DataFrame([seriesFloat("t", [10.0, 25.0, 50.0])])
+    qNum = DataFrame([seriesFloat("t", [12.0, 40.0]), seriesFloat("q", [1.0, 2.0])])
+    fwd = tNum.joinAsofTolerance(qNum, "t", "forward", 5.0)
+    assert(approx(fwd.col("q").atFloat(0), 1.0, 0.001)) # 12 - 10 = 2 <= 5
+    assert(fwd.col("q").isNull(1))                     # 40 - 25 = 15 > 5
+    assert(fwd.col("q").isNull(2))                     # none >= 50
+    near = dfJoinAsofTolerance(tNum, qNum, "t", "nearest", 15.0)
+    assert(approx(near.col("q").atFloat(0), 1.0, 0.001))
+    assert(approx(near.col("q").atFloat(1), 1.0, 0.001)) # |25-12|=13 < |40-25|=15
+    assert(approx(near.col("q").atFloat(2), 2.0, 0.001)) # |50-40|=10 <= 15
+}

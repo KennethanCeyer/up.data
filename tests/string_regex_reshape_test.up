@@ -1,0 +1,136 @@
+# Strict unit tests for regex string methods, unified fillNull strategies, dropNulls(subset), explode, unpivot, and pivot
+
+import {
+    DataFrame, seriesFloat, seriesInt, seriesNullableFloat, seriesNullableStr, seriesStr
+} from src.mod
+
+func approx(a: float, b: float, tol: float) -> bool {
+    d = a - b
+    if d < 0.0 { d = -d }
+    return d <= tol
+}
+
+test "Series regex string operations: strRegexContains, strExtract, strReplaceRegex, strSplit, strSplitGet" {
+    s = seriesNullableStr("log", [
+        "ERR-404: user=alice",
+        "OK-200: user=bob",
+        "",
+        "WARN-503: user=김철수"
+    ], [true, true, false, true])
+
+    hasErr = s.strRegexContains("(ERR|WARN)-[0-9]+")
+    assertEq(hasErr[0], true)
+    assertEq(hasErr[1], false)
+    assertEq(hasErr[2], false)
+    assertEq(hasErr[3], true)
+
+    codes = s.strExtract("[0-9]{3}")
+    assertEq(codes.atStr(0), "404")
+    assertEq(codes.atStr(1), "200")
+    assert(codes.isNull(2))
+    assertEq(codes.atStr(3), "503")
+
+    noMatch = s.strExtract("ZZZ[0-9]+")
+    assertEq(noMatch.nullCount(), 4)
+
+    masked = s.strReplaceRegex("[0-9]+", "XXX")
+    assertEq(masked.atStr(0), "ERR-XXX: user=alice")
+    assertEq(masked.atStr(1), "OK-XXX: user=bob")
+    assert(masked.isNull(2))
+    assertEq(masked.atStr(3), "WARN-XXX: user=김철수")
+
+    parts = s.strSplit(":")
+    assertEq(len(parts[0]), 2)
+    assertEq(parts[0][0], "ERR-404")
+    assertEq(len(parts[2]), 0)
+
+    headTok = s.strSplitGet(":", 0)
+    assertEq(headTok.atStr(0), "ERR-404")
+    assert(headTok.isNull(2))
+    tailTok = s.strSplitGet("=", -1)
+    assertEq(tailTok.atStr(0), "alice")
+    assertEq(tailTok.atStr(3), "김철수")
+    oobTok = s.strSplitGet("=", 9)
+    assertEq(oobTok.nullCount(), 4)
+}
+
+test "fillNull strategies (forward, backward, interpolate, mean, median, min, max, zero) and dropNulls(subset)" {
+    s = seriesNullableFloat("x", [0.0, 10.0, 0.0, 30.0, 0.0], [false, true, false, true, false])
+    fwd = s.fillNull("forward")
+    assert(fwd.isNull(0))
+    assert(approx(fwd.atFloat(2), 10.0, 0.001))
+    assert(approx(fwd.atFloat(4), 30.0, 0.001))
+
+    bwd = s.fillNull("backward")
+    assert(approx(bwd.atFloat(0), 10.0, 0.001))
+    assert(approx(bwd.atFloat(2), 30.0, 0.001))
+    assert(bwd.isNull(4))
+
+    interp = s.fillNull("interpolate")
+    assert(approx(interp.atFloat(0), 10.0, 0.001))
+    assert(approx(interp.atFloat(2), 20.0, 0.001))
+    assert(approx(interp.atFloat(4), 30.0, 0.001))
+
+    byMean = s.fillNull("mean")
+    assertEq(byMean.nullCount(), 0)
+    assert(approx(byMean.atFloat(0), 20.0, 0.001))
+    assert(approx(byMean.atFloat(2), 20.0, 0.001))
+
+    byMed = s.fillNull("median")
+    assert(approx(byMed.atFloat(0), 20.0, 0.001))
+
+    byMin = s.fillNull("min")
+    assert(approx(byMin.atFloat(0), 10.0, 0.001))
+
+    byMax = s.fillNull("max")
+    assert(approx(byMax.atFloat(0), 30.0, 0.001))
+
+    byZero = s.fillNull("zero")
+    assert(approx(byZero.atFloat(0), 0.0, 0.001))
+
+    badStrat = false
+    try { _ = s.fillNull("unknown") } catch e { badStrat = true }
+    assert(badStrat)
+
+    # DataFrame.fillNull & dropNulls(subset)
+    df = DataFrame([
+        seriesInt("id", [1, 2, 3, 4]),
+        seriesNullableFloat("a", [10.0, 0.0, 30.0, 40.0], [true, false, true, true]),
+        seriesNullableStr("b", ["x", "y", "", "w"], [true, true, false, true])
+    ])
+    filled = df.fillNull("a", "interpolate")
+    assert(approx(filled.col("a").atFloat(1), 20.0, 0.001))
+    subDrop = df.dropNulls(["a"])
+    assertEq(subDrop.nrows(), 3)
+    assert(subDrop.col("b").isNull(1)) # row id=3 kept because only checked subset ["a"]
+    allDrop = df.dropNulls(List<str>())
+    assertEq(allDrop.nrows(), 2)
+}
+
+test "explode, unpivot with custom variable/value names, and pivot roundtrip" {
+    tags = DataFrame([
+        seriesInt("id", [1, 2, 3]),
+        seriesNullableStr("tags", ["ml, data, rust", "", "gpu|simd"], [true, false, true])
+    ])
+    ex = tags.explode("tags", ",")
+    assertEq(ex.nrows(), 5)
+    assertEq(ex.col("tags").atStr(0), "ml")
+    assertEq(ex.col("tags").atStr(1), "data")
+    assertEq(ex.col("tags").atStr(2), "rust")
+    assert(ex.col("tags").isNull(3))
+    assertEq(ex.col("tags").atStr(4), "gpu|simd")
+
+    wide = DataFrame([
+        seriesStr("city", ["Seoul", "Tokyo"]),
+        seriesFloat("Q1", [100.0, 200.0]),
+        seriesFloat("Q2", [150.0, 250.0])
+    ])
+    long = wide.unpivot(["city"], ["Q1", "Q2"], "quarter", "sales")
+    assertEq(long.nrows(), 4)
+    assertEq(long.columns()[1], "quarter")
+    assertEq(long.columns()[2], "sales")
+    piv = long.pivot("city", "quarter", "sales")
+    assertEq(piv.nrows(), 2)
+    assert(approx(piv.col("Q1").atFloat(0), 100.0, 0.001))
+    assert(approx(piv.col("Q2").atFloat(1), 250.0, 0.001))
+}

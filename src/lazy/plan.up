@@ -1,0 +1,850 @@
+# up.data: Lazy query planner with Predicate Pushdown, Projection Pushdown, Common Subplan Elimination (CSE), and explain()
+
+import { dataFormatFloat } from series
+import { DataFrame, DataRow, dfEmpty } from df
+import { dfGroupBy } from groupby
+import { dfJoin } from join
+import { dfAssignExpr, dfEval, dfQuery } from query
+import {
+    readArrowIpc, readArrowIpcProjected, readCsv, readCsvProjected, readCsvScanPushed,
+    readJsonl, readParquet, readParquetProjected, readUpdf, readUpdfProjected
+} from codec
+import { PartitionedFrame, dfPartition } from lazy.partitioned
+
+## Lazy scan source kind: in-memory eager DataFrame.
+const LAZY_SRC_DF: int = 0
+
+## Lazy scan source kind: CSV file on disk.
+const LAZY_SRC_CSV: int = 1
+
+## Lazy scan source kind: JSONL file on disk.
+const LAZY_SRC_JSONL: int = 2
+
+## Lazy scan source kind: UPDF columnar file on disk.
+const LAZY_SRC_UPDF: int = 3
+
+## Lazy scan source kind: Apache Parquet file on disk.
+const LAZY_SRC_PARQUET: int = 4
+
+## Lazy scan source kind: Apache Arrow IPC file on disk.
+const LAZY_SRC_ARROW: int = 5
+
+## Lazy plan operation: filter numeric column greater than threshold.
+const LAZY_FILTER_GT: int = 1
+
+## Lazy plan operation: filter numeric column greater than or equal to threshold.
+const LAZY_FILTER_GE: int = 2
+
+## Lazy plan operation: filter numeric column less than threshold.
+const LAZY_FILTER_LT: int = 3
+
+## Lazy plan operation: filter string column equal to value.
+const LAZY_FILTER_EQ_STR: int = 4
+
+## Lazy plan operation: project a subset of columns.
+const LAZY_SELECT: int = 5
+
+## Lazy plan operation: drop specified columns.
+const LAZY_DROP: int = 6
+
+## Lazy plan operation: sort by a column.
+const LAZY_SORT: int = 7
+
+## Lazy plan operation: cap row count to leading k rows.
+const LAZY_LIMIT: int = 8
+
+## Lazy plan operation: filter numeric column within inclusive [lo, hi].
+const LAZY_FILTER_BETWEEN: int = 9
+
+## Lazy plan operation: multi-key sort.
+const LAZY_SORT_MULTI: int = 10
+
+## Lazy plan operation: GroupBy multi-metric aggregation.
+const LAZY_GROUPBY_AGG: int = 11
+
+## Lazy plan operation: declarative query expression filter.
+const LAZY_QUERY: int = 12
+
+## Lazy plan operation: assign a computed column via expression.
+const LAZY_ASSIGN_EXPR: int = 13
+
+## Lazy plan operation: evaluate a multi-assignment expression script.
+const LAZY_EVAL: int = 14
+
+## Lazy plan operation: filter numeric column less than or equal to threshold.
+const LAZY_FILTER_LE: int = 15
+
+## Lazy plan operation: filter numeric column equal to threshold.
+const LAZY_FILTER_EQ: int = 16
+
+## Lazy plan operation: filter string column not equal to value.
+const LAZY_FILTER_NE_STR: int = 17
+
+## Lazy plan operation: filter non-null rows on a column.
+const LAZY_FILTER_NOT_NULL: int = 18
+
+## Lazy plan operation: rename a column.
+const LAZY_RENAME: int = 19
+
+## Lazy plan operation: drop rows with nulls.
+const LAZY_DROPNA: int = 20
+
+## Lazy plan operation: drop duplicate rows on subset columns.
+const LAZY_DROP_DUPS: int = 21
+
+## Lazy plan operation: skip leading k rows.
+const LAZY_SKIP: int = 22
+
+## Lazy plan operation: relational hash join with a right-hand DataFrame.
+const LAZY_JOIN: int = 23
+
+## Execution telemetry recorded during LazyFrame.collectWithStats() to verify pushdown and CSE savings.
+class LazyExecStats {
+    colsAvailable: int
+    colsDecoded: int
+    rowsScanned: int
+    rowsAfterScan: int
+    predicatesPushed: int
+    cseEliminated: int
+
+    ## Construct a LazyExecStats telemetry snapshot.
+    ##
+    ## @param colsAvailable Total columns present in source.
+    ## @param colsDecoded Columns actually decoded after projection pushdown.
+    ## @param rowsScanned Total rows scanned from source.
+    ## @param rowsAfterScan Rows retained immediately after scan-level predicate pushdown.
+    ## @param predicatesPushed Count of predicates pushed ahead of sorts/projections or into scan.
+    ## @param cseEliminated Count of redundant/duplicate operators eliminated by CSE.
+    func init(colsAvailable: int, colsDecoded: int, rowsScanned: int, rowsAfterScan: int, predicatesPushed: int, cseEliminated: int) {
+        this.colsAvailable = colsAvailable
+        this.colsDecoded = colsDecoded
+        this.rowsScanned = rowsScanned
+        this.rowsAfterScan = rowsAfterScan
+        this.predicatesPushed = predicatesPushed
+        this.cseEliminated = cseEliminated
+    }
+}
+
+## Combined DataFrame result and execution telemetry returned by LazyFrame.collectWithStats().
+class LazyExecResult {
+    df: DataFrame
+    stats: LazyExecStats
+
+    ## Construct a LazyExecResult bundle.
+    ##
+    ## @param df Materialized output DataFrame.
+    ## @param stats Execution telemetry.
+    func init(df: DataFrame, stats: LazyExecStats) {
+        this.df = df
+        this.stats = stats
+    }
+}
+
+## Single logical operator node stored inside a LazyFrame execution plan.
+class LazyOp {
+    kind: int
+    col: str
+    numVal: float
+    numVal2: float
+    strVal: str
+    colList: List<str>
+    asc: bool
+    ascList: List<bool>
+    limitN: int
+    rightDf: DataFrame
+
+    ## Construct a logical plan operator node.
+    ##
+    ## @param kind Operator tag (LAZY_*).
+    ## @param col Target column name when applicable.
+    ## @param numVal Numeric predicate threshold when applicable.
+    ## @param strVal String predicate value, expression text, or secondary column name.
+    ## @param colList Column projection, drop, sort, or metric list when applicable.
+    ## @param asc Sort direction flag for LAZY_SORT.
+    ## @param limitN Row limit or skip offset when applicable.
+    func init(kind: int, col: str, numVal: float, strVal: str, colList: List<str>, asc: bool, limitN: int) {
+        this.kind = kind
+        this.col = col
+        this.numVal = numVal
+        this.numVal2 = 0.0
+        this.strVal = strVal
+        this.colList = colList
+        this.asc = asc
+        this.ascList = List<bool>()
+        this.limitN = limitN
+        this.rightDf = dfEmpty()
+    }
+
+    ## Return a structural canonical key identifying this operator for Common Subplan Elimination (CSE).
+    ##
+    ## @return Canonical operator signature string.
+    func signature() -> str {
+        return str(this.kind) + "|" + this.col + "|" + dataFormatFloat(this.numVal, 6) + "|" + dataFormatFloat(this.numVal2, 6) + "|" + this.strVal
+    }
+
+    ## Return true when this operator is a simple single-column scan-pushable predicate.
+    ##
+    ## @return True if pushable into streaming scan.
+    func isScanPushablePred() -> bool {
+        return this.kind == LAZY_FILTER_GT || this.kind == LAZY_FILTER_GE || this.kind == LAZY_FILTER_LT ||
+            this.kind == LAZY_FILTER_LE || this.kind == LAZY_FILTER_EQ || this.kind == LAZY_FILTER_EQ_STR ||
+            this.kind == LAZY_FILTER_NE_STR || this.kind == LAZY_FILTER_NOT_NULL || this.kind == LAZY_FILTER_BETWEEN
+    }
+
+    ## Convert a scan-pushable LazyOp kind into the readCsvScanPushed opcode (0 if non-pushable).
+    ##
+    ## @return Scan filter opcode (1..9) or 0.
+    func scanPredOpcode() -> int {
+        if this.kind == LAZY_FILTER_GT { return 1 }
+        if this.kind == LAZY_FILTER_GE { return 2 }
+        if this.kind == LAZY_FILTER_LT { return 3 }
+        if this.kind == LAZY_FILTER_LE { return 4 }
+        if this.kind == LAZY_FILTER_EQ { return 5 }
+        if this.kind == LAZY_FILTER_EQ_STR { return 6 }
+        if this.kind == LAZY_FILTER_NE_STR { return 7 }
+        if this.kind == LAZY_FILTER_NOT_NULL { return 8 }
+        if this.kind == LAZY_FILTER_BETWEEN { return 9 }
+        return 0
+    }
+
+    ## Format a single-line human-readable plan description for explain().
+    ##
+    ## @return Operator description string.
+    func describe() -> str {
+        if this.kind == LAZY_FILTER_GT { return "FILTER " + this.col + " > " + dataFormatFloat(this.numVal, 4) }
+        if this.kind == LAZY_FILTER_GE { return "FILTER " + this.col + " >= " + dataFormatFloat(this.numVal, 4) }
+        if this.kind == LAZY_FILTER_LT { return "FILTER " + this.col + " < " + dataFormatFloat(this.numVal, 4) }
+        if this.kind == LAZY_FILTER_LE { return "FILTER " + this.col + " <= " + dataFormatFloat(this.numVal, 4) }
+        if this.kind == LAZY_FILTER_EQ { return "FILTER " + this.col + " == " + dataFormatFloat(this.numVal, 4) }
+        if this.kind == LAZY_FILTER_EQ_STR { return "FILTER " + this.col + " == \"" + this.strVal + "\"" }
+        if this.kind == LAZY_FILTER_NE_STR { return "FILTER " + this.col + " != \"" + this.strVal + "\"" }
+        if this.kind == LAZY_FILTER_NOT_NULL { return "FILTER NOT_NULL(" + this.col + ")" }
+        if this.kind == LAZY_FILTER_BETWEEN {
+            return "FILTER " + this.col + " BETWEEN " + dataFormatFloat(this.numVal, 4) + " AND " + dataFormatFloat(this.numVal2, 4)
+        }
+        if this.kind == LAZY_QUERY { return "QUERY \"" + this.strVal + "\"" }
+        if this.kind == LAZY_ASSIGN_EXPR { return "ASSIGN " + this.col + " = " + this.strVal }
+        if this.kind == LAZY_EVAL { return "EVAL \"" + this.strVal + "\"" }
+        if this.kind == LAZY_RENAME { return "RENAME " + this.col + " -> " + this.strVal }
+        if this.kind == LAZY_DROPNA { return "DROPNA" }
+        if this.kind == LAZY_DROP_DUPS { return "DROP_DUPLICATES" }
+        if this.kind == LAZY_SKIP { return "SKIP " + str(this.limitN) }
+        if this.kind == LAZY_JOIN { return "JOIN(" + this.strVal + ") ON " + this.col }
+        if this.kind == LAZY_SELECT { return "PROJECT [" + lazyJoinNames(this.colList) + "]" }
+        if this.kind == LAZY_DROP { return "DROP [" + lazyJoinNames(this.colList) + "]" }
+        if this.kind == LAZY_SORT {
+            dir = "ASC"
+            if !this.asc { dir = "DESC" }
+            return "SORT " + this.col + " " + dir
+        }
+        if this.kind == LAZY_SORT_MULTI {
+            sb = StrBuf()
+            sb.append("SORT_MULTI [")
+            for i in range(len(this.colList)) {
+                if i > 0 { sb.append(", ") }
+                dir = "ASC"
+                if i < len(this.ascList) && !this.ascList[i] { dir = "DESC" }
+                sb.append(this.colList[i] + " " + dir)
+            }
+            sb.append("]")
+            return sb.str()
+        }
+        if this.kind == LAZY_GROUPBY_AGG {
+            return "GROUPBY " + this.col + " AGG(" + this.strVal + ": [" + lazyJoinNames(this.colList) + "])"
+        }
+        if this.kind == LAZY_LIMIT { return "LIMIT " + str(this.limitN) }
+        return "NOOP"
+    }
+}
+
+## Format a comma-separated list of column or metric names.
+##
+## @param items String items.
+## @return Joined string.
+func lazyJoinNames(items: List<str>) -> str {
+    sb = StrBuf()
+    for i in range(len(items)) {
+        if i > 0 { sb.append(", ") }
+        sb.append(items[i])
+    }
+    return sb.str()
+}
+
+## Apply a single LazyOp onto cur and return the resulting DataFrame.
+##
+## @param cur Current DataFrame.
+## @param op Logical operator to execute.
+## @return Resulting DataFrame.
+func lazyApplyOp(cur: DataFrame, op: LazyOp) -> DataFrame {
+    if op.kind == LAZY_FILTER_GT { return cur.filterGt(op.col, op.numVal) }
+    if op.kind == LAZY_FILTER_GE { return cur.filterGe(op.col, op.numVal) }
+    if op.kind == LAZY_FILTER_LT { return cur.filterLt(op.col, op.numVal) }
+    if op.kind == LAZY_FILTER_LE { return cur.filterLe(op.col, op.numVal) }
+    if op.kind == LAZY_FILTER_EQ { return cur.filterEq(op.col, op.numVal) }
+    if op.kind == LAZY_FILTER_EQ_STR { return cur.filterEqStr(op.col, op.strVal) }
+    if op.kind == LAZY_FILTER_NE_STR { return cur.filterNeStr(op.col, op.strVal) }
+    if op.kind == LAZY_FILTER_NOT_NULL { return cur.filterNotNull(op.col) }
+    if op.kind == LAZY_FILTER_BETWEEN { return cur.filterBetween(op.col, op.numVal, op.numVal2) }
+    if op.kind == LAZY_QUERY { return dfQuery(cur, op.strVal) }
+    if op.kind == LAZY_ASSIGN_EXPR { return dfAssignExpr(cur, op.col, op.strVal) }
+    if op.kind == LAZY_EVAL { return dfEval(cur, op.strVal) }
+    if op.kind == LAZY_RENAME { return cur.rename(op.col, op.strVal) }
+    if op.kind == LAZY_DROPNA { return cur.dropna() }
+    if op.kind == LAZY_DROP_DUPS { return cur.dropDuplicates(op.colList) }
+    if op.kind == LAZY_JOIN { return dfJoin(cur, op.rightDf, op.col, op.strVal) }
+    if op.kind == LAZY_SELECT { return cur.select(op.colList) }
+    if op.kind == LAZY_DROP { return cur.dropCols(op.colList) }
+    if op.kind == LAZY_SORT { return cur.sortBy(op.col, op.asc) }
+    if op.kind == LAZY_SORT_MULTI { return cur.sortByMulti(op.colList, op.ascList) }
+    if op.kind == LAZY_GROUPBY_AGG { return dfGroupBy(cur, op.col).agg(op.strVal, op.colList) }
+    if op.kind == LAZY_LIMIT { return cur.head(op.limitN) }
+    if op.kind == LAZY_SKIP { return cur.skip(op.limitN) }
+    return cur
+}
+
+## Deferred tabular query plan supporting Predicate Pushdown, Projection Pushdown, Common Subplan Elimination, and multi-format scanning.
+class LazyFrame {
+    sourceDf: DataFrame
+    sourcePath: str
+    sourceKind: int
+    ops: List<LazyOp>
+
+    ## Create a LazyFrame backed by an in-memory DataFrame or external file path (CSV, JSONL, UPDF, Parquet, Arrow IPC).
+    ##
+    ## @param sourceDf Backing DataFrame (used when sourceKind == LAZY_SRC_DF).
+    ## @param sourcePath Backing file path (used when sourceKind != LAZY_SRC_DF).
+    ## @param sourceKind Source kind tag (LAZY_SRC_*).
+    ## @param ops Ordered list of deferred logical operators.
+    func init(sourceDf: DataFrame, sourcePath: str, sourceKind: int, ops: List<LazyOp>) {
+        this.sourceDf = sourceDf
+        this.sourcePath = sourcePath
+        this.sourceKind = sourceKind
+        this.ops = ops
+    }
+
+    ## Clone the current operator list and append one new LazyOp.
+    ##
+    ## @param op Operator to append.
+    ## @return New LazyFrame containing the appended operator.
+    func appendOp(op: LazyOp) -> LazyFrame {
+        nextOps = List<LazyOp>()
+        for i in range(len(this.ops)) { nextOps.push(this.ops[i]) }
+        nextOps.push(op)
+        return LazyFrame(this.sourceDf, this.sourcePath, this.sourceKind, nextOps)
+    }
+
+    ## Queue a declarative Pandas-style boolean query expression.
+    ##
+    ## @param expr Boolean query string.
+    ## @return Updated LazyFrame.
+    func query(expr: str) -> LazyFrame { return this.appendOp(LazyOp(LAZY_QUERY, "", 0.0, expr, List<str>(), true, 0)) }
+
+    ## Queue a computed column expression assignment.
+    ##
+    ## @param colName Destination column name.
+    ## @param expr Column expression string.
+    ## @return Updated LazyFrame.
+    func assignExpr(colName: str, expr: str) -> LazyFrame { return this.appendOp(LazyOp(LAZY_ASSIGN_EXPR, colName, 0.0, expr, List<str>(), true, 0)) }
+
+    ## Queue a multi-assignment expression script (`a = ...; b = ...`).
+    ##
+    ## @param script Semicolon- or newline-separated assignments.
+    ## @return Updated LazyFrame.
+    func eval(script: str) -> LazyFrame { return this.appendOp(LazyOp(LAZY_EVAL, "", 0.0, script, List<str>(), true, 0)) }
+
+    ## Queue a numeric greater-than predicate.
+    ##
+    ## @param colName Target numeric column.
+    ## @param threshold Strict lower bound.
+    ## @return Updated LazyFrame.
+    func filterGt(colName: str, threshold: float) -> LazyFrame { return this.appendOp(LazyOp(LAZY_FILTER_GT, colName, threshold, "", List<str>(), true, 0)) }
+
+    ## Queue a numeric greater-or-equal predicate.
+    ##
+    ## @param colName Target numeric column.
+    ## @param threshold Inclusive lower bound.
+    ## @return Updated LazyFrame.
+    func filterGe(colName: str, threshold: float) -> LazyFrame { return this.appendOp(LazyOp(LAZY_FILTER_GE, colName, threshold, "", List<str>(), true, 0)) }
+
+    ## Queue a numeric less-than predicate.
+    ##
+    ## @param colName Target numeric column.
+    ## @param threshold Strict upper bound.
+    ## @return Updated LazyFrame.
+    func filterLt(colName: str, threshold: float) -> LazyFrame { return this.appendOp(LazyOp(LAZY_FILTER_LT, colName, threshold, "", List<str>(), true, 0)) }
+
+    ## Queue a numeric less-or-equal predicate.
+    ##
+    ## @param colName Target numeric column.
+    ## @param threshold Inclusive upper bound.
+    ## @return Updated LazyFrame.
+    func filterLe(colName: str, threshold: float) -> LazyFrame { return this.appendOp(LazyOp(LAZY_FILTER_LE, colName, threshold, "", List<str>(), true, 0)) }
+
+    ## Queue a numeric equality predicate.
+    ##
+    ## @param colName Target numeric column.
+    ## @param value Target numeric value.
+    ## @return Updated LazyFrame.
+    func filterEq(colName: str, value: float) -> LazyFrame { return this.appendOp(LazyOp(LAZY_FILTER_EQ, colName, value, "", List<str>(), true, 0)) }
+
+    ## Queue an exact string equality predicate.
+    ##
+    ## @param colName Target string column.
+    ## @param value Exact match string.
+    ## @return Updated LazyFrame.
+    func filterEqStr(colName: str, value: str) -> LazyFrame { return this.appendOp(LazyOp(LAZY_FILTER_EQ_STR, colName, 0.0, value, List<str>(), true, 0)) }
+
+    ## Queue a string inequality predicate.
+    ##
+    ## @param colName Target string column.
+    ## @param value Excluded string value.
+    ## @return Updated LazyFrame.
+    func filterNeStr(colName: str, value: str) -> LazyFrame { return this.appendOp(LazyOp(LAZY_FILTER_NE_STR, colName, 0.0, value, List<str>(), true, 0)) }
+
+    ## Queue a non-null filter on a column.
+    ##
+    ## @param colName Target column name.
+    ## @return Updated LazyFrame.
+    func filterNotNull(colName: str) -> LazyFrame { return this.appendOp(LazyOp(LAZY_FILTER_NOT_NULL, colName, 0.0, "", List<str>(), true, 0)) }
+
+    ## Queue an inclusive range predicate lo <= colName <= hi.
+    ##
+    ## @param colName Target numeric column.
+    ## @param lo Inclusive lower bound.
+    ## @param hi Inclusive upper bound.
+    ## @return Updated LazyFrame.
+    func filterBetween(colName: str, lo: float, hi: float) -> LazyFrame {
+        op = LazyOp(LAZY_FILTER_BETWEEN, colName, lo, "", List<str>(), true, 0)
+        op.numVal2 = hi
+        return this.appendOp(op)
+    }
+
+    ## Queue a column projection.
+    ##
+    ## @param cols Ordered column names to keep.
+    ## @return Updated LazyFrame.
+    func select(cols: List<str>) -> LazyFrame { return this.appendOp(LazyOp(LAZY_SELECT, "", 0.0, "", cols, true, 0)) }
+
+    ## Queue dropping one or more columns.
+    ##
+    ## @param cols Column names to exclude.
+    ## @return Updated LazyFrame.
+    func dropCols(cols: List<str>) -> LazyFrame { return this.appendOp(LazyOp(LAZY_DROP, "", 0.0, "", cols, true, 0)) }
+
+    ## Queue renaming a column.
+    ##
+    ## @param oldName Existing column name.
+    ## @param newName Replacement column name.
+    ## @return Updated LazyFrame.
+    func rename(oldName: str, newName: str) -> LazyFrame { return this.appendOp(LazyOp(LAZY_RENAME, oldName, 0.0, newName, List<str>(), true, 0)) }
+
+    ## Queue dropping rows containing any null value.
+    ##
+    ## @return Updated LazyFrame.
+    func dropna() -> LazyFrame { return this.appendOp(LazyOp(LAZY_DROPNA, "", 0.0, "", List<str>(), true, 0)) }
+
+    ## Queue deduplicating rows across subset columns.
+    ##
+    ## @param subset Key columns defining duplicates.
+    ## @return Updated LazyFrame.
+    func dropDuplicates(subset: List<str>) -> LazyFrame { return this.appendOp(LazyOp(LAZY_DROP_DUPS, "", 0.0, "", subset, true, 0)) }
+
+    ## Queue a relational hash join against a right-hand DataFrame.
+    ##
+    ## @param right Right-hand DataFrame.
+    ## @param keyCol Shared join key column name.
+    ## @param how Join type ("inner", "left", "right", "outer", "semi", "anti", "cross").
+    ## @return Updated LazyFrame.
+    func join(right: DataFrame, keyCol: str, how: str) -> LazyFrame {
+        op = LazyOp(LAZY_JOIN, keyCol, 0.0, how, List<str>(), true, 0)
+        op.rightDf = right
+        return this.appendOp(op)
+    }
+
+    ## Queue a single-column sort.
+    ##
+    ## @param colName Column to sort by.
+    ## @param ascending Sort ascending when true, descending when false.
+    ## @return Updated LazyFrame.
+    func sortBy(colName: str, ascending: bool) -> LazyFrame { return this.appendOp(LazyOp(LAZY_SORT, colName, 0.0, "", List<str>(), ascending, 0)) }
+
+    ## Queue an ascending sort on colName.
+    ##
+    ## @param colName Column to sort ascending.
+    ## @return Updated LazyFrame.
+    func sortAsc(colName: str) -> LazyFrame { return this.sortBy(colName, true) }
+
+    ## Queue a descending sort on colName.
+    ##
+    ## @param colName Column to sort descending.
+    ## @return Updated LazyFrame.
+    func sortDesc(colName: str) -> LazyFrame { return this.sortBy(colName, false) }
+
+    ## Queue a multi-key sort.
+    ##
+    ## @param colNames Ordered list of sort key column names.
+    ## @param ascendingList Per-column ascending flags.
+    ## @return Updated LazyFrame.
+    func sortByMulti(colNames: List<str>, ascendingList: List<bool>) -> LazyFrame {
+        op = LazyOp(LAZY_SORT_MULTI, "", 0.0, "", colNames, true, 0)
+        op.ascList = ascendingList
+        return this.appendOp(op)
+    }
+
+    ## Queue a GroupBy multi-metric aggregation (enables automatic projection pushdown of unused columns).
+    ##
+    ## @param keyCol Grouping key column.
+    ## @param valCol Numeric value column to aggregate.
+    ## @param metrics Metric names ("count", "sum", "mean", "min", "max", "std", "median").
+    ## @return Updated LazyFrame.
+    func groupByAgg(keyCol: str, valCol: str, metrics: List<str>) -> LazyFrame {
+        return this.appendOp(LazyOp(LAZY_GROUPBY_AGG, keyCol, 0.0, valCol, metrics, true, 0))
+    }
+
+    ## Queue a row limit cap.
+    ##
+    ## @param k Maximum rows to retain.
+    ## @return Updated LazyFrame.
+    func limit(k: int) -> LazyFrame { return this.appendOp(LazyOp(LAZY_LIMIT, "", 0.0, "", List<str>(), true, k)) }
+
+    ## Queue taking the leading k rows (fluent alias for limit).
+    ##
+    ## @param k Maximum rows to retain.
+    ## @return Updated LazyFrame.
+    func head(k: int) -> LazyFrame { return this.limit(k) }
+
+    ## Queue skipping the leading k rows.
+    ##
+    ## @param k Number of rows to skip.
+    ## @return Updated LazyFrame.
+    func skip(k: int) -> LazyFrame { return this.appendOp(LazyOp(LAZY_SKIP, "", 0.0, "", List<str>(), true, k)) }
+
+    ## Apply a reusable LazyFrame transformation closure inside a fluent chain.
+    ##
+    ## @param fn Transformation closure taking LazyFrame and returning LazyFrame.
+    ## @return Transformed LazyFrame.
+    func pipe(fn: (LazyFrame) -> LazyFrame) -> LazyFrame { return fn(this) }
+
+    ## Compute minimal source columns required by the optimized query plan (returns empty list when all columns are needed).
+    ##
+    ## @return List of required source column names for projection pushdown, or empty list if full scan required.
+    func pushedProjection() -> List<str> {
+        plan = this.optimizedOps()
+        hasProj = false
+        needed = Map<str, bool>()
+        ordered = List<str>()
+        for i in range(len(plan)) {
+            op = plan[i]
+            if op.kind == LAZY_DROP || op.kind == LAZY_QUERY || op.kind == LAZY_ASSIGN_EXPR || op.kind == LAZY_EVAL || op.kind == LAZY_RENAME || op.kind == LAZY_DROPNA || op.kind == LAZY_JOIN {
+                return List<str>()
+            }
+            if op.kind == LAZY_SELECT {
+                hasProj = true
+                for c in range(len(op.colList)) {
+                    cn = op.colList[c]
+                    if !needed.has(cn) { needed.set(cn, true); ordered.push(cn) }
+                }
+            } else if op.kind == LAZY_GROUPBY_AGG {
+                hasProj = true
+                if !needed.has(op.col) { needed.set(op.col, true); ordered.push(op.col) }
+                if !needed.has(op.strVal) { needed.set(op.strVal, true); ordered.push(op.strVal) }
+            }
+        }
+        if !hasProj { return List<str>() }
+        for i in range(len(plan)) {
+            op = plan[i]
+            if op.kind == LAZY_GROUPBY_AGG { break }
+            if op.isScanPushablePred() || op.kind == LAZY_SORT {
+                if !needed.has(op.col) { needed.set(op.col, true); ordered.push(op.col) }
+            } else if op.kind == LAZY_SORT_MULTI || op.kind == LAZY_DROP_DUPS {
+                for c in range(len(op.colList)) {
+                    cn = op.colList[c]
+                    if !needed.has(cn) { needed.set(cn, true); ordered.push(cn) }
+                }
+            }
+        }
+        return ordered
+    }
+
+    ## Optimize the operator queue with Predicate Pushdown and Common Subplan Elimination (populates countsOut [pushed, cseElim]).
+    ##
+    ## @param countsOut Optional 2-element int list receiving [predicatesPushed, cseEliminated].
+    ## @return Optimized operator list.
+    func optimizedOpsWithCounts(countsOut: List<int>) -> List<LazyOp> {
+        filters = List<LazyOp>()
+        rest = List<LazyOp>()
+        seenBarrier = false
+        seenFilterSigs = Map<str, bool>()
+        bestGt = Map<str, float>()
+        bestLt = Map<str, float>()
+        cseElim = 0
+        pushed = 0
+
+        for i in range(len(this.ops)) {
+            op = this.ops[i]
+            if op.kind == LAZY_GROUPBY_AGG || op.kind == LAZY_ASSIGN_EXPR || op.kind == LAZY_EVAL || op.kind == LAZY_RENAME || op.kind == LAZY_JOIN || op.kind == LAZY_LIMIT || op.kind == LAZY_SKIP {
+                seenBarrier = true
+            }
+            isFilter = op.isScanPushablePred() || op.kind == LAZY_QUERY
+            if isFilter && !seenBarrier {
+                sig = op.signature()
+                if seenFilterSigs.has(sig) {
+                    cseElim += 1
+                    continue
+                }
+                seenFilterSigs.set(sig, true)
+                if op.kind == LAZY_FILTER_GT {
+                    if bestGt.has(op.col) {
+                        if op.numVal <= bestGt.get(op.col) { cseElim += 1; continue }
+                        # Tighter lower bound subsumes earlier weaker filterGt
+                        cseElim += 1
+                        bestGt.set(op.col, op.numVal)
+                        for k in range(len(filters)) {
+                            if filters[k].kind == LAZY_FILTER_GT && filters[k].col == op.col {
+                                filters[k] = op
+                            }
+                        }
+                        continue
+                    }
+                    bestGt.set(op.col, op.numVal)
+                } else if op.kind == LAZY_FILTER_LT {
+                    if bestLt.has(op.col) {
+                        if op.numVal >= bestLt.get(op.col) { cseElim += 1; continue }
+                        cseElim += 1
+                        bestLt.set(op.col, op.numVal)
+                        for k in range(len(filters)) {
+                            if filters[k].kind == LAZY_FILTER_LT && filters[k].col == op.col {
+                                filters[k] = op
+                            }
+                        }
+                        continue
+                    }
+                    bestLt.set(op.col, op.numVal)
+                }
+                if len(rest) > 0 { pushed += 1 }
+                filters.push(op)
+            } else {
+                # CSE: collapse identical consecutive ASSIGN_EXPR or redundant consecutive SELECT
+                if len(rest) > 0 {
+                    prev = rest[len(rest) - 1]
+                    if op.kind == LAZY_ASSIGN_EXPR && prev.kind == LAZY_ASSIGN_EXPR && op.signature() == prev.signature() {
+                        cseElim += 1
+                        continue
+                    }
+                    if op.kind == LAZY_SELECT && prev.kind == LAZY_SELECT {
+                        rest[len(rest) - 1] = op
+                        cseElim += 1
+                        continue
+                    }
+                }
+                rest.push(op)
+            }
+        }
+        out = List<LazyOp>()
+        for i in range(len(filters)) { out.push(filters[i]) }
+        for i in range(len(rest)) { out.push(rest[i]) }
+        if len(countsOut) >= 2 { countsOut[0] = pushed; countsOut[1] = cseElim }
+        return out
+    }
+
+    ## Optimize the operator queue by pushing pre-barrier filter predicates ahead of sorts and projections with CSE.
+    ##
+    ## @return Optimized operator list.
+    func optimizedOps() -> List<LazyOp> {
+        return this.optimizedOpsWithCounts(List<int>())
+    }
+
+    ## Return a human-readable label for the scan source node.
+    ##
+    ## @return Scan header string.
+    func describeScan() -> str {
+        if this.sourceKind == LAZY_SRC_DF {
+            return "SCAN DataFrame (" + str(this.sourceDf.nrows()) + " rows x " + str(this.sourceDf.ncols()) + " cols)"
+        }
+        if this.sourceKind == LAZY_SRC_CSV { return "SCAN CSV \"" + this.sourcePath + "\"" }
+        if this.sourceKind == LAZY_SRC_JSONL { return "SCAN JSONL \"" + this.sourcePath + "\"" }
+        if this.sourceKind == LAZY_SRC_UPDF { return "SCAN UPDF \"" + this.sourcePath + "\"" }
+        if this.sourceKind == LAZY_SRC_PARQUET { return "SCAN PARQUET \"" + this.sourcePath + "\"" }
+        return "SCAN ARROW_IPC \"" + this.sourcePath + "\""
+    }
+
+    ## Visualize either the raw logical plan (optimized=false) or the optimized physical plan (optimized=true).
+    ##
+    ## @param optimized Show optimized physical plan when true, raw logical plan when false.
+    ## @return Multi-line query plan string.
+    func explainOpt(optimized: bool) -> str {
+        sb = StrBuf()
+        if !optimized {
+            sb.append("UNOPTIMIZED PLAN\n")
+            sb.append(this.describeScan() + "\n")
+            for i in range(len(this.ops)) { sb.append("  -> " + this.ops[i].describe() + "\n") }
+            return sb.str()
+        }
+        counts = [0, 0]
+        plan = this.optimizedOpsWithCounts(counts)
+        proj = this.pushedProjection()
+        sb.append("OPTIMIZED PLAN\n")
+        sb.append(this.describeScan() + "\n")
+        if len(proj) > 0 { sb.append("  -> PROJECTION_PUSHDOWN [" + lazyJoinNames(proj) + "]\n") }
+        startIdx = 0
+        if len(plan) > 0 && plan[0].isScanPushablePred() && this.sourceKind != LAZY_SRC_DF {
+            sb.append("  -> PREDICATE_PUSHDOWN (" + plan[0].describe() + ")\n")
+            startIdx = 1
+        }
+        if counts[1] > 0 { sb.append("  -> CSE_ELIMINATED (" + str(counts[1]) + " redundant op(s))\n") }
+        for i in range(startIdx, len(plan)) { sb.append("  -> " + plan[i].describe() + "\n") }
+        return sb.str()
+    }
+
+    ## Format the optimized logical query plan for inspection and debugging.
+    ##
+    ## @return Multi-line query plan string.
+    func explain() -> str { return this.explainOpt(true) }
+
+    ## Materialize the query plan (with optimization ON or OFF) and return both the result DataFrame and execution telemetry.
+    ##
+    ## @param optimized Enable projection pushdown, predicate pushdown, and CSE when true.
+    ## @return LazyExecResult containing DataFrame and LazyExecStats.
+    func collectWithStatsOpt(optimized: bool) -> LazyExecResult {
+        counts = [0, 0]
+        plan = this.ops
+        proj = List<str>()
+        if optimized {
+            plan = this.optimizedOpsWithCounts(counts)
+            proj = this.pushedProjection()
+        }
+
+        colsAvail = 0
+        colsDec = 0
+        rowsScan = 0
+        rowsAfter = 0
+        startOp = 0
+        cur = dfEmpty()
+
+        if this.sourceKind == LAZY_SRC_DF {
+            colsAvail = this.sourceDf.ncols()
+            rowsScan = this.sourceDf.nrows()
+            if optimized && len(proj) > 0 && len(proj) < colsAvail {
+                cur = this.sourceDf.select(proj)
+            } else {
+                cur = this.sourceDf
+            }
+            colsDec = cur.ncols()
+            rowsAfter = cur.nrows()
+        } else if this.sourceKind == LAZY_SRC_CSV {
+            if optimized && len(plan) > 0 && plan[0].isScanPushablePred() {
+                p0 = plan[0]
+                st = [0, 0, 0, 0]
+                cur = readCsvScanPushed(this.sourcePath, proj, p0.scanPredOpcode(), p0.col, p0.numVal, p0.numVal2, p0.strVal, 4096, st)
+                colsAvail = st[0]; colsDec = st[1]; rowsScan = st[2]; rowsAfter = st[3]
+                counts[0] = counts[0] + 1
+                startOp = 1
+            } else {
+                if optimized && len(proj) > 0 { cur = readCsvProjected(this.sourcePath, proj) }
+                else { cur = readCsv(this.sourcePath) }
+                colsDec = cur.ncols(); colsAvail = colsDec
+                rowsScan = cur.nrows(); rowsAfter = rowsScan
+            }
+        } else if this.sourceKind == LAZY_SRC_JSONL {
+            cur = readJsonl(this.sourcePath)
+            colsAvail = cur.ncols(); rowsScan = cur.nrows()
+            if optimized && len(proj) > 0 && len(proj) < colsAvail { cur = cur.select(proj) }
+            colsDec = cur.ncols(); rowsAfter = cur.nrows()
+        } else if this.sourceKind == LAZY_SRC_UPDF {
+            if optimized && len(proj) > 0 { cur = readUpdfProjected(this.sourcePath, proj) }
+            else { cur = readUpdf(this.sourcePath) }
+            colsDec = cur.ncols(); colsAvail = colsDec
+            rowsScan = cur.nrows(); rowsAfter = rowsScan
+        } else if this.sourceKind == LAZY_SRC_PARQUET {
+            if optimized && len(proj) > 0 { cur = readParquetProjected(this.sourcePath, proj) }
+            else { cur = readParquet(this.sourcePath) }
+            colsDec = cur.ncols(); colsAvail = colsDec
+            rowsScan = cur.nrows(); rowsAfter = rowsScan
+        } else {
+            if optimized && len(proj) > 0 { cur = readArrowIpcProjected(this.sourcePath, proj) }
+            else { cur = readArrowIpc(this.sourcePath) }
+            colsDec = cur.ncols(); colsAvail = colsDec
+            rowsScan = cur.nrows(); rowsAfter = rowsScan
+        }
+
+        if optimized && startOp == 0 && len(plan) > 0 && plan[0].isScanPushablePred() && this.sourceKind != LAZY_SRC_DF {
+            cur = lazyApplyOp(cur, plan[0])
+            rowsAfter = cur.nrows()
+            counts[0] = counts[0] + 1
+            startOp = 1
+        }
+        for i in range(startOp, len(plan)) {
+            cur = lazyApplyOp(cur, plan[i])
+        }
+        return LazyExecResult(cur, LazyExecStats(colsAvail, colsDec, rowsScan, rowsAfter, counts[0], counts[1]))
+    }
+
+    ## Materialize the optimized query plan and return both the result DataFrame and pushdown/CSE telemetry.
+    ##
+    ## @return LazyExecResult containing DataFrame and LazyExecStats.
+    func collectWithStats() -> LazyExecResult { return this.collectWithStatsOpt(true) }
+
+    ## Materialize the query plan with optimizer explicitly enabled (true) or disabled (false).
+    ##
+    ## @param optimized Enable optimizer passes when true.
+    ## @return Executed DataFrame result.
+    func collectOpt(optimized: bool) -> DataFrame { return this.collectWithStatsOpt(optimized).df }
+
+    ## Materialize the optimized query plan into a concrete DataFrame (applies projection, predicate pushdown, and CSE).
+    ##
+    ## @return Executed DataFrame result.
+    func collect() -> DataFrame { return this.collectWithStatsOpt(true).df }
+
+    ## Materialize the optimized query plan and return rows directly for native upquery (`from r in lf.rows()`).
+    ##
+    ## @return List of DataRow views over the collected DataFrame.
+    func rows() -> List<DataRow> { return this.collect().rows() }
+
+    ## Materialize the optimized query plan and apply an inline native upquery closure.
+    ##
+    ## @param fn Closure mapping List<DataRow> -> List<DataRow>.
+    ## @return Resulting DataFrame.
+    func queryRows(fn: (List<DataRow>) -> List<DataRow>) -> DataFrame { return this.collect().queryRows(fn) }
+
+    ## Materialize the optimized query plan and split into a Dask-style PartitionedFrame.
+    ##
+    ## @param npartitions Desired partition count.
+    ## @return PartitionedFrame over the collected result.
+    func collectToPartitioned(npartitions: int) -> PartitionedFrame { return dfPartition(this.collect(), npartitions) }
+}
+
+## Wrap an eager DataFrame as a LazyFrame for deferred optimization and execution.
+##
+## @param df Input DataFrame.
+## @return LazyFrame handle.
+func scanFrame(df: DataFrame) -> LazyFrame { return LazyFrame(df, "", LAZY_SRC_DF, List<LazyOp>()) }
+
+## Create a LazyFrame that scans a CSV file from disk upon collect() with projection & predicate pushdown.
+##
+## @param path Filesystem path to a .csv file.
+## @return LazyFrame handle.
+func scanCsv(path: str) -> LazyFrame { return LazyFrame(dfEmpty(), path, LAZY_SRC_CSV, List<LazyOp>()) }
+
+## Create a LazyFrame that scans a JSONL file from disk upon collect().
+##
+## @param path Filesystem path to a .jsonl file.
+## @return LazyFrame handle.
+func scanJsonl(path: str) -> LazyFrame { return LazyFrame(dfEmpty(), path, LAZY_SRC_JSONL, List<LazyOp>()) }
+
+## Create a LazyFrame that scans a UPDF file from disk upon collect() with projection pushdown.
+##
+## @param path Filesystem path to a .updf file.
+## @return LazyFrame handle.
+func scanUpdf(path: str) -> LazyFrame { return LazyFrame(dfEmpty(), path, LAZY_SRC_UPDF, List<LazyOp>()) }
+
+## Create a LazyFrame that scans an Apache Parquet file from disk upon collect() with column pruning.
+##
+## @param path Filesystem path to a .parquet file.
+## @return LazyFrame handle.
+func scanParquet(path: str) -> LazyFrame { return LazyFrame(dfEmpty(), path, LAZY_SRC_PARQUET, List<LazyOp>()) }
+
+## Create a LazyFrame that scans an Apache Arrow IPC file from disk upon collect() with column pruning.
+##
+## @param path Filesystem path to a .arrow / .feather file.
+## @return LazyFrame handle.
+func scanArrowIpc(path: str) -> LazyFrame { return LazyFrame(dfEmpty(), path, LAZY_SRC_ARROW, List<LazyOp>()) }

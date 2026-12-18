@@ -1,0 +1,323 @@
+# up.data: RFC 4180 delimited fallback parser and bounded-memory streaming chunked CSV/JSONL readers
+
+import file
+import { Series } from series
+import { DataFrame, dfConcatRows, dfEmpty } from df
+import { buildInferredSeries, dataFastTrim, dataSanitizeUtf8, dataStripBom } from codec.schema
+import { parseJsonl } from codec.structured
+
+## Split RFC 4180 delimited text into logical records while preserving newlines inside double-quoted fields.
+##
+## @param text Raw delimited text (leading UTF-8 BOM is stripped automatically).
+## @return Non-empty logical CSV/TSV record strings.
+func splitDelimitedRecords(text: str) -> List<str> {
+    clean = dataStripBom(text)
+    out = List<str>()
+    n = len(clean)
+    if n == 0 { return out }
+    if !clean.contains("\"") {
+        rawLines = clean.split("\n")
+        for i in range(len(rawLines)) {
+            ln = rawLines[i]
+            lnLen = len(ln)
+            if lnLen > 0 && ln.byteAt(lnLen - 1) == 13 {
+                sb = StrBuf()
+                if lnLen > 1 { sb.append(ln.readN(0, lnLen - 1)) }
+                ln = sb.str()
+                lnLen -= 1
+            }
+            if lnLen > 0 && len(dataFastTrim(ln)) > 0 { out.push(ln) }
+        }
+        return out
+    }
+    inQuotes = false
+    recStart = 0
+    i = 0
+    while i < n {
+        b = clean.byteAt(i)
+        if b == 34 {
+            if inQuotes && i + 1 < n && clean.byteAt(i + 1) == 34 { i += 2; continue }
+            inQuotes = !inQuotes
+            i += 1
+            continue
+        }
+        if !inQuotes && b == 10 {
+            recEnd = i
+            if recEnd > recStart && clean.byteAt(recEnd - 1) == 13 { recEnd -= 1 }
+            if recEnd > recStart {
+                sb = StrBuf()
+                sb.append(clean.readN(recStart, recEnd - recStart))
+                rec = sb.str()
+                if len(dataFastTrim(rec)) > 0 { out.push(rec) }
+            }
+            recStart = i + 1
+        }
+        i += 1
+    }
+    if recStart < n {
+        recEnd = n
+        if recEnd > recStart && clean.byteAt(recEnd - 1) == 13 { recEnd -= 1 }
+        if recEnd > recStart {
+            sb = StrBuf()
+            sb.append(clean.readN(recStart, recEnd - recStart))
+            rec = sb.str()
+            if len(dataFastTrim(rec)) > 0 { out.push(rec) }
+        }
+    }
+    return out
+}
+
+## Parse a single delimited RFC 4180 record line into fields (gracefully tolerates unclosed trailing quotes).
+##
+## @param line Single text line without trailing newline.
+## @param sep Field delimiter character (for example "," or "\t").
+## @return List of unescaped field strings.
+func parseDelimitedLine(line: str, sep: str) -> List<str> {
+    if !line.contains("\"") { return line.split(sep) }
+    out = List<str>()
+    n = len(line)
+    sepByte = sep.byteAt(0)
+    i = 0
+    while i <= n {
+        if i == n { out.push(""); break }
+        if line.byteAt(i) == 34 {
+            sb = StrBuf()
+            i += 1
+            while i < n {
+                b = line.byteAt(i)
+                if b == 34 {
+                    if i + 1 < n && line.byteAt(i + 1) == 34 { sb.append("\""); i += 2; continue }
+                    i += 1
+                    break
+                }
+                segStart = i
+                while i < n && line.byteAt(i) != 34 { i += 1 }
+                sb.append(line.readN(segStart, i - segStart))
+            }
+            out.push(sb.str())
+            while i < n && line.byteAt(i) != sepByte { i += 1 }
+            if i < n && line.byteAt(i) == sepByte { i += 1; continue }
+            break
+        }
+        start = i
+        while i < n && line.byteAt(i) != sepByte { i += 1 }
+        sb = StrBuf()
+        if i > start { sb.append(line.readN(start, i - start)) }
+        out.push(sb.str())
+        if i < n && line.byteAt(i) == sepByte { i += 1; continue }
+        break
+    }
+    return out
+}
+
+## Build a DataFrame from a list of pre-parsed header names and logical record strings using shared schema inference.
+##
+## @param headers Ordered column header names.
+## @param records Logical data record lines (excluding header).
+## @param sep Field delimiter.
+## @param keepCols Optional subset of columns to materialize (empty means all).
+## @return Parsed DataFrame.
+func parseDelimitedRecordsWithHeaders(headers: List<str>, records: List<str>, sep: str, keepCols: List<str>) -> DataFrame {
+    nc = len(headers)
+    if nc == 0 { return dfEmpty() }
+    keepMask = listFill(nc, true)
+    if len(keepCols) > 0 {
+        kset = Map<str, bool>()
+        for i in range(len(keepCols)) { kset.set(keepCols[i], true) }
+        for c0 in range(nc) { keepMask[c0] = kset.has(headers[c0]) }
+    }
+    nr = len(records)
+    colCells = List<List<str>>()
+    for col in range(nc) {
+        if keepMask[col] { colCells.push(listFill(nr, "")) }
+        else { colCells.push(List<str>()) }
+    }
+    for r in range(nr) {
+        fields = parseDelimitedLine(records[r], sep)
+        nf = len(fields)
+        for col in range(nc) {
+            if keepMask[col] && col < nf { colCells[col][r] = fields[col] }
+        }
+    }
+    cols = List<Series>()
+    if len(keepCols) > 0 {
+        for ki in range(len(keepCols)) {
+            target = keepCols[ki]
+            for col in range(nc) {
+                if headers[col] == target && keepMask[col] {
+                    cols.push(buildInferredSeries(headers[col], colCells[col]))
+                    break
+                }
+            }
+        }
+    } else {
+        for col in range(nc) {
+            cols.push(buildInferredSeries(headers[col], colCells[col]))
+        }
+    }
+    return DataFrame(cols)
+}
+
+## RFC 4180 fallback parser handling quoted fields, embedded newlines/delimiters, UTF-8 BOM, malformed quotes, and mixed types.
+##
+## @param text Full delimited text payload.
+## @param sep Field separator ("," for CSV, "\t" for TSV).
+## @return Parsed DataFrame.
+func parseDelimitedLegacy(text: str, sep: str) -> DataFrame {
+    lines = splitDelimitedRecords(text)
+    if len(lines) == 0 { return dfEmpty() }
+    headers = parseDelimitedLine(lines[0], sep)
+    for col in range(len(headers)) { headers[col] = dataSanitizeUtf8(dataFastTrim(headers[col])) }
+    dataLines = List<str>()
+    for r in range(1, len(lines)) { dataLines.push(lines[r]) }
+    return parseDelimitedRecordsWithHeaders(headers, dataLines, sep, List<str>())
+}
+
+## Parse delimited text with custom delimiter, optional header toggle, and leading row skipping.
+##
+## @param text Raw delimited text payload.
+## @param sep Field delimiter string (for example "," or ";" or "\t").
+## @param hasHeader Treat the first unskipped row as column headers when true, otherwise generate c0..ck names.
+## @param skipRows Number of initial non-empty lines to skip before reading headers or data.
+## @return Parsed DataFrame.
+func parseCsvOptions(text: str, sep: str, hasHeader: bool, skipRows: int) -> DataFrame {
+    lines = splitDelimitedRecords(text)
+    start = skipRows
+    if start < 0 { start = 0 }
+    if start >= len(lines) { return dfEmpty() }
+    firstFields = parseDelimitedLine(lines[start], sep)
+    nc = len(firstFields)
+    headers = List<str>()
+    dataStart = start
+    if hasHeader {
+        for col in range(nc) { headers.push(dataSanitizeUtf8(firstFields[col].trim())) }
+        dataStart = start + 1
+    } else {
+        for col in range(nc) { headers.push("c" + str(col)) }
+    }
+    dataLines = List<str>()
+    for r in range(dataStart, len(lines)) { dataLines.push(lines[r]) }
+    return parseDelimitedRecordsWithHeaders(headers, dataLines, sep, List<str>())
+}
+
+## Stream a CSV file in bounded row batches, invoking onChunk for each chunk DataFrame.
+##
+## @param path Filesystem path to a .csv file.
+## @param chunkRows Maximum rows per chunk (>= 1).
+## @param onChunk Callback receiving each chunk DataFrame.
+## @return Total number of rows streamed across all chunks.
+func readCsvChunked(path: str, chunkRows: int, onChunk: (DataFrame) -> nil) -> int {
+    step = chunkRows
+    if step < 1 { step = 1024 }
+    raw = file.readAll(path)
+    lines = splitDelimitedRecords(raw)
+    if len(lines) <= 1 { return 0 }
+    headers = parseDelimitedLine(lines[0], ",")
+    for col in range(len(headers)) { headers[col] = dataSanitizeUtf8(dataFastTrim(headers[col])) }
+    total = 0
+    pos = 1
+    while pos < len(lines) {
+        end = pos + step
+        if end > len(lines) { end = len(lines) }
+        batch = List<str>()
+        for i in range(pos, end) { batch.push(lines[i]) }
+        df = parseDelimitedRecordsWithHeaders(headers, batch, ",", List<str>())
+        onChunk(df)
+        total += df.nrows()
+        pos = end
+    }
+    return total
+}
+
+## Stream a JSONL (NDJSON) file in bounded row batches, invoking onChunk for each chunk DataFrame.
+##
+## @param path Filesystem path to a .jsonl file.
+## @param chunkRows Maximum lines per chunk (>= 1).
+## @param onChunk Callback receiving each chunk DataFrame.
+## @return Total number of rows streamed across all chunks.
+func readJsonlChunked(path: str, chunkRows: int, onChunk: (DataFrame) -> nil) -> int {
+    step = chunkRows
+    if step < 1 { step = 1024 }
+    raw = dataStripBom(file.readAll(path))
+    lines = raw.split("\n")
+    total = 0
+    batch = StrBuf()
+    cnt = 0
+    for i in range(len(lines)) {
+        ln = lines[i].trim()
+        if len(ln) == 0 { continue }
+        batch.append(ln + "\n")
+        cnt += 1
+        if cnt >= step {
+            df = parseJsonl(batch.str())
+            if df.nrows() > 0 { onChunk(df); total += df.nrows() }
+            batch = StrBuf()
+            cnt = 0
+        }
+    }
+    if cnt > 0 {
+        df = parseJsonl(batch.str())
+        if df.nrows() > 0 { onChunk(df); total += df.nrows() }
+    }
+    return total
+}
+
+## Stream a CSV file with scan-level projection and predicate pushdown in bounded chunks (populates statsOut [totalCols, decodedCols, rowsScanned, rowsKept]).
+##
+## @param path CSV file path.
+## @param keepCols Optional projected column subset (empty means all columns).
+## @param predOp Scan filter kind (0=none, 1=gt, 2=ge, 3=lt, 4=le, 5=eq, 6=eqStr, 7=neStr, 8=notNull, 9=between).
+## @param predCol Target column name for pushed predicate.
+## @param num1 First numeric bound.
+## @param num2 Upper numeric bound for between.
+## @param strVal Target string value for string predicates.
+## @param chunkRows Bounded chunk size (>= 1).
+## @param statsOut 4-element int list filled with [totalCols, decodedCols, rowsScanned, rowsKept].
+## @return Filtered and projected DataFrame.
+func readCsvScanPushed(path: str, keepCols: List<str>, predOp: int, predCol: str, num1: float, num2: float, strVal: str, chunkRows: int, statsOut: List<int>) -> DataFrame {
+    step = chunkRows
+    if step < 1 { step = 4096 }
+    raw = file.readAll(path)
+    lines = splitDelimitedRecords(raw)
+    if len(lines) == 0 { return dfEmpty() }
+    headers = parseDelimitedLine(lines[0], ",")
+    for col in range(len(headers)) { headers[col] = dataSanitizeUtf8(dataFastTrim(headers[col])) }
+    totalCols = len(headers)
+    decodedCols = totalCols
+    if len(keepCols) > 0 { decodedCols = len(keepCols) }
+    totalRows = len(lines) - 1
+    if len(statsOut) >= 4 {
+        statsOut[0] = totalCols
+        statsOut[1] = decodedCols
+        statsOut[2] = totalRows
+        statsOut[3] = 0
+    }
+    if totalRows <= 0 {
+        return parseDelimitedRecordsWithHeaders(headers, List<str>(), ",", keepCols)
+    }
+    acc = dfEmpty()
+    pos = 1
+    while pos < len(lines) {
+        end = pos + step
+        if end > len(lines) { end = len(lines) }
+        batch = List<str>()
+        for i in range(pos, end) { batch.push(lines[i]) }
+        chunk = parseDelimitedRecordsWithHeaders(headers, batch, ",", keepCols)
+        if predOp == 1 { chunk = chunk.filterGt(predCol, num1) }
+        else if predOp == 2 { chunk = chunk.filterGe(predCol, num1) }
+        else if predOp == 3 { chunk = chunk.filterLt(predCol, num1) }
+        else if predOp == 4 { chunk = chunk.filterLe(predCol, num1) }
+        else if predOp == 5 { chunk = chunk.filterEq(predCol, num1) }
+        else if predOp == 6 { chunk = chunk.filterEqStr(predCol, strVal) }
+        else if predOp == 7 { chunk = chunk.filterNeStr(predCol, strVal) }
+        else if predOp == 8 { chunk = chunk.filterNotNull(predCol) }
+        else if predOp == 9 { chunk = chunk.filterBetween(predCol, num1, num2) }
+        if chunk.nrows() > 0 { acc = dfConcatRows(acc, chunk) }
+        pos = end
+    }
+    if len(statsOut) >= 4 { statsOut[3] = acc.nrows() }
+    if acc.ncols() == 0 {
+        return parseDelimitedRecordsWithHeaders(headers, List<str>(), ",", keepCols)
+    }
+    return acc
+}

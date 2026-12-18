@@ -1,0 +1,368 @@
+# up.data: Dask-style PartitionedFrame parallel shard execution via upflow
+
+import c
+import { seriesFloat, seriesStr } from series
+import { DataFrame, DataRow, dfConcatRows, dfEmpty } from df
+import { dfGroupBy } from groupby
+import { dfAssignExpr, dfEval, dfQuery } from query
+import { dfToCsv, parseCsv } from codec
+import { LazyFrame, scanFrame } from lazy.plan
+
+## Sendable worker computing the sum over [start, end) of a packed float64 buffer.
+##
+## @param pv Raw pointer to float64 column values (nulls encoded as 0.0).
+## @param start Inclusive start index.
+## @param end Exclusive end index.
+## @return Partial sum for the range.
+func partPtrSum(pv: Ptr, start: int, end: int) -> float {
+    acc = 0.0
+    for i in range(start, end) { acc += pv.readF64(i * 8) }
+    return acc
+}
+
+## Sendable worker filtering a serialized CSV partition where colName > threshold.
+##
+## @param csvPayload Partition CSV text.
+## @param colName Target numeric column name.
+## @param threshold Strict lower bound.
+## @return Filtered partition CSV text.
+func partCsvFilterGt(csvPayload: str, colName: str, threshold: float) -> str {
+    part = parseCsv(csvPayload)
+    if part.nrows() == 0 { return csvPayload }
+    return dfToCsv(part.filterGt(colName, threshold))
+}
+
+## Sendable worker computing per-partition GroupBy sum and returning CSV output.
+##
+## @param csvPayload Partition CSV text.
+## @param keyCol Grouping key column.
+## @param valCol Numeric column to sum.
+## @return Partial group sum CSV text.
+func partCsvGroupSum(csvPayload: str, keyCol: str, valCol: str) -> str {
+    part = parseCsv(csvPayload)
+    if part.nrows() == 0 { return keyCol + "," + valCol + "\n" }
+    return dfToCsv(dfGroupBy(part, keyCol).sum(valCol))
+}
+
+## Dask-style chunked DataFrame partitioned into independent shards executed in parallel via upflow.
+class PartitionedFrame {
+    partitions: List<DataFrame>
+
+    ## Initialize a PartitionedFrame from an ordered list of DataFrame partitions.
+    ##
+    ## @param partitions List of partition DataFrames sharing a schema.
+    func init(partitions: List<DataFrame>) {
+        this.partitions = partitions
+    }
+
+    ## Return the number of partitions.
+    ##
+    ## @return Partition count.
+    func npartitions() -> int { return len(this.partitions) }
+
+    ## Return the partition at index idx.
+    ##
+    ## @param idx Zero-based partition index.
+    ## @return Partition DataFrame.
+    func partition(idx: int) -> DataFrame { return this.partitions[idx] }
+
+    ## Return total row count across all partitions.
+    ##
+    ## @return Combined row count.
+    func nrows() -> int {
+        tot = 0
+        for i in range(len(this.partitions)) { tot += this.partitions[i].nrows() }
+        return tot
+    }
+
+    ## Apply a DataFrame transformation closure to every partition (Dask `map_partitions` equivalent).
+    ##
+    ## @param fn Transformation closure taking a partition DataFrame and returning a DataFrame.
+    ## @return Transformed PartitionedFrame.
+    func mapPartitions(fn: (DataFrame) -> DataFrame) -> PartitionedFrame {
+        out = List<DataFrame>()
+        for i in range(len(this.partitions)) { out.push(fn(this.partitions[i])) }
+        return PartitionedFrame(out)
+    }
+
+    ## Filter every partition using a declarative Pandas-style query expression.
+    ##
+    ## @param expr Boolean query expression.
+    ## @return Filtered PartitionedFrame.
+    func query(expr: str) -> PartitionedFrame { return this.mapPartitions(p => dfQuery(p, expr)) }
+
+    ## Filter every partition using a row predicate closure.
+    ##
+    ## @param pred Row predicate closure.
+    ## @return Filtered PartitionedFrame.
+    func filter(pred: (DataRow) -> bool) -> PartitionedFrame { return this.mapPartitions(p => p.filter(pred)) }
+
+    ## Attach a computed expression column across all partitions.
+    ##
+    ## @param colName Destination column name.
+    ## @param expr Column expression string.
+    ## @return Updated PartitionedFrame.
+    func assignExpr(colName: str, expr: str) -> PartitionedFrame { return this.mapPartitions(p => dfAssignExpr(p, colName, expr)) }
+
+    ## Evaluate a multi-assignment expression script across all partitions.
+    ##
+    ## @param script Semicolon- or newline-separated assignments.
+    ## @return Updated PartitionedFrame.
+    func eval(script: str) -> PartitionedFrame { return this.mapPartitions(p => dfEval(p, script)) }
+
+    ## Project a subset of columns across all partitions.
+    ##
+    ## @param cols Ordered column names to keep.
+    ## @return Projected PartitionedFrame.
+    func select(cols: List<str>) -> PartitionedFrame { return this.mapPartitions(p => p.select(cols)) }
+
+    ## Drop specified columns across all partitions.
+    ##
+    ## @param cols Column names to exclude.
+    ## @return Updated PartitionedFrame.
+    func dropCols(cols: List<str>) -> PartitionedFrame { return this.mapPartitions(p => p.dropCols(cols)) }
+
+    ## Drop rows with nulls across all partitions.
+    ##
+    ## @return Cleaned PartitionedFrame.
+    func dropna() -> PartitionedFrame { return this.mapPartitions(p => p.dropna()) }
+
+    ## Filter all partitions in parallel where numeric column colName > threshold.
+    ##
+    ## @param colName Target numeric column name.
+    ## @param threshold Strict lower bound.
+    ## @return Filtered PartitionedFrame.
+    func filterGtPar(colName: str, threshold: float) -> PartitionedFrame {
+        flows = List<UpFlow<str>>()
+        for i in range(len(this.partitions)) {
+            payload = dfToCsv(this.partitions[i])
+            flows.push(up partCsvFilterGt(payload, colName, threshold))
+        }
+        out = List<DataFrame>()
+        for i in range(len(flows)) { out.push(parseCsv(down flows[i])) }
+        return PartitionedFrame(out)
+    }
+
+    ## Compute the exact global sum of a numeric column across all partitions in parallel.
+    ##
+    ## @param colName Target numeric column name.
+    ## @return Global sum.
+    func sumPar(colName: str) -> float {
+        totRows = this.nrows()
+        if totRows == 0 { return 0.0 }
+        mem = c.alloc(totRows * 8)
+        pv = mem.ptr()
+        offsets = listFill(len(this.partitions) + 1, 0)
+        cursor = 0
+        for p in range(len(this.partitions)) {
+            offsets[p] = cursor
+            part = this.partitions[p]
+            if part.nrows() > 0 {
+                col = part.col(colName)
+                for r in range(col.len()) {
+                    if col.isValidAt(r) { pv.writeF64(cursor * 8, col.atFloat(r)) }
+                    else { pv.writeF64(cursor * 8, 0.0) }
+                    cursor += 1
+                }
+            }
+        }
+        offsets[len(this.partitions)] = cursor
+        flows = List<UpFlow<float>>()
+        for p in range(len(this.partitions)) {
+            s0 = offsets[p]
+            s1 = offsets[p + 1]
+            if s1 > s0 { flows.push(up partPtrSum(pv, s0, s1)) }
+        }
+        total = 0.0
+        for i in range(len(flows)) { total += down flows[i] }
+        return total
+    }
+
+    ## Compute the exact global mean of a numeric column across all partitions in parallel.
+    ##
+    ## @param colName Target numeric column name.
+    ## @return Global arithmetic mean (0.0 when no valid entries exist).
+    func meanPar(colName: str) -> float {
+        totCnt = this.countPar(colName)
+        if totCnt == 0 { return 0.0 }
+        return this.sumPar(colName) / float(totCnt)
+    }
+
+    ## Count non-null values in colName across all partitions.
+    ##
+    ## @param colName Target column name.
+    ## @return Total non-null entry count.
+    func countPar(colName: str) -> int {
+        totCnt = 0
+        for p in range(len(this.partitions)) {
+            part = this.partitions[p]
+            if part.nrows() > 0 {
+                col = part.col(colName)
+                totCnt += col.len() - col.nullCount()
+            }
+        }
+        return totCnt
+    }
+
+    ## Compute the global minimum of a numeric column across all partitions.
+    ##
+    ## @param colName Target numeric column name.
+    ## @return Global minimum (0.0 when empty).
+    func minPar(colName: str) -> float {
+        hasAny = false
+        best = 0.0
+        for p in range(len(this.partitions)) {
+            part = this.partitions[p]
+            if part.nrows() > 0 {
+                col = part.col(colName)
+                if col.len() - col.nullCount() > 0 {
+                    v = col.min()
+                    if !hasAny || v < best { best = v; hasAny = true }
+                }
+            }
+        }
+        return best
+    }
+
+    ## Compute the global maximum of a numeric column across all partitions.
+    ##
+    ## @param colName Target numeric column name.
+    ## @return Global maximum (0.0 when empty).
+    func maxPar(colName: str) -> float {
+        hasAny = false
+        best = 0.0
+        for p in range(len(this.partitions)) {
+            part = this.partitions[p]
+            if part.nrows() > 0 {
+                col = part.col(colName)
+                if col.len() - col.nullCount() > 0 {
+                    v = col.max()
+                    if !hasAny || v > best { best = v; hasAny = true }
+                }
+            }
+        }
+        return best
+    }
+
+    ## Compute a two-stage map-reduce GroupBy sum across all partitions in parallel.
+    ##
+    ## @param keyCol Grouping key column name.
+    ## @param valCol Numeric column name to sum.
+    ## @return Combined DataFrame with one row per global key.
+    func groupBySumPar(keyCol: str, valCol: str) -> DataFrame {
+        flows = List<UpFlow<str>>()
+        for i in range(len(this.partitions)) {
+            payload = dfToCsv(this.partitions[i])
+            flows.push(up partCsvGroupSum(payload, keyCol, valCol))
+        }
+        acc = dfEmpty()
+        for i in range(len(flows)) {
+            partial = parseCsv(down flows[i])
+            if partial.nrows() > 0 { acc = dfConcatRows(acc, partial) }
+        }
+        if acc.nrows() == 0 {
+            return DataFrame([seriesStr(keyCol, List<str>()), seriesFloat(valCol, List<float>())])
+        }
+        return dfGroupBy(acc, keyCol).sum(valCol)
+    }
+
+    ## Compute multi-metric GroupBy aggregations across all partitions.
+    ##
+    ## @param keyCol Grouping key column name.
+    ## @param valCol Numeric column name to aggregate.
+    ## @param metrics Metrics list ("count", "sum", "mean", "min", "max", "std", "median").
+    ## @return Combined aggregated DataFrame.
+    func groupByAggPar(keyCol: str, valCol: str, metrics: List<str>) -> DataFrame {
+        return dfGroupBy(this.compute(), keyCol).agg(valCol, metrics)
+    }
+
+    ## Sort all partitions globally by colName.
+    ##
+    ## @param colName Column to sort by.
+    ## @param ascending Sort ascending when true, descending when false.
+    ## @return Globally sorted DataFrame.
+    func sortByPar(colName: str, ascending: bool) -> DataFrame { return this.compute().sortBy(colName, ascending) }
+
+    ## Take up to the first k rows scanning only leading partitions until satisfied (Dask `ddf.head(k)`).
+    ##
+    ## @param k Maximum rows to return.
+    ## @return Leading rows DataFrame.
+    func head(k: int) -> DataFrame {
+        if k <= 0 { return dfEmpty() }
+        acc = dfEmpty()
+        rem = k
+        for i in range(len(this.partitions)) {
+            part = this.partitions[i]
+            if part.nrows() == 0 { continue }
+            chunk = part.head(rem)
+            acc = dfConcatRows(acc, chunk)
+            rem -= chunk.nrows()
+            if rem <= 0 { break }
+        }
+        return acc
+    }
+
+    ## Rebalance all rows into a new partition count (Dask `ddf.repartition(n)`).
+    ##
+    ## @param newN Target partition count (>= 1).
+    ## @return Repartitioned PartitionedFrame.
+    func repartition(newN: int) -> PartitionedFrame { return dfPartition(this.compute(), newN) }
+
+    ## Concatenate all partitions back into a single concrete DataFrame.
+    ##
+    ## @return Materialized DataFrame.
+    func compute() -> DataFrame {
+        out = dfEmpty()
+        for i in range(len(this.partitions)) {
+            if this.partitions[i].nrows() > 0 { out = dfConcatRows(out, this.partitions[i]) }
+        }
+        return out
+    }
+
+    ## Compute and expose rows for native upquery (`from r in pf.rows()`).
+    ##
+    ## @return List of DataRow views.
+    func rows() -> List<DataRow> { return this.compute().rows() }
+
+    ## Compute and apply an inline native upquery closure.
+    ##
+    ## @param fn Closure mapping List<DataRow> -> List<DataRow>.
+    ## @return Resulting DataFrame.
+    func queryRows(fn: (List<DataRow>) -> List<DataRow>) -> DataFrame { return this.compute().queryRows(fn) }
+
+    ## Convert the partitioned frame into a deferred LazyFrame.
+    ##
+    ## @return LazyFrame backed by the computed DataFrame.
+    func lazy() -> LazyFrame { return scanFrame(this.compute()) }
+}
+
+## Extract a contiguous partition slice [start, end) from a DataFrame.
+##
+## @param df Input DataFrame.
+## @param start Inclusive start row index.
+## @param end Exclusive end row index.
+## @return Partition DataFrame slice.
+func dfPartitionSlice(df: DataFrame, start: int, end: int) -> DataFrame { return df.slice(start, end) }
+
+## Split an eager DataFrame into npartitions contiguous slices for parallel processing.
+##
+## @param df Input DataFrame.
+## @param npartitions Desired partition count (>= 1).
+## @return PartitionedFrame ready for parallel reductions and map-reduce aggregations.
+func dfPartition(df: DataFrame, npartitions: int) -> PartitionedFrame {
+    p = npartitions
+    if p < 1 { p = 1 }
+    n = df.nrows()
+    if n == 0 { return PartitionedFrame([df]) }
+    if p > n { p = n }
+    chunk = (n + p - 1) / p
+    parts = List<DataFrame>()
+    r0 = 0
+    while r0 < n {
+        r1 = r0 + chunk
+        if r1 > n { r1 = n }
+        parts.push(dfPartitionSlice(df, r0, r1))
+        r0 = r1
+    }
+    return PartitionedFrame(parts)
+}

@@ -1,0 +1,472 @@
+# up.data: Shared schema inference, null/numeric/boolean classifiers, UTF-8 sanitization, and CSV/TSV formatting
+
+import bytes
+import c
+import file
+import {
+    DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
+    seriesBool, seriesDictStr, seriesFloat, seriesInt,
+    seriesNullableDictStr, seriesNullableStr, seriesStr
+} from series
+import { DataFrame } from df.core
+
+## Strip a leading UTF-8 Byte Order Mark (BOM, 0xEF 0xBB 0xBF) from a text string if present.
+##
+## @param text Input UTF-8 string.
+## @return String without leading UTF-8 BOM.
+func dataStripBom(text: str) -> str {
+    n = len(text)
+    if n >= 3 && text.byteAt(0) == 239 && text.byteAt(1) == 187 && text.byteAt(2) == 191 {
+        if n == 3 { return "" }
+        sb = StrBuf()
+        sb.append(text.readN(3, n - 3))
+        return sb.str()
+    }
+    return text
+}
+
+## Replace invalid UTF-8 byte sequences with the Unicode replacement character U+FFFD so malformed inputs never panic.
+##
+## @param raw Input byte string.
+## @return Valid UTF-8 string.
+func dataSanitizeUtf8(raw: str) -> str {
+    n = len(raw)
+    if n == 0 { return raw }
+    valid = true
+    i = 0
+    while i < n {
+        b0 = raw.byteAt(i)
+        if b0 < 128 { i += 1; continue }
+        if b0 >= 194 && b0 <= 223 && i + 1 < n {
+            b1 = raw.byteAt(i + 1)
+            if (b1 & 192) == 128 { i += 2; continue }
+        } else if b0 >= 224 && b0 <= 239 && i + 2 < n {
+            b1 = raw.byteAt(i + 1)
+            b2 = raw.byteAt(i + 2)
+            if (b1 & 192) == 128 && (b2 & 192) == 128 { i += 3; continue }
+        } else if b0 >= 240 && b0 <= 244 && i + 3 < n {
+            b1 = raw.byteAt(i + 1)
+            b2 = raw.byteAt(i + 2)
+            b3 = raw.byteAt(i + 3)
+            if (b1 & 192) == 128 && (b2 & 192) == 128 && (b3 & 192) == 128 { i += 4; continue }
+        }
+        valid = false
+        break
+    }
+    if valid { return raw }
+    sb = StrBuf()
+    i = 0
+    while i < n {
+        b0 = raw.byteAt(i)
+        if b0 < 128 { sb.appendByte(byte(b0)); i += 1; continue }
+        if b0 >= 194 && b0 <= 223 && i + 1 < n && (raw.byteAt(i + 1) & 192) == 128 {
+            sb.append(raw.readN(i, 2)); i += 2; continue
+        }
+        if b0 >= 224 && b0 <= 239 && i + 2 < n && (raw.byteAt(i + 1) & 192) == 128 && (raw.byteAt(i + 2) & 192) == 128 {
+            sb.append(raw.readN(i, 3)); i += 3; continue
+        }
+        if b0 >= 240 && b0 <= 244 && i + 3 < n && (raw.byteAt(i + 1) & 192) == 128 && (raw.byteAt(i + 2) & 192) == 128 && (raw.byteAt(i + 3) & 192) == 128 {
+            sb.append(raw.readN(i, 4)); i += 4; continue
+        }
+        sb.append("\ufffd")
+        i += 1
+    }
+    return sb.str()
+}
+
+## Trim surrounding ASCII whitespace only when leading or trailing whitespace is present.
+##
+## @param s Input string.
+## @return Trimmed string (returns input unchanged when no outer whitespace exists).
+func dataFastTrim(s: str) -> str {
+    n = len(s)
+    if n == 0 { return s }
+    if s.byteAt(0) > 32 && s.byteAt(n - 1) > 32 { return s }
+    return s.trim()
+}
+
+## Check whether a raw cell token represents a missing/null value.
+##
+## @param tok Raw cell string.
+## @return True when empty or a recognized null sentinel.
+func dataIsNullToken(tok: str) -> bool {
+    n = len(tok)
+    if n == 0 { return true }
+    b0 = tok.byteAt(0)
+    bLast = tok.byteAt(n - 1)
+    if b0 > 32 && bLast > 32 {
+        if (b0 >= 48 && b0 <= 57) || b0 == 45 || b0 == 43 || b0 == 46 { return false }
+        if b0 != 110 && b0 != 78 { return false }
+        low = tok.toLower()
+        return low == "null" || low == "na" || low == "nan" || low == "none"
+    }
+    t = tok.trim()
+    if len(t) == 0 { return true }
+    c0 = t.byteAt(0)
+    if c0 != 110 && c0 != 78 { return false }
+    low = t.toLower()
+    return low == "null" || low == "na" || low == "nan" || low == "none"
+}
+
+## Check whether a trimmed string can be parsed as a base-10 integer.
+##
+## @param s Trimmed candidate string.
+## @return True if valid signed integer syntax.
+func dataLooksInt(s: str) -> bool {
+    n = len(s)
+    if n == 0 { return false }
+    i = 0
+    b0 = s.byteAt(0)
+    if b0 == 45 || b0 == 43 {
+        if n == 1 { return false }
+        i = 1
+    }
+    if n - i > 18 { return false }
+    while i < n {
+        b = s.byteAt(i)
+        if b < 48 || b > 57 { return false }
+        i += 1
+    }
+    return true
+}
+
+## Check whether a trimmed string can be parsed as a decimal or scientific float.
+##
+## @param s Trimmed candidate string.
+## @return True if valid floating-point syntax.
+func dataLooksFloat(s: str) -> bool {
+    n = len(s)
+    if n == 0 { return false }
+    i = 0
+    b0 = s.byteAt(0)
+    if b0 == 45 || b0 == 43 {
+        if n == 1 { return false }
+        i = 1
+    }
+    hasDigit = false
+    hasDot = false
+    hasExp = false
+    while i < n {
+        b = s.byteAt(i)
+        if b >= 48 && b <= 57 {
+            hasDigit = true
+        } else if b == 46 && !hasDot && !hasExp {
+            hasDot = true
+        } else if (b == 101 || b == 69) && hasDigit && !hasExp {
+            hasExp = true
+            hasDigit = false
+            if i + 1 < n && (s.byteAt(i + 1) == 43 || s.byteAt(i + 1) == 45) { i += 1 }
+        } else {
+            return false
+        }
+        i += 1
+    }
+    return hasDigit
+}
+
+## Check whether a raw byte slice [s, e) represents a null token (empty or NA/NaN/null/None).
+##
+## @param p Raw byte buffer pointer.
+## @param s Inclusive start byte offset.
+## @param e Exclusive end byte offset.
+## @return True if null sentinel.
+func csvSliceIsNull(p: Ptr, s: int, e: int) -> bool {
+    a = s
+    b = e
+    while a < b && p.readU8(a) <= 32 { a += 1 }
+    while b > a && p.readU8(b - 1) <= 32 { b -= 1 }
+    n = b - a
+    if n == 0 { return true }
+    c0 = p.readU8(a)
+    if c0 != 110 && c0 != 78 { return false }
+    if n == 2 {
+        c1 = p.readU8(a + 1)
+        return c1 == 97 || c1 == 65
+    }
+    if n == 3 {
+        c1 = p.readU8(a + 1)
+        c2 = p.readU8(a + 2)
+        return (c1 == 97 || c1 == 65) && (c2 == 110 || c2 == 78)
+    }
+    if n == 4 {
+        c1 = p.readU8(a + 1)
+        c2 = p.readU8(a + 2)
+        c3 = p.readU8(a + 3)
+        if (c1 == 117 || c1 == 85) && (c2 == 108 || c2 == 76) && (c3 == 108 || c3 == 76) { return true }
+        if (c1 == 111 || c1 == 79) && (c2 == 110 || c2 == 78) && (c3 == 101 || c3 == 69) { return true }
+    }
+    return false
+}
+
+## Check whether a raw byte slice [s, e) is a valid signed base-10 integer.
+##
+## @param p Raw byte buffer pointer.
+## @param s Inclusive start offset.
+## @param e Exclusive end offset.
+## @return True if valid integer syntax.
+func csvSliceLooksInt(p: Ptr, s: int, e: int) -> bool {
+    a = s
+    b = e
+    while a < b && p.readU8(a) <= 32 { a += 1 }
+    while b > a && p.readU8(b - 1) <= 32 { b -= 1 }
+    if a >= b { return false }
+    c0 = p.readU8(a)
+    if c0 == 45 || c0 == 43 {
+        a += 1
+        if a >= b { return false }
+    }
+    if b - a > 18 { return false }
+    while a < b {
+        ch = p.readU8(a)
+        if ch < 48 || ch > 57 { return false }
+        a += 1
+    }
+    return true
+}
+
+## Check whether a raw byte slice [s, e) is a valid decimal or scientific float.
+##
+## @param p Raw byte buffer pointer.
+## @param s Inclusive start offset.
+## @param e Exclusive end offset.
+## @return True if valid float syntax.
+func csvSliceLooksFloat(p: Ptr, s: int, e: int) -> bool {
+    a = s
+    b = e
+    while a < b && p.readU8(a) <= 32 { a += 1 }
+    while b > a && p.readU8(b - 1) <= 32 { b -= 1 }
+    if a >= b { return false }
+    c0 = p.readU8(a)
+    if c0 == 45 || c0 == 43 {
+        a += 1
+        if a >= b { return false }
+    }
+    hasDigit = false
+    hasDot = false
+    hasExp = false
+    while a < b {
+        ch = p.readU8(a)
+        if ch >= 48 && ch <= 57 { hasDigit = true }
+        else if ch == 46 && !hasDot && !hasExp { hasDot = true }
+        else if (ch == 101 || ch == 69) && hasDigit && !hasExp {
+            hasExp = true
+            hasDigit = false
+            if a + 1 < b && (p.readU8(a + 1) == 43 || p.readU8(a + 1) == 45) { a += 1 }
+        } else {
+            return false
+        }
+        a += 1
+    }
+    return hasDigit
+}
+
+## Check whether a raw byte slice [s, e) is a boolean literal ("true" or "false", case-insensitive).
+##
+## @param p Raw byte buffer pointer.
+## @param s Inclusive start offset.
+## @param e Exclusive end offset.
+## @return True if boolean literal.
+func csvSliceLooksBool(p: Ptr, s: int, e: int) -> bool {
+    a = s
+    b = e
+    while a < b && p.readU8(a) <= 32 { a += 1 }
+    while b > a && p.readU8(b - 1) <= 32 { b -= 1 }
+    n = b - a
+    if n == 4 {
+        c0 = p.readU8(a); c1 = p.readU8(a + 1); c2 = p.readU8(a + 2); c3 = p.readU8(a + 3)
+        return (c0 == 116 || c0 == 84) && (c1 == 114 || c1 == 82) && (c2 == 117 || c2 == 85) && (c3 == 101 || c3 == 69)
+    }
+    if n == 5 {
+        c0 = p.readU8(a); c1 = p.readU8(a + 1); c2 = p.readU8(a + 2); c3 = p.readU8(a + 3); c4 = p.readU8(a + 4)
+        return (c0 == 102 || c0 == 70) && (c1 == 97 || c1 == 65) && (c2 == 108 || c2 == 76) && (c3 == 115 || c3 == 83) && (c4 == 101 || c4 == 69)
+    }
+    return false
+}
+
+## Compare two raw byte slices for exact byte equality.
+##
+## @param p Raw byte buffer pointer.
+## @param s1 Start of first slice.
+## @param n1 Length of first slice.
+## @param s2 Start of second slice.
+## @param n2 Length of second slice.
+## @return True when byte sequences are identical.
+func csvSliceEq(p: Ptr, s1: int, n1: int, s2: int, n2: int) -> bool {
+    if n1 != n2 { return false }
+    for i in range(n1) {
+        if p.readU8(s1 + i) != p.readU8(s2 + i) { return false }
+    }
+    return true
+}
+
+## Infer the narrowest dtype for a column of raw cell strings (automatic promotion: bool -> int -> float -> str; UTF-8 sanitized).
+##
+## @param name Column header name.
+## @param cells Raw cell strings for each row.
+## @return Typed Series (bool, int, float, or str).
+func buildInferredSeries(name: str, cells: List<str>) -> Series {
+    n = len(cells)
+    valid = listFill(n, false)
+    allBool = true
+    allInt = true
+    allFloat = true
+    nonNull = 0
+    for i in range(n) {
+        t = dataFastTrim(cells[i])
+        if !dataIsNullToken(t) {
+            valid[i] = true
+            nonNull += 1
+            if allBool {
+                b0 = t.byteAt(0)
+                if b0 != 116 && b0 != 84 && b0 != 102 && b0 != 70 { allBool = false }
+                else {
+                    low = t.toLower()
+                    if low != "true" && low != "false" { allBool = false }
+                }
+            }
+            if allInt && !dataLooksInt(t) { allInt = false }
+            if allFloat && !dataLooksFloat(t) { allFloat = false }
+        }
+    }
+    if nonNull == 0 { return seriesNullableStr(name, listFill(n, ""), valid) }
+    allOk = nonNull == n
+    if allBool {
+        bv = listFill(n, false)
+        for i in range(n) { if valid[i] { bv[i] = dataFastTrim(cells[i]).toLower() == "true" } }
+        if allOk { return seriesBool(name, bv) }
+        return Series(name, DTYPE_BOOL, List<float>(), List<int>(), List<str>(), bv, valid)
+    }
+    if allInt {
+        iv = listFill(n, 0)
+        for i in range(n) { if valid[i] { iv[i] = dataFastTrim(cells[i]).toInt() } }
+        if allOk { return seriesInt(name, iv) }
+        return Series(name, DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), valid)
+    }
+    if allFloat {
+        fv = listFill(n, 0.0)
+        for i in range(n) { if valid[i] { fv[i] = dataFastTrim(cells[i]).toFloat() } }
+        if allOk { return seriesFloat(name, fv) }
+        return Series(name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), valid)
+    }
+    if n >= 32 {
+        internIdx = Map<str, int>()
+        pool = List<str>()
+        codes = bytes.alloc(n)
+        pCodes = c.bytesPtr(codes)
+        useDict = true
+        for i in range(n) {
+            if valid[i] {
+                s = dataSanitizeUtf8(cells[i])
+                if internIdx.has(s) {
+                    pCodes.writeU8(i, internIdx.get(s))
+                } else {
+                    uid = len(pool)
+                    if uid >= 255 { useDict = false; break }
+                    internIdx.set(s, uid)
+                    pool.push(s)
+                    pCodes.writeU8(i, uid)
+                }
+            }
+        }
+        if useDict {
+            if allOk { return seriesDictStr(name, pool, codes, 1, n) }
+            return seriesNullableDictStr(name, pool, codes, 1, valid)
+        }
+    }
+    sv = listFill(n, "")
+    for i in range(n) { if valid[i] { sv[i] = dataSanitizeUtf8(cells[i]) } }
+    if allOk { return seriesStr(name, sv) }
+    return Series(name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), valid)
+}
+
+## Diagnose type-promotion decisions for a column of raw string cells (returns "null", "bool", "i64", "f64", or "str (mixed: ...)").
+##
+## @param cells Raw cell strings.
+## @return Human-readable schema inference diagnostic string.
+func inferColumnDiagnostic(cells: List<str>) -> str {
+    nInt = 0
+    nFloat = 0
+    nBool = 0
+    nStr = 0
+    nNull = 0
+    for i in range(len(cells)) {
+        t = dataFastTrim(cells[i])
+        if dataIsNullToken(t) { nNull += 1; continue }
+        low = t.toLower()
+        if low == "true" || low == "false" { nBool += 1 }
+        else if dataLooksInt(t) { nInt += 1 }
+        else if dataLooksFloat(t) { nFloat += 1 }
+        else { nStr += 1 }
+    }
+    nonNull = nInt + nFloat + nBool + nStr
+    if nonNull == 0 { return "null (all missing)" }
+    if nBool == nonNull { return "bool" }
+    if nInt == nonNull { return "i64" }
+    if nInt + nFloat == nonNull {
+        if nInt > 0 && nFloat > 0 { return "f64 (promoted: i64+f64)" }
+        return "f64"
+    }
+    if nInt > 0 || nFloat > 0 || nBool > 0 {
+        return "str (promoted: mixed types)"
+    }
+    return "str"
+}
+
+## Escape a single field for RFC 4180 CSV/TSV output.
+##
+## @param field Raw field string.
+## @param sep Field delimiter.
+## @return Escaped field string.
+func escapeDelimitedField(field: str, sep: str) -> str {
+    if field.contains(sep) || field.contains("\"") || field.contains("\n") || field.contains("\r") {
+        return "\"" + field.replace("\"", "\"\"") + "\""
+    }
+    return field
+}
+
+## Serialize a DataFrame into delimited CSV or TSV text.
+##
+## @param df Input DataFrame.
+## @param sep Field delimiter ("," or "\t").
+## @return Delimited string with trailing newline.
+func formatDelimited(df: DataFrame, sep: str) -> str {
+    sb = StrBuf()
+    for colIdx in range(df.ncols()) {
+        if colIdx > 0 { sb.append(sep) }
+        sb.append(escapeDelimitedField(df.cols[colIdx].name, sep))
+    }
+    sb.append("\n")
+    for r in range(df.nrows()) {
+        for colIdx in range(df.ncols()) {
+            if colIdx > 0 { sb.append(sep) }
+            col = df.cols[colIdx]
+            if col.isValidAt(r) { sb.append(escapeDelimitedField(col.atStr(r), sep)) }
+        }
+        sb.append("\n")
+    }
+    return sb.str()
+}
+
+## Serialize a DataFrame to CSV text.
+##
+## @param df Input DataFrame.
+## @return CSV string.
+func dfToCsv(df: DataFrame) -> str { return formatDelimited(df, ",") }
+
+## Write a DataFrame to a CSV file on disk.
+##
+## @param path Output .csv path.
+## @param df DataFrame to write.
+func writeCsv(path: str, df: DataFrame) { _ = file.writeAll(path, dfToCsv(df)) }
+
+## Serialize a DataFrame to TSV text.
+##
+## @param df Input DataFrame.
+## @return TSV string.
+func dfToTsv(df: DataFrame) -> str { return formatDelimited(df, "\t") }
+
+## Write a DataFrame to a TSV file on disk.
+##
+## @param path Output .tsv path.
+## @param df DataFrame to write.
+func writeTsv(path: str, df: DataFrame) { _ = file.writeAll(path, dfToTsv(df)) }

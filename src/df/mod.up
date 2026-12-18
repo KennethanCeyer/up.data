@@ -1,0 +1,6 @@
+# up.data: Barrel re-export for the decomposed DataFrame subsystem (core, sort_filter, reshape, window)
+
+import df.core
+import df.sort_filter
+import df.reshape
+import df.window

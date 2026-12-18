@@ -1,0 +1,151 @@
+# Strict roundtrip & projection pushdown tests for Apache Parquet (Uncompressed/Snappy/Gzip/Zstd), Apache Arrow IPC, and UPDF temporal types
+
+import bytes
+import file
+import {
+    DTYPE_BOOL, DTYPE_DATE, DTYPE_DURATION, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, DTYPE_TIMESTAMP,
+    DataFrame, decodeArrowIpc, decodeArrowIpcProjected, decodeParquet, decodeParquetProjected, decodeUpdf, decodeUpdfProjected,
+    encodeArrowIpc, encodeParquet, encodeUpdf,
+    readArrowIpc, readArrowIpcProjected, readParquet, readParquetProjected, readUpdf, readUpdfProjected,
+    seriesBool, seriesDateFromIso, seriesDurationFromStr, seriesFloat, seriesInt,
+    seriesNullableBool, seriesNullableFloat, seriesNullableInt, seriesNullableStr,
+    seriesStr, seriesTimestampFromIso, writeArrowIpc, writeParquet, writeUpdf
+} from src.mod
+
+func approx(a: float, b: float, tol: float) -> bool {
+    d = a - b
+    if d < 0.0 { d = -d }
+    return d <= tol
+}
+
+test "Apache Parquet roundtrip across uncompressed, snappy, gzip, zstd with nulls, UTF-8, Date, Timestamp, and column pruning" {
+    df = DataFrame([
+        seriesNullableInt("id", [10, 0, 30, -40, 50], [true, false, true, true, true]),
+        seriesNullableFloat("score", [1.5, 2.25, 0.0, -9.75, 100.0], [true, true, false, true, true]),
+        seriesNullableStr("label", ["alpha", "한글データ", "", "quotes,and\"comma", "🚀rocket"], [true, true, false, true, true]),
+        seriesNullableBool("flag", [true, false, true, false, true], [true, true, true, false, true]),
+        seriesDateFromIso("day", ["2024-02-29", "2025-01-01", "bad", "2025-12-31", "1969-12-31"]),
+        seriesTimestampFromIso("ts", ["2025-01-01T00:00:00Z", "2025-06-15T12:30:45.25Z", "bad", "2025-12-31T23:59:59Z", "2026-03-01T08:15:00Z"])
+    ])
+
+    codecs = ["uncompressed", "snappy", "gzip", "zstd"]
+    for ci in range(len(codecs)) {
+        codec = codecs[ci]
+        raw = df.toParquet(codec)
+        assert(raw.len() > 24)
+        back = decodeParquet(raw)
+        assertEq(back.nrows(), 5)
+        assertEq(back.ncols(), 6)
+        assertEq(back.col("id").dtype, DTYPE_INT)
+        assertEq(back.col("id").atInt(0), 10)
+        assert(back.col("id").isNull(1))
+        assertEq(back.col("id").atInt(3), -40)
+        assertEq(back.col("score").dtype, DTYPE_FLOAT)
+        assert(approx(back.col("score").atFloat(1), 2.25, 0.0001))
+        assert(back.col("score").isNull(2))
+        assert(approx(back.col("score").atFloat(3), -9.75, 0.0001))
+        assertEq(back.col("label").dtype, DTYPE_STR)
+        assertEq(back.col("label").atStr(1), "한글データ")
+        assert(back.col("label").isNull(2))
+        assertEq(back.col("label").atStr(4), "🚀rocket")
+        assertEq(back.col("flag").dtype, DTYPE_BOOL)
+        assertEq(back.col("flag").atBool(0), true)
+        assertEq(back.col("flag").atBool(1), false)
+        assert(back.col("flag").isNull(3))
+        assertEq(back.col("day").dtype, DTYPE_DATE)
+        assertEq(back.col("day").atStr(0), "2024-02-29")
+        assert(back.col("day").isNull(2))
+        assertEq(back.col("day").atStr(4), "1969-12-31")
+        assertEq(back.col("ts").dtype, DTYPE_TIMESTAMP)
+        assertEq(back.col("ts").atStr(1), "2025-06-15T12:30:45.25Z")
+        assert(back.col("ts").isNull(2))
+    }
+
+    # Disk write/read + projection pushdown
+    pqPath = file.tempDir() + "/updata_test_interop.parquet"
+    _ = df.writeParquet(pqPath, "snappy")
+    full = readParquet(pqPath)
+    assertEq(full.nrows(), 5)
+    proj = readParquetProjected(pqPath, ["label", "day"])
+    assertEq(proj.ncols(), 2)
+    assertEq(proj.columns()[0], "label")
+    assertEq(proj.columns()[1], "day")
+    assertEq(proj.col("label").atStr(1), "한글データ")
+    assertEq(proj.col("day").atStr(0), "2024-02-29")
+    _ = file.remove(pqPath)
+
+    # Empty DataFrame roundtrip
+    emptyPq = decodeParquet(encodeParquet(df.slice(0, 0), "snappy"))
+    assertEq(emptyPq.nrows(), 0)
+    assertEq(emptyPq.ncols(), 6)
+}
+
+test "Apache Arrow IPC (.arrow / .feather v2) roundtrip across all dtypes, nulls, UTF-8, and column pruning" {
+    df = DataFrame([
+        seriesInt("i", [1, 2, 3, 4]),
+        seriesNullableFloat("f", [10.5, 0.0, -3.25, 42.0], [true, false, true, true]),
+        seriesNullableStr("s", ["short", "한글 테스트 문자열 1234567890", "", "end"], [true, true, false, true]),
+        seriesBool("b", [true, false, true, false]),
+        seriesDateFromIso("d", ["2025-01-01", "2025-06-15", "2025-12-31", "2026-03-01"]),
+        seriesTimestampFromIso("ts", ["2025-01-01T00:00:00Z", "2025-06-15T12:30:45.5Z", "2025-12-31T23:59:59Z", "2026-03-01T08:15:00Z"]),
+        seriesDurationFromStr("dur", ["1d", "2h", "30m", "-5s"])
+    ])
+
+    raw = df.toArrowIpc()
+    assert(raw.len() > 64)
+    back = decodeArrowIpc(raw)
+    assertEq(back.nrows(), 4)
+    assertEq(back.ncols(), 7)
+    assertEq(back.col("i").atInt(3), 4)
+    assert(back.col("f").isNull(1))
+    assert(approx(back.col("f").atFloat(2), -3.25, 0.0001))
+    assertEq(back.col("s").atStr(1), "한글 테스트 문자열 1234567890")
+    assert(back.col("s").isNull(2))
+    assertEq(back.col("b").atBool(0), true)
+    assertEq(back.col("b").atBool(1), false)
+    assertEq(back.col("d").dtype, DTYPE_DATE)
+    assertEq(back.col("d").atStr(2), "2025-12-31")
+    assertEq(back.col("ts").dtype, DTYPE_TIMESTAMP)
+    assertEq(back.col("ts").atStr(1), "2025-06-15T12:30:45.5Z")
+    assertEq(back.col("dur").dtype, DTYPE_DURATION)
+    assertEq(back.col("dur").atStr(3), "-5s")
+
+    # Disk write/read + column pruning
+    arrPath = file.tempDir() + "/updata_test_interop.arrow"
+    _ = df.writeArrowIpc(arrPath)
+    diskFull = readArrowIpc(arrPath)
+    assertEq(diskFull.nrows(), 4)
+    diskProj = readArrowIpcProjected(arrPath, ["dur", "s"])
+    assertEq(diskProj.ncols(), 2)
+    assertEq(diskProj.columns()[0], "dur")
+    assertEq(diskProj.col("s").atStr(1), "한글 테스트 문자열 1234567890")
+    assertEq(diskProj.col("dur").atStr(0), "1d")
+    _ = file.remove(arrPath)
+}
+
+test "UPDF v2 temporal types (Date, Timestamp+tz, Duration) and projection pushdown" {
+    df = DataFrame([
+        seriesInt("k", [1, 2, 3]),
+        seriesDateFromIso("day", ["2025-01-01", "2025-02-01", "2025-03-01"]),
+        seriesTimestampFromIso("ts", ["2025-01-01T09:00:00+09:00", "2025-02-01T10:00:00+09:00", "2025-03-01T11:00:00+09:00"]),
+        seriesDurationFromStr("dur", ["1h", "2h", "3h"]),
+        seriesFloat("unused", [1.0, 2.0, 3.0])
+    ])
+
+    updfPath = file.tempDir() + "/updata_test_temporal.updf"
+    writeUpdf(updfPath, df)
+    full = readUpdf(updfPath)
+    assertEq(full.col("day").dtype, DTYPE_DATE)
+    assertEq(full.col("ts").dtype, DTYPE_TIMESTAMP)
+    assertEq(full.col("ts").tzOffsetSec, 32400)
+    assertEq(full.col("ts").atStr(0), "2025-01-01T09:00:00+09:00")
+    assertEq(full.col("dur").dtype, DTYPE_DURATION)
+    assertEq(full.col("dur").atStr(2), "3h")
+
+    proj = readUpdfProjected(updfPath, ["ts", "k"])
+    assertEq(proj.ncols(), 2)
+    assertEq(proj.columns()[0], "ts")
+    assertEq(proj.columns()[1], "k")
+    assertEq(proj.col("ts").atStr(1), "2025-02-01T10:00:00+09:00")
+    _ = file.remove(updfPath)
+}

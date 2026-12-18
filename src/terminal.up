@@ -1,8 +1,8 @@
 # up.data: Rich Unicode terminal table rendering (UTF-8/CJK width-aware, head/tail ellipsis) and upnote display serialization
 
 import { DTYPE_FLOAT, DTYPE_INT, dtypeName } from series
-import { DataFrame } from dataframe
-import { dataEscapeJson, dfToJson } from codec_structured
+import { DataFrame } from df
+import { dataEscapeJson, dfToJson } from codec
 
 ## Check whether a Unicode codepoint occupies two terminal cells (Hangul, CJK, Fullwidth, or wide Emoji).
 ##
@@ -162,6 +162,43 @@ func dataRepeatChar(ch: str, count: int) -> str {
     return sb.str()
 }
 
+## Append a Unicode horizontal box border line into sb.
+##
+## @param sb Output StrBuf.
+## @param widths Column display widths.
+## @param leftEdge Left border glyph.
+## @param midEdge Column junction glyph.
+## @param rightEdge Right border glyph.
+func terminalAppendBorder(sb: StrBuf, widths: List<int>, leftEdge: str, midEdge: str, rightEdge: str) {
+    sb.append(leftEdge)
+    for c in range(len(widths)) {
+        if c > 0 { sb.append(midEdge) }
+        sb.append(dataRepeatChar("─", widths[c] + 2))
+    }
+    sb.append(rightEdge + "\n")
+}
+
+## Append a formatted data row r from df into sb.
+##
+## @param sb Output StrBuf.
+## @param df Source DataFrame.
+## @param r Row index.
+## @param widths Column display widths.
+## @param alignRight Per-column right-alignment flags.
+## @param maxCellWidth Maximum visible cell width before ellipsis.
+## @param ansi Enable ANSI dimming for nulls when true.
+func terminalAppendDataRow(sb: StrBuf, df: DataFrame, r: int, widths: List<int>, alignRight: List<bool>, maxCellWidth: int, ansi: bool) {
+    sb.append("│")
+    for c in range(df.ncols()) {
+        col = df.cols[c]
+        val = dataSanitizeCell(col.atStr(r), maxCellWidth)
+        cell = dataPadCell(val, widths[c], alignRight[c])
+        if ansi && !col.isValidAt(r) { sb.append(" \u001b[2m" + cell + "\u001b[0m │") }
+        else { sb.append(" " + cell + " │") }
+    }
+    sb.append("\n")
+}
+
 ## Render a DataFrame as a UTF-8/CJK width-aligned Unicode box-drawing table with numeric right-alignment, head/tail ellipsis for large tables, and a `(rows x cols)` summary.
 ##
 ## @param df Input DataFrame.
@@ -178,13 +215,8 @@ func renderTerminalTable(df: DataFrame, maxRows: int, ansi: bool) -> str {
     tailCount = 0
     if maxRows > 0 && nr > maxRows {
         truncated = true
-        if maxRows == 1 {
-            headCount = 1
-            tailCount = 0
-        } else {
-            headCount = (maxRows + 1) / 2
-            tailCount = maxRows - headCount
-        }
+        if maxRows == 1 { headCount = 1; tailCount = 0 }
+        else { headCount = (maxRows + 1) / 2; tailCount = maxRows - headCount }
     }
 
     maxCellWidth = 40
@@ -209,8 +241,7 @@ func renderTerminalTable(df: DataFrame, maxRows: int, ansi: bool) -> str {
             if cl > w { w = cl }
         }
         if tailCount > 0 {
-            tailStart = nr - tailCount
-            for r in range(tailStart, nr) {
+            for r in range(nr - tailCount, nr) {
                 cl = dataDisplayWidth(dataSanitizeCell(col.atStr(r), maxCellWidth))
                 if cl > w { w = cl }
             }
@@ -219,100 +250,36 @@ func renderTerminalTable(df: DataFrame, maxRows: int, ansi: bool) -> str {
     }
 
     sb = StrBuf()
-    # Top border
-    sb.append("┌")
-    for c in range(nc) {
-        if c > 0 { sb.append("┬") }
-        sb.append(dataRepeatChar("─", widths[c] + 2))
-    }
-    sb.append("┐\n")
+    terminalAppendBorder(sb, widths, "┌", "┬", "┐")
 
-    # Header names
     sb.append("│")
     for c in range(nc) {
         cell = dataPadCell(headers[c], widths[c], alignRight[c])
-        if ansi {
-            sb.append(" \u001b[1m" + cell + "\u001b[0m │")
-        } else {
-            sb.append(" " + cell + " │")
-        }
+        if ansi { sb.append(" \u001b[1m" + cell + "\u001b[0m │") } else { sb.append(" " + cell + " │") }
     }
-    sb.append("\n")
-
-    # Dtype subheader
-    sb.append("│")
+    sb.append("\n│")
     for c in range(nc) {
         cell = dataPadCell(dtypes[c], widths[c], alignRight[c])
-        if ansi {
-            sb.append(" \u001b[2m" + cell + "\u001b[0m │")
-        } else {
-            sb.append(" " + cell + " │")
-        }
+        if ansi { sb.append(" \u001b[2m" + cell + "\u001b[0m │") } else { sb.append(" " + cell + " │") }
     }
     sb.append("\n")
+    terminalAppendBorder(sb, widths, "├", "┼", "┤")
 
-    # Header divider
-    sb.append("├")
-    for c in range(nc) {
-        if c > 0 { sb.append("┼") }
-        sb.append(dataRepeatChar("─", widths[c] + 2))
-    }
-    sb.append("┤\n")
-
-    # Head rows
     for r in range(headCount) {
-        sb.append("│")
-        for c in range(nc) {
-            col = df.cols[c]
-            val = dataSanitizeCell(col.atStr(r), maxCellWidth)
-            cell = dataPadCell(val, widths[c], alignRight[c])
-            if ansi && !col.isValidAt(r) {
-                sb.append(" \u001b[2m" + cell + "\u001b[0m │")
-            } else {
-                sb.append(" " + cell + " │")
-            }
-        }
-        sb.append("\n")
+        terminalAppendDataRow(sb, df, r, widths, alignRight, maxCellWidth, ansi)
     }
-
-    # Head/tail ellipsis row + tail rows when truncated
     if truncated {
         sb.append("│")
         for c in range(nc) {
             cell = dataPadCell("...", widths[c], alignRight[c])
-            if ansi {
-                sb.append(" \u001b[2m" + cell + "\u001b[0m │")
-            } else {
-                sb.append(" " + cell + " │")
-            }
+            if ansi { sb.append(" \u001b[2m" + cell + "\u001b[0m │") } else { sb.append(" " + cell + " │") }
         }
         sb.append("\n")
-        if tailCount > 0 {
-            tailStart = nr - tailCount
-            for r in range(tailStart, nr) {
-                sb.append("│")
-                for c in range(nc) {
-                    col = df.cols[c]
-                    val = dataSanitizeCell(col.atStr(r), maxCellWidth)
-                    cell = dataPadCell(val, widths[c], alignRight[c])
-                    if ansi && !col.isValidAt(r) {
-                        sb.append(" \u001b[2m" + cell + "\u001b[0m │")
-                    } else {
-                        sb.append(" " + cell + " │")
-                    }
-                }
-                sb.append("\n")
-            }
+        for r in range(nr - tailCount, nr) {
+            terminalAppendDataRow(sb, df, r, widths, alignRight, maxCellWidth, ansi)
         }
     }
-
-    # Bottom border
-    sb.append("└")
-    for c in range(nc) {
-        if c > 0 { sb.append("┴") }
-        sb.append(dataRepeatChar("─", widths[c] + 2))
-    }
-    sb.append("┘\n")
+    terminalAppendBorder(sb, widths, "└", "┴", "┘")
 
     shown = headCount + tailCount
     if truncated {

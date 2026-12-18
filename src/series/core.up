@@ -1,0 +1,803 @@
+# up.data: Core Series container, dtype constants, typed accessors, gather/slice kernels, and constructors
+
+import bytes
+import c
+import os
+import { dtFormatDuration, dtFormatIsoDate, dtFormatIsoTimestamp } from series.datetime
+
+## Data type identifier for 64-bit floating-point Series.
+const DTYPE_FLOAT: int = 0
+
+## Data type identifier for 64-bit signed integer Series.
+const DTYPE_INT: int = 1
+
+## Data type identifier for UTF-8 string Series.
+const DTYPE_STR: int = 2
+
+## Data type identifier for boolean Series.
+const DTYPE_BOOL: int = 3
+
+## Data type identifier for calendar Date Series (days since 1970-01-01 stored in ivals).
+const DTYPE_DATE: int = 4
+
+## Data type identifier for timezone-aware Timestamp Series (UTC microseconds since epoch stored in ivals with tzOffsetSec).
+const DTYPE_TIMESTAMP: int = 5
+
+## Data type identifier for signed Duration Series (microseconds stored in ivals).
+const DTYPE_DURATION: int = 6
+
+## Return the configured worker thread count for parallel columnar kernels (UPDATA_THREADS or default 8).
+##
+## @return Number of worker threads (>= 1, capped at 16).
+func dataThreadCount() -> int {
+    raw = os.env("UPDATA_THREADS")
+    if len(raw) > 0 {
+        w = raw.toInt()
+        if w < 1 { return 1 }
+        if w > 16 { return 16 }
+        return w
+    }
+    return 8
+}
+
+## Return true if a dtype stores its payload in the int64 ivals buffer.
+##
+## @param dtype Integer dtype tag.
+## @return True for int64, date, timestamp, or duration dtypes.
+func dtypeIsIntBacked(dtype: int) -> bool {
+    return dtype == DTYPE_INT || dtype == DTYPE_DATE || dtype == DTYPE_TIMESTAMP || dtype == DTYPE_DURATION
+}
+
+## Return a human-readable label for a column dtype code.
+##
+## @param dtype Integer dtype tag (DTYPE_FLOAT..DTYPE_DURATION).
+## @return Short dtype name ("f64", "i64", "str", "bool", "date", "timestamp", or "duration").
+func dtypeName(dtype: int) -> str {
+    if dtype == DTYPE_FLOAT { return "f64" }
+    if dtype == DTYPE_INT { return "i64" }
+    if dtype == DTYPE_STR { return "str" }
+    if dtype == DTYPE_BOOL { return "bool" }
+    if dtype == DTYPE_DATE { return "date" }
+    if dtype == DTYPE_TIMESTAMP { return "timestamp" }
+    if dtype == DTYPE_DURATION { return "duration" }
+    return "unknown"
+}
+
+## Format a float64 with compact decimal precision, trimming trailing zeros.
+##
+## @param v Floating-point value to format.
+## @param decimals Maximum number of decimal places.
+## @return Formatted string representation.
+func dataFormatFloat(v: float, decimals: int) -> str {
+    if (v != v) { return "NaN" }
+    if (v > 1e308 || v < -1e308) {
+        if v < 0.0 { return "-Inf" }
+        return "Inf"
+    }
+    s = formatFloat(v, decimals)
+    if s.contains(".") {
+        end = len(s)
+        while end > 0 && s.byteAt(end - 1) == 48 {
+            end -= 1
+        }
+        if end > 0 && s.byteAt(end - 1) == 46 {
+            end -= 1
+        }
+        if end == 0 { return "0" }
+        s = s.slice(0, end)
+    }
+    if s == "-0" { return "0" }
+    return s
+}
+
+## Worker helper gathering f64 values over [start, end) into an output buffer.
+##
+## @param pSrc Source f64 array pointer.
+## @param pIdx Row index array pointer (i64).
+## @param pDst Destination f64 array pointer.
+## @param start Inclusive start index.
+## @param end Exclusive end index.
+## @return Number of elements gathered.
+func seriesGatherF64Worker(pSrc: Ptr, pIdx: Ptr, pDst: Ptr, start: int, end: int) -> int {
+    for i in range(start, end) {
+        pDst.writeF64(i * 8, pSrc.readF64(pIdx.readI64(i * 8) * 8))
+    }
+    return end - start
+}
+
+## Worker helper gathering i64 values over [start, end) into an output buffer.
+##
+## @param pSrc Source i64 array pointer.
+## @param pIdx Row index array pointer (i64).
+## @param pDst Destination i64 array pointer.
+## @param start Inclusive start index.
+## @param end Exclusive end index.
+## @return Number of elements gathered.
+func seriesGatherI64Worker(pSrc: Ptr, pIdx: Ptr, pDst: Ptr, start: int, end: int) -> int {
+    for i in range(start, end) {
+        pDst.writeI64(i * 8, pSrc.readI64(pIdx.readI64(i * 8) * 8))
+    }
+    return end - start
+}
+
+## Worker helper gathering u8 dictionary codes over [start, end) into an output Bytes buffer.
+##
+## @param pSrc Source u8 codes pointer.
+## @param pIdx Row index array pointer (i64).
+## @param pDst Destination u8 codes pointer.
+## @param start Inclusive start index.
+## @param end Exclusive end index.
+## @return Number of codes gathered.
+func seriesGatherU8Worker(pSrc: Ptr, pIdx: Ptr, pDst: Ptr, start: int, end: int) -> int {
+    for i in range(start, end) {
+        pDst.writeU8(i, pSrc.readU8(pIdx.readI64(i * 8)))
+    }
+    return end - start
+}
+
+## Worker helper gathering i32 dictionary codes over [start, end) into an output Bytes buffer.
+##
+## @param pSrc Source i32 codes pointer.
+## @param pIdx Row index array pointer (i64).
+## @param pDst Destination i32 codes pointer.
+## @param start Inclusive start index.
+## @param end Exclusive end index.
+## @return Number of codes gathered.
+func seriesGatherI32Worker(pSrc: Ptr, pIdx: Ptr, pDst: Ptr, start: int, end: int) -> int {
+    for i in range(start, end) {
+        pDst.writeI32(i * 4, pSrc.readI32(pIdx.readI64(i * 8) * 4))
+    }
+    return end - start
+}
+
+## Summary statistics container produced by Series.describe.
+class SeriesStats {
+    count: int
+    nulls: int
+    mean: float
+    std: float
+    min: float
+    q25: float
+    median: float
+    q75: float
+    max: float
+    sum: float
+
+    ## Initialize a SeriesStats summary record.
+    ##
+    ## @param count Number of non-null observations.
+    ## @param nulls Number of null observations.
+    ## @param mean Arithmetic mean.
+    ## @param std Sample standard deviation.
+    ## @param min Minimum value.
+    ## @param q25 25th percentile.
+    ## @param median 50th percentile.
+    ## @param q75 75th percentile.
+    ## @param max Maximum value.
+    ## @param sum Arithmetic sum.
+    func init(count: int, nulls: int, mean: float, std: float, min: float, q25: float, median: float, q75: float, max: float, sum: float) {
+        this.count = count
+        this.nulls = nulls
+        this.mean = mean
+        this.std = std
+        this.min = min
+        this.q25 = q25
+        this.median = median
+        this.q75 = q75
+        this.max = max
+        this.sum = sum
+    }
+}
+
+## Frequency pair produced by Series.valueCounts.
+class ValueCount {
+    value: str
+    count: int
+
+    ## Create a ValueCount entry.
+    ##
+    ## @param value Distinct stringified value.
+    ## @param count Occurrence frequency.
+    func init(value: str, count: int) {
+        this.value = value
+        this.count = count
+    }
+}
+
+## Typed columnar vector with null validity bitmap, dictionary string encoding, temporal types, and parallel kernels.
+class Series {
+    name: str
+    dtype: int
+    fvals: List<float>
+    ivals: List<int>
+    svals: List<str>
+    bvals: List<bool>
+    valid: List<bool>
+    nrows: int
+    allValid: bool
+    isDict: bool
+    dict: List<str>
+    codes: Bytes
+    codeWidth: int
+    tzOffsetSec: int
+
+    ## Construct a Series from explicit typed backing buffers and validity mask.
+    ##
+    ## @param name Column name.
+    ## @param dtype Column dtype tag (DTYPE_FLOAT..DTYPE_DURATION).
+    ## @param fvals Float64 backing buffer (used when dtype == DTYPE_FLOAT).
+    ## @param ivals Int64 backing buffer (used for int, date, timestamp, duration).
+    ## @param svals String backing buffer (used when dtype == DTYPE_STR).
+    ## @param bvals Bool backing buffer (used when dtype == DTYPE_BOOL).
+    ## @param valid Validity bitmap (true means non-null, false means null).
+    func init(name: str, dtype: int, fvals: List<float>, ivals: List<int>, svals: List<str>, bvals: List<bool>, valid: List<bool>) {
+        this.name = name
+        this.dtype = dtype
+        this.fvals = fvals
+        this.ivals = ivals
+        this.svals = svals
+        this.bvals = bvals
+        this.valid = valid
+        this.nrows = len(valid)
+        this.allValid = false
+        this.isDict = false
+        this.dict = List<str>()
+        this.codes = bytes.alloc(0)
+        this.codeWidth = 0
+        this.tzOffsetSec = 0
+        if this.nrows > 0 {
+            pv = c.listPtr(valid)
+            ok = true
+            for i in range(this.nrows) {
+                if pv.readI64(i * 8) == 0 { ok = false; break }
+            }
+            this.allValid = ok
+        } else {
+            this.allValid = true
+        }
+    }
+
+    ## Return the number of elements in the Series.
+    ##
+    ## @return Element count including nulls.
+    func len() -> int {
+        return this.nrows
+    }
+
+    ## Check whether element i is non-null (fast path avoids validity bitmap when allValid is true).
+    ##
+    ## @param i Zero-based element index.
+    ## @return True if valid (non-null).
+    func isValidAt(i: int) -> bool {
+        if this.allValid { return true }
+        return this.valid[i]
+    }
+
+    ## Read dictionary code for row i when isDict is true.
+    ##
+    ## @param i Zero-based element index.
+    ## @return Dictionary code index.
+    func dictCodeAt(i: int) -> int {
+        if this.codeWidth == 1 { return c.bytesPtr(this.codes).readU8(i) }
+        return c.bytesPtr(this.codes).readI32(i * 4)
+    }
+
+    ## Return true when element i is null.
+    ##
+    ## @param i Zero-based element index.
+    ## @return True if null.
+    func isNull(i: int) -> bool {
+        if i < 0 || i >= this.nrows { throw Error("Series index out of bounds") }
+        if this.allValid { return false }
+        return !this.valid[i]
+    }
+
+    ## Count the number of null entries in the Series.
+    ##
+    ## @return Total null count.
+    func nullCount() -> int {
+        if this.allValid { return 0 }
+        c0 = 0
+        pv = c.listPtr(this.valid)
+        for i in range(this.nrows) {
+            if pv.readI64(i * 8) == 0 { c0 += 1 }
+        }
+        return c0
+    }
+
+    ## Return a copy of the Series with a new name.
+    ##
+    ## @param newName Replacement Series name.
+    ## @return Renamed Series sharing buffers in O(1).
+    func rename(newName: str) -> Series {
+        s = Series(newName, this.dtype, this.fvals, this.ivals, this.svals, this.bvals, this.valid)
+        s.nrows = this.nrows
+        s.allValid = this.allValid
+        s.isDict = this.isDict
+        s.dict = this.dict
+        s.codes = this.codes
+        s.codeWidth = this.codeWidth
+        s.tzOffsetSec = this.tzOffsetSec
+        return s
+    }
+
+    ## Read element i as float64 (converts int, temporal, and bool cleanly).
+    ##
+    ## @param i Zero-based element index.
+    ## @return Numeric float64 value.
+    func atFloat(i: int) -> float {
+        if i < 0 || i >= this.nrows { throw Error("Series index out of bounds") }
+        if !this.allValid && !this.valid[i] { return 0.0 / 0.0 }
+        if this.dtype == DTYPE_FLOAT { return this.fvals[i] }
+        if dtypeIsIntBacked(this.dtype) { return float(this.ivals[i]) }
+        if this.dtype == DTYPE_BOOL {
+            if this.bvals[i] { return 1.0 }
+            return 0.0
+        }
+        if this.isDict { return this.dict[this.dictCodeAt(i)].toFloat() }
+        return this.svals[i].toFloat()
+    }
+
+    ## Read element i as int64 (returns raw days/microseconds for temporal columns).
+    ##
+    ## @param i Zero-based element index.
+    ## @return Integer value.
+    func atInt(i: int) -> int {
+        if i < 0 || i >= this.nrows { throw Error("Series index out of bounds") }
+        if !this.allValid && !this.valid[i] { return 0 }
+        if dtypeIsIntBacked(this.dtype) { return this.ivals[i] }
+        if this.dtype == DTYPE_FLOAT { return int(this.fvals[i]) }
+        if this.dtype == DTYPE_BOOL {
+            if this.bvals[i] { return 1 }
+            return 0
+        }
+        if this.isDict { return this.dict[this.dictCodeAt(i)].toInt() }
+        return this.svals[i].toInt()
+    }
+
+    ## Read element i as string ("null" when missing; ISO-8601 for temporal columns).
+    ##
+    ## @param i Zero-based element index.
+    ## @return String value.
+    func atStr(i: int) -> str {
+        if i < 0 || i >= this.nrows { throw Error("Series index out of bounds") }
+        if !this.allValid && !this.valid[i] { return "null" }
+        if this.dtype == DTYPE_STR {
+            if this.isDict { return this.dict[this.dictCodeAt(i)] }
+            return this.svals[i]
+        }
+        if this.dtype == DTYPE_INT { return str(this.ivals[i]) }
+        if this.dtype == DTYPE_DATE { return dtFormatIsoDate(this.ivals[i]) }
+        if this.dtype == DTYPE_TIMESTAMP { return dtFormatIsoTimestamp(this.ivals[i], this.tzOffsetSec) }
+        if this.dtype == DTYPE_DURATION { return dtFormatDuration(this.ivals[i]) }
+        if this.dtype == DTYPE_FLOAT { return dataFormatFloat(this.fvals[i], 4) }
+        if this.bvals[i] { return "true" }
+        return "false"
+    }
+
+    ## Read element i as boolean.
+    ##
+    ## @param i Zero-based element index.
+    ## @return Boolean value.
+    func atBool(i: int) -> bool {
+        if i < 0 || i >= this.nrows { throw Error("Series index out of bounds") }
+        if !this.allValid && !this.valid[i] { return false }
+        if this.dtype == DTYPE_BOOL { return this.bvals[i] }
+        if dtypeIsIntBacked(this.dtype) { return this.ivals[i] != 0 }
+        if this.dtype == DTYPE_FLOAT { return this.fvals[i] != 0.0 }
+        sv = ""
+        if this.isDict { sv = this.dict[this.dictCodeAt(i)] } else { sv = this.svals[i] }
+        low = sv.toLower()
+        return low == "true" || low == "1" || low == "yes"
+    }
+
+    ## Extract all elements as a float64 list (nulls become 0.0 unless filtered).
+    ##
+    ## @return Float64 list aligned with this Series.
+    func toFloatList() -> List<float> {
+        n = this.nrows
+        out = listFill(n, 0.0)
+        if n == 0 { return out }
+        if this.dtype == DTYPE_FLOAT && this.allValid {
+            c.listPtr(out).copyFrom(c.listPtr(this.fvals), n * 8)
+            return out
+        }
+        for i in range(n) {
+            if this.isValidAt(i) { out[i] = this.atFloat(i) }
+        }
+        return out
+    }
+
+    ## Extract all elements as a string list.
+    ##
+    ## @return String list aligned with this Series.
+    func toStrList() -> List<str> {
+        n = this.nrows
+        out = listFill(n, "")
+        for i in range(n) { out[i] = this.atStr(i) }
+        return out
+    }
+
+    ## Export non-null values as a native List<int> (ready for upquery `from x in s.toIntList()`).
+    ##
+    ## @return List of integer values.
+    func toIntList() -> List<int> {
+        out = List<int>()
+        for i in range(this.nrows) {
+            if this.isValidAt(i) { out.push(this.atInt(i)) }
+        }
+        return out
+    }
+
+    ## Export non-null values as a native List<bool> (ready for upquery `from b in s.toBoolList()`).
+    ##
+    ## @return List of boolean values.
+    func toBoolList() -> List<bool> {
+        out = List<bool>()
+        for i in range(this.nrows) {
+            if this.isValidAt(i) { out.push(this.atBool(i)) }
+        }
+        return out
+    }
+
+    ## Construct an empty Series with the same schema (name, dtype, dictionary/timezone metadata) as this Series.
+    ##
+    ## @return Empty Series preserving metadata.
+    func emptyLike() -> Series {
+        if this.isDict {
+            return seriesDictStr(this.name, this.dict, bytes.alloc(0), this.codeWidth, 0)
+        }
+        if this.dtype == DTYPE_FLOAT { return seriesFloat(this.name, List<float>()) }
+        if dtypeIsIntBacked(this.dtype) {
+            s = Series(this.name, this.dtype, List<float>(), List<int>(), List<str>(), List<bool>(), List<bool>())
+            s.nrows = 0
+            s.allValid = true
+            s.tzOffsetSec = this.tzOffsetSec
+            return s
+        }
+        if this.dtype == DTYPE_STR { return seriesStr(this.name, List<str>()) }
+        return seriesBool(this.name, List<bool>())
+    }
+
+    ## Slice the Series over the half-open interval [start, end).
+    ##
+    ## @param start Inclusive start index.
+    ## @param end Exclusive end index.
+    ## @return Sliced Series.
+    func slice(start: int, end: int) -> Series {
+        n = this.nrows
+        s = start
+        e = end
+        if s < 0 { s = 0 }
+        if e > n { e = n }
+        if e < s { e = s }
+        cnt = e - s
+        if cnt == 0 { return this.emptyLike() }
+        if this.allValid {
+            if this.dtype == DTYPE_FLOAT {
+                fv = listFill(cnt, 0.0)
+                c.listPtr(fv).copyFrom(c.listPtr(this.fvals).offset(s * 8), cnt * 8)
+                return seriesFloat(this.name, fv)
+            }
+            if dtypeIsIntBacked(this.dtype) {
+                iv = listFill(cnt, 0)
+                c.listPtr(iv).copyFrom(c.listPtr(this.ivals).offset(s * 8), cnt * 8)
+                out = Series(this.name, this.dtype, List<float>(), iv, List<str>(), List<bool>(), List<bool>())
+                out.nrows = cnt
+                out.allValid = true
+                out.tzOffsetSec = this.tzOffsetSec
+                return out
+            }
+            if this.dtype == DTYPE_STR && this.isDict {
+                nc = bytes.alloc(cnt * this.codeWidth)
+                c.bytesPtr(nc).copyFrom(c.bytesPtr(this.codes).offset(s * this.codeWidth), cnt * this.codeWidth)
+                return seriesDictStr(this.name, this.dict, nc, this.codeWidth, cnt)
+            }
+        }
+        idx = listFill(cnt, 0)
+        pIdx = c.listPtr(idx)
+        for i in range(cnt) { pIdx.writeI64(i * 8, s + i) }
+        return this.takePtr(pIdx, cnt, this.allValid)
+    }
+
+    ## Return the first k elements of the Series.
+    ##
+    ## @param k Maximum number of elements to keep.
+    ## @return Leading slice.
+    func head(k: int) -> Series { return this.slice(0, k) }
+
+    ## Return the last k elements of the Series.
+    ##
+    ## @param k Maximum number of elements to keep.
+    ## @return Trailing slice.
+    func tail(k: int) -> Series {
+        n = this.nrows
+        s = n - k
+        if s < 0 { s = 0 }
+        return this.slice(s, n)
+    }
+
+    ## Keep only elements where mask[i] is true.
+    ##
+    ## @param mask Boolean filter mask matching Series length.
+    ## @return Filtered Series.
+    func filterMask(mask: List<bool>) -> Series {
+        if len(mask) != this.nrows { throw Error("mask length mismatch") }
+        n = len(mask)
+        if n == 0 { return this.emptyLike() }
+        pMask = c.listPtr(mask)
+        idxMem = c.alloc(n * 8)
+        pIdx = idxMem.ptr()
+        cnt = 0
+        for i in range(n) {
+            if pMask.readI64(i * 8) != 0 {
+                pIdx.writeI64(cnt * 8, i)
+                cnt += 1
+            }
+        }
+        return this.takePtr(pIdx, cnt, true)
+    }
+
+    ## Drop all null entries from the Series.
+    ##
+    ## @return Series containing only non-null elements.
+    func dropna() -> Series {
+        if this.allValid { return this }
+        return this.filterMask(this.valid)
+    }
+
+    ## Cast the Series to float64 while preserving nulls.
+    ##
+    ## @return Float64 Series.
+    func astypeFloat() -> Series {
+        n = this.nrows
+        fv = listFill(n, 0.0)
+        if this.allValid {
+            for i in range(n) { fv[i] = this.atFloat(i) }
+            return seriesFloat(this.name, fv)
+        }
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.valid[i] {
+                fv[i] = this.atFloat(i)
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+    }
+
+    ## Cast Series values to 64-bit signed integer preserving null positions.
+    ##
+    ## @return Converted int64 Series.
+    func astypeInt() -> Series {
+        n = this.nrows
+        iv = listFill(n, 0)
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.isValidAt(i) {
+                iv[i] = this.atInt(i)
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), nv)
+    }
+
+    ## Cast the Series to string while preserving nulls.
+    ##
+    ## @return String Series.
+    func astypeStr() -> Series {
+        n = this.nrows
+        sv = listFill(n, "")
+        if this.allValid {
+            for i in range(n) { sv[i] = this.atStr(i) }
+            return seriesStr(this.name, sv)
+        }
+        nv = listFill(n, false)
+        for i in range(n) {
+            if this.valid[i] {
+                sv[i] = this.atStr(i)
+                nv[i] = true
+            }
+        }
+        return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+    }
+
+    ## Return a boolean mask where true indicates a null entry.
+    ##
+    ## @return Boolean null mask of length len().
+    func isna() -> List<bool> {
+        n = this.nrows
+        out = listFill(n, false)
+        if this.allValid { return out }
+        for i in range(n) { out[i] = !this.valid[i] }
+        return out
+    }
+
+    ## Return a boolean mask where true indicates a non-null entry.
+    ##
+    ## @return Boolean validity mask of length len().
+    func notna() -> List<bool> {
+        n = this.nrows
+        if this.allValid { return listFill(n, true) }
+        out = listFill(n, false)
+        for i in range(n) { out[i] = this.valid[i] }
+        return out
+    }
+}
+
+## Create a float64 Series (omits validity bitmap when no NaN values exist; IEEE-754 NaN entries are normalized to null).
+##
+## @param name Column name.
+## @param vals Float64 data values.
+## @return Constructed float64 Series.
+func seriesFloat(name: str, vals: List<float>) -> Series {
+    n = len(vals)
+    hasNan = false
+    for i in range(n) {
+        v = vals[i]
+        if v != v { hasNan = true; break }
+    }
+    if !hasNan {
+        s = Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), List<bool>())
+        s.nrows = n
+        s.allValid = true
+        return s
+    }
+    valid = listFill(n, true)
+    for i in range(n) {
+        v = vals[i]
+        if v != v { valid[i] = false }
+    }
+    return Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), valid)
+}
+
+## Create a nullable float64 Series with an explicit validity bitmap (IEEE-754 NaN entries are normalized to null).
+##
+## @param name Column name.
+## @param vals Float64 values.
+## @param valid Validity mask (false marks missing/null entries).
+## @return Nullable float64 Series.
+func seriesNullableFloat(name: str, vals: List<float>, valid: List<bool>) -> Series {
+    if len(vals) != len(valid) { throw Error("vals and valid lengths must match") }
+    n = len(vals)
+    hasNan = false
+    for i in range(n) {
+        if valid[i] {
+            v = vals[i]
+            if v != v { hasNan = true; break }
+        }
+    }
+    if !hasNan {
+        return Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), valid)
+    }
+    cleanValid = listFill(n, false)
+    for i in range(n) {
+        if valid[i] {
+            v = vals[i]
+            if v == v { cleanValid[i] = true }
+        }
+    }
+    return Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), cleanValid)
+}
+
+## Create a non-null int64 Series (zero-overhead omitted validity bitmap).
+##
+## @param name Column name.
+## @param vals Int64 data values.
+## @return Constructed int64 Series.
+func seriesInt(name: str, vals: List<int>) -> Series {
+    s = Series(name, DTYPE_INT, List<float>(), vals, List<str>(), List<bool>(), List<bool>())
+    s.nrows = len(vals)
+    s.allValid = true
+    return s
+}
+
+## Create a nullable int64 Series with an explicit validity bitmap.
+##
+## @param name Column name.
+## @param vals Int64 values.
+## @param valid Validity mask (false marks missing/null entries).
+## @return Nullable int64 Series.
+func seriesNullableInt(name: str, vals: List<int>, valid: List<bool>) -> Series {
+    if len(vals) != len(valid) { throw Error("vals and valid lengths must match") }
+    return Series(name, DTYPE_INT, List<float>(), vals, List<str>(), List<bool>(), valid)
+}
+
+## Create a non-null string Series (zero-overhead omitted validity bitmap).
+##
+## @param name Column name.
+## @param vals String data values.
+## @return Constructed string Series.
+func seriesStr(name: str, vals: List<str>) -> Series {
+    s = Series(name, DTYPE_STR, List<float>(), List<int>(), vals, List<bool>(), List<bool>())
+    s.nrows = len(vals)
+    s.allValid = true
+    return s
+}
+
+## Create a non-null dictionary-encoded string Series backed by packed u8 or i32 codes.
+##
+## @param name Column name.
+## @param dict Unique string dictionary.
+## @param codes Packed code bytes (u8 when codeWidth == 1, i32 when codeWidth == 4).
+## @param codeWidth Byte width per code (1 or 4).
+## @param nrows Number of rows.
+## @return Dictionary-encoded string Series.
+func seriesDictStr(name: str, dict: List<str>, codes: Bytes, codeWidth: int, nrows: int) -> Series {
+    s = Series(name, DTYPE_STR, List<float>(), List<int>(), List<str>(), List<bool>(), List<bool>())
+    s.nrows = nrows
+    s.allValid = true
+    s.isDict = true
+    s.dict = dict
+    s.codes = codes
+    s.codeWidth = codeWidth
+    return s
+}
+
+## Create a nullable dictionary-encoded string Series backed by packed codes and explicit validity mask.
+##
+## @param name Column name.
+## @param dict Unique string dictionary.
+## @param codes Packed code bytes (u8 when codeWidth == 1, i32 when codeWidth == 4).
+## @param codeWidth Byte width per code (1 or 4).
+## @param valid Validity mask aligned with nrows.
+## @return Nullable dictionary-encoded string Series.
+func seriesNullableDictStr(name: str, dict: List<str>, codes: Bytes, codeWidth: int, valid: List<bool>) -> Series {
+    s = Series(name, DTYPE_STR, List<float>(), List<int>(), List<str>(), List<bool>(), valid)
+    s.isDict = true
+    s.dict = dict
+    s.codes = codes
+    s.codeWidth = codeWidth
+    return s
+}
+
+## Create a nullable string Series with an explicit validity bitmap.
+##
+## @param name Column name.
+## @param vals String values.
+## @param valid Validity mask (false marks missing/null entries).
+## @return Nullable string Series.
+func seriesNullableStr(name: str, vals: List<str>, valid: List<bool>) -> Series {
+    if len(vals) != len(valid) { throw Error("vals and valid lengths must match") }
+    return Series(name, DTYPE_STR, List<float>(), List<int>(), vals, List<bool>(), valid)
+}
+
+## Create a non-null boolean Series (zero-overhead omitted validity bitmap).
+##
+## @param name Column name.
+## @param vals Boolean data values.
+## @return Constructed boolean Series.
+func seriesBool(name: str, vals: List<bool>) -> Series {
+    s = Series(name, DTYPE_BOOL, List<float>(), List<int>(), List<str>(), vals, List<bool>())
+    s.nrows = len(vals)
+    s.allValid = true
+    return s
+}
+
+## Create a nullable boolean Series with an explicit validity bitmap.
+##
+## @param name Column name.
+## @param vals Boolean values.
+## @param valid Validity mask (false marks missing/null entries).
+## @return Nullable boolean Series.
+func seriesNullableBool(name: str, vals: List<bool>, valid: List<bool>) -> Series {
+    if len(vals) != len(valid) { throw Error("vals and valid lengths must match") }
+    return Series(name, DTYPE_BOOL, List<float>(), List<int>(), List<str>(), vals, valid)
+}
+
+## Create an evenly spaced float64 Series over [start, stop].
+##
+## @param name Column name.
+## @param start Start value.
+## @param stop Inclusive end value.
+## @param count Number of points (>= 1).
+## @return Float64 Series.
+func seriesLinspace(name: str, start: float, stop: float, count: int) -> Series {
+    if count <= 0 { throw Error("seriesLinspace count must be >= 1") }
+    vals = listFill(count, start)
+    if count > 1 {
+        step = (stop - start) / float(count - 1)
+        for i in range(count) { vals[i] = start + step * float(i) }
+    }
+    return seriesFloat(name, vals)
+}

@@ -6,7 +6,7 @@ import {
     DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series, dataThreadCount,
     seriesFloat, seriesInt, seriesNullableFloat, seriesNullableStr, seriesStr
 } from series
-import { DataFrame } from dataframe
+import { DataFrame } from df
 
 ## Worker helper computing per-group division-free shifted-origin stats over [start, end) for dictionary-encoded keys.
 ##

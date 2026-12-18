@@ -1,0 +1,4 @@
+# up.data: Barrel re-export for LazyFrame query optimizer and Dask-style PartitionedFrame
+
+import lazy.plan
+import lazy.partitioned

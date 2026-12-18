@@ -1,0 +1,695 @@
+# up.data: Apache Parquet v1/v2 binary columnar reader and writer (UNCOMPRESSED/SNAPPY/GZIP/ZSTD, PLAIN/RLE_DICTIONARY)
+
+import bytes
+import c
+import file
+import {
+    DTYPE_BOOL, DTYPE_DATE, DTYPE_DURATION, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, DTYPE_TIMESTAMP, Series,
+    seriesBool, seriesDate, seriesDuration, seriesFloat, seriesInt, seriesStr, seriesTimestamp
+} from series
+import { DataFrame, dfEmpty } from df.core
+import {
+    PqBuf, TCompReader, pqCompressPage, pqDecodeRleHybrid, pqDecompressPage, pqEncodeRleBoolLevels
+} from codec.parquet_thrift
+
+## Parsed Parquet schema element describing one leaf column.
+class PqSchemaCol {
+    name: str
+    physType: int
+    repType: int
+    convType: int
+
+    ## Construct a Parquet leaf column descriptor.
+    ##
+    ## @param name Column name.
+    ## @param physType Parquet Physical Type (0=BOOL, 1=INT32, 2=INT64, 4=FLOAT, 5=DOUBLE, 6=BYTE_ARRAY).
+    ## @param repType FieldRepetitionType (0=REQUIRED, 1=OPTIONAL, 2=REPEATED).
+    ## @param convType ConvertedType (-1=none, 0=UTF8, 6=DATE, 9=TIMESTAMP_MILLIS, 10=TIMESTAMP_MICROS).
+    func init(name: str, physType: int, repType: int, convType: int) {
+        this.name = name
+        this.physType = physType
+        this.repType = repType
+        this.convType = convType
+    }
+}
+
+## Parsed Parquet ColumnChunk metadata from FileMetaData.
+class PqColChunk {
+    colName: str
+    physType: int
+    codec: int
+    numValues: int
+    totalCompSize: int
+    dataPageOff: int
+    dictPageOff: int
+
+    ## Construct a Parquet column chunk descriptor.
+    ##
+    ## @param colName Leaf column name.
+    ## @param physType Physical type code.
+    ## @param codec Compression codec code.
+    ## @param numValues Total value count in chunk.
+    ## @param totalCompSize Compressed chunk size in bytes.
+    ## @param dataPageOff Byte offset of first data page.
+    ## @param dictPageOff Byte offset of dictionary page (-1 if absent).
+    func init(colName: str, physType: int, codec: int, numValues: int, totalCompSize: int, dataPageOff: int, dictPageOff: int) {
+        this.colName = colName
+        this.physType = physType
+        this.codec = codec
+        this.numValues = numValues
+        this.totalCompSize = totalCompSize
+        this.dataPageOff = dataPageOff
+        this.dictPageOff = dictPageOff
+    }
+}
+
+## Resolve Parquet CompressionCodec integer code from a user string ("uncompressed", "snappy", "gzip", "zstd").
+##
+## @param compression Compression codec name.
+## @return Parquet enum integer code.
+func pqCodecFromName(compression: str) -> int {
+    low = compression.trim().toLower()
+    if low == "" || low == "snappy" { return 1 }
+    if low == "uncompressed" || low == "none" { return 0 }
+    if low == "gzip" { return 2 }
+    if low == "zstd" { return 6 }
+    throw Error("Unsupported Parquet compression: " + compression)
+}
+
+## Encode non-null values of a Series into a Parquet PLAIN-encoded value buffer.
+##
+## @param col Source Series.
+## @return Uncompressed PLAIN value bytes.
+func pqEncodePlainValues(col: Series) -> Bytes {
+    nr = col.len()
+    buf = PqBuf(nr * 8 + 16)
+    if col.dtype == DTYPE_FLOAT {
+        for i in range(nr) { if col.isValidAt(i) { buf.writeF64Le(col.fvals[i]) } }
+    } else if col.dtype == DTYPE_DATE {
+        for i in range(nr) { if col.isValidAt(i) { buf.writeI32Le(col.ivals[i]) } }
+    } else if col.dtype == DTYPE_INT || col.dtype == DTYPE_TIMESTAMP || col.dtype == DTYPE_DURATION {
+        for i in range(nr) { if col.isValidAt(i) { buf.writeI64Le(col.ivals[i]) } }
+    } else if col.dtype == DTYPE_BOOL {
+        curByte = 0
+        bitIdx = 0
+        for i in range(nr) {
+            if col.isValidAt(i) {
+                if col.bvals[i] { curByte = curByte | (1 << bitIdx) }
+                bitIdx += 1
+                if bitIdx == 8 { buf.writeU8(curByte); curByte = 0; bitIdx = 0 }
+            }
+        }
+        if bitIdx > 0 { buf.writeU8(curByte) }
+    } else {
+        for i in range(nr) {
+            if col.isValidAt(i) {
+                sb = bytes.fromStr(col.atStr(i))
+                buf.writeI32Le(sb.len())
+                buf.writeBytes(sb)
+            }
+        }
+    }
+    return buf.toBytes()
+}
+
+## Encode a Parquet DATA_PAGE v1 PageHeader struct using Thrift Compact Protocol.
+##
+## @param numValues Total value count including nulls.
+## @param uncompSize Uncompressed page payload size in bytes.
+## @param compSize Compressed page payload size in bytes.
+## @return Serialized Thrift Compact PageHeader bytes.
+func pqEncodeDataPageHeader(numValues: int, uncompSize: int, compSize: int) -> Bytes {
+    b = PqBuf(64)
+    last = 0
+    last = b.writeFieldHeader(last, 1, 5); b.writeZigZag(0) # PageType.DATA_PAGE = 0
+    last = b.writeFieldHeader(last, 2, 5); b.writeZigZag(uncompSize)
+    last = b.writeFieldHeader(last, 3, 5); b.writeZigZag(compSize)
+    last = b.writeFieldHeader(last, 5, 12) # DataPageHeader struct
+    dl = 0
+    dl = b.writeFieldHeader(dl, 1, 5); b.writeZigZag(numValues)
+    dl = b.writeFieldHeader(dl, 2, 5); b.writeZigZag(0) # PLAIN = 0
+    dl = b.writeFieldHeader(dl, 3, 5); b.writeZigZag(3) # RLE = 3
+    dl = b.writeFieldHeader(dl, 4, 5); b.writeZigZag(3) # RLE = 3
+    b.writeU8(0)
+    b.writeU8(0)
+    return b.toBytes()
+}
+
+## Serialize a complete Parquet FileMetaData footer struct using Thrift Compact Protocol.
+##
+## @param df Source DataFrame.
+## @param codec Parquet CompressionCodec enum value.
+## @param colOffsets Starting byte offset of each ColumnChunk page.
+## @param colUncompSizes Uncompressed total size of each ColumnChunk.
+## @param colCompSizes Compressed total size of each ColumnChunk.
+## @return Serialized FileMetaData Thrift bytes.
+func pqEncodeFooter(df: DataFrame, codec: int, colOffsets: List<int>, colUncompSizes: List<int>, colCompSizes: List<int>) -> Bytes {
+    nc = df.ncols()
+    nr = df.nrows()
+    b = PqBuf(256 + nc * 128)
+    fl = 0
+    fl = b.writeFieldHeader(fl, 1, 5); b.writeZigZag(1) # version = 1
+    fl = b.writeFieldHeader(fl, 2, 9); b.writeListHeader(12, nc + 1) # schema
+    # Root SchemaElement
+    rl = 0
+    rl = b.writeFieldHeader(rl, 4, 8); b.writeTString("schema")
+    rl = b.writeFieldHeader(rl, 5, 5); b.writeZigZag(nc)
+    b.writeU8(0)
+    # Leaf SchemaElements
+    physTypes = listFill(nc, 6)
+    for ci in range(nc) {
+        col = df.cols[ci]
+        pt = 6; ct = 0
+        if col.dtype == DTYPE_FLOAT { pt = 5; ct = -1 }
+        else if col.dtype == DTYPE_INT { pt = 2; ct = -1 }
+        else if col.dtype == DTYPE_BOOL { pt = 0; ct = -1 }
+        else if col.dtype == DTYPE_DATE { pt = 1; ct = 6 }
+        else if col.dtype == DTYPE_TIMESTAMP { pt = 2; ct = 10 }
+        else if col.dtype == DTYPE_DURATION { pt = 2; ct = -1 }
+        physTypes[ci] = pt
+        sl = 0
+        sl = b.writeFieldHeader(sl, 1, 5); b.writeZigZag(pt)
+        sl = b.writeFieldHeader(sl, 3, 5); b.writeZigZag(1) # OPTIONAL (max_def_level = 1)
+        sl = b.writeFieldHeader(sl, 4, 8); b.writeTString(col.name)
+        if ct >= 0 { sl = b.writeFieldHeader(sl, 6, 5); b.writeZigZag(ct) }
+        b.writeU8(0)
+    }
+    fl = b.writeFieldHeader(fl, 3, 6); b.writeZigZag(nr)
+    fl = b.writeFieldHeader(fl, 4, 9); b.writeListHeader(12, 1) # 1 RowGroup
+    rgl = 0
+    rgl = b.writeFieldHeader(rgl, 1, 9); b.writeListHeader(12, nc) # columns
+    totUncomp = 0
+    for ci in range(nc) {
+        totUncomp += colUncompSizes[ci]
+        cl = 0
+        cl = b.writeFieldHeader(cl, 2, 6); b.writeZigZag(colOffsets[ci]) # file_offset
+        cl = b.writeFieldHeader(cl, 3, 12) # ColumnMetaData
+        ml = 0
+        ml = b.writeFieldHeader(ml, 1, 5); b.writeZigZag(physTypes[ci])
+        ml = b.writeFieldHeader(ml, 2, 9); b.writeListHeader(5, 2)
+        b.writeZigZag(0); b.writeZigZag(3) # PLAIN, RLE
+        ml = b.writeFieldHeader(ml, 3, 9); b.writeListHeader(8, 1)
+        b.writeTString(df.cols[ci].name)
+        ml = b.writeFieldHeader(ml, 4, 5); b.writeZigZag(codec)
+        ml = b.writeFieldHeader(ml, 5, 6); b.writeZigZag(nr)
+        ml = b.writeFieldHeader(ml, 6, 6); b.writeZigZag(colUncompSizes[ci])
+        ml = b.writeFieldHeader(ml, 7, 6); b.writeZigZag(colCompSizes[ci])
+        ml = b.writeFieldHeader(ml, 9, 6); b.writeZigZag(colOffsets[ci]) # data_page_offset
+        b.writeU8(0) # end ColumnMetaData
+        b.writeU8(0) # end ColumnChunk
+    }
+    rgl = b.writeFieldHeader(rgl, 2, 6); b.writeZigZag(totUncomp)
+    rgl = b.writeFieldHeader(rgl, 3, 6); b.writeZigZag(nr)
+    b.writeU8(0) # end RowGroup
+    fl = b.writeFieldHeader(fl, 6, 8); b.writeTString("up.data 0.2.0")
+    b.writeU8(0) # end FileMetaData
+    return b.toBytes()
+}
+
+## Encode a DataFrame into standard Apache Parquet binary format interoperable with Polars, PyArrow, and DuckDB.
+##
+## @param df Input DataFrame.
+## @param compression Compression codec: "uncompressed", "snappy" (default), "gzip", or "zstd".
+## @return Encoded Apache Parquet Bytes.
+func encodeParquet(df: DataFrame, compression: str) -> Bytes {
+    codec = pqCodecFromName(compression)
+    nc = df.ncols()
+    nr = df.nrows()
+    out = PqBuf(4096)
+    out.writeStrRaw("PAR1")
+    colOffsets = listFill(nc, 0)
+    colUncompSizes = listFill(nc, 0)
+    colCompSizes = listFill(nc, 0)
+
+    for ci in range(nc) {
+        col = df.cols[ci]
+        colOffsets[ci] = out.pos
+        valid = listFill(nr, true)
+        if !col.allValid {
+            for r in range(nr) { valid[r] = col.valid[r] }
+        }
+        defRle = pqEncodeRleBoolLevels(valid)
+        valBytes = pqEncodePlainValues(col)
+        pageBuf = PqBuf(4 + defRle.len() + valBytes.len())
+        pageBuf.writeI32Le(defRle.len())
+        pageBuf.writeBytes(defRle)
+        pageBuf.writeBytes(valBytes)
+        rawPage = pageBuf.toBytes()
+        compPage = pqCompressPage(rawPage, codec)
+        hdrBytes = pqEncodeDataPageHeader(nr, rawPage.len(), compPage.len())
+        out.writeBytes(hdrBytes)
+        out.writeBytes(compPage)
+        colUncompSizes[ci] = hdrBytes.len() + rawPage.len()
+        colCompSizes[ci] = hdrBytes.len() + compPage.len()
+    }
+
+    footer = pqEncodeFooter(df, codec, colOffsets, colUncompSizes, colCompSizes)
+    out.writeBytes(footer)
+    out.writeI32Le(footer.len())
+    out.writeStrRaw("PAR1")
+    return out.toBytes()
+}
+
+## Parse a Parquet SchemaElement struct from TCompReader (handles both ConvertedType and Parquet 2.x LogicalType).
+##
+## @param r Thrift Compact reader positioned at struct start.
+## @return Parsed PqSchemaCol (physType == -1 for non-leaf group nodes).
+func pqReadSchemaElem(r: TCompReader) -> PqSchemaCol {
+    name = ""
+    pt = -1
+    rep = 1
+    ct = -1
+    last = 0
+    while true {
+        fh = r.readFieldHeader(last)
+        if fh[1] == 0 { break }
+        last = fh[0]
+        fid = fh[0]; tag = fh[1]
+        if fid == 1 && tag == 5 { pt = r.readZigZag() }
+        else if fid == 3 && tag == 5 { rep = r.readZigZag() }
+        else if fid == 4 && tag == 8 { name = r.readTString() }
+        else if fid == 6 && tag == 5 { ct = r.readZigZag() }
+        else if fid == 10 && tag == 12 {
+            # LogicalType union: 1=STRING, 6=DATE, 8=TIMESTAMP
+            ll = 0
+            while true {
+                lf = r.readFieldHeader(ll)
+                if lf[1] == 0 { break }
+                ll = lf[0]
+                if lf[0] == 1 { ct = 0; r.skipValue(lf[1]) }
+                else if lf[0] == 6 { ct = 6; r.skipValue(lf[1]) }
+                else if lf[0] == 8 && lf[1] == 12 {
+                    tl = 0
+                    while true {
+                        tf = r.readFieldHeader(tl)
+                        if tf[1] == 0 { break }
+                        tl = tf[0]
+                        if tf[0] == 2 && tf[1] == 12 {
+                            ul = 0
+                            while true {
+                                uf = r.readFieldHeader(ul)
+                                if uf[1] == 0 { break }
+                                ul = uf[0]
+                                if uf[0] == 1 { ct = 9 }
+                                else if uf[0] == 2 { ct = 10 }
+                                r.skipValue(uf[1])
+                            }
+                        } else {
+                            r.skipValue(tf[1])
+                        }
+                    }
+                } else {
+                    r.skipValue(lf[1])
+                }
+            }
+        } else {
+            r.skipValue(tag)
+        }
+    }
+    return PqSchemaCol(name, pt, rep, ct)
+}
+
+## Parse a Parquet ColumnChunk struct from TCompReader.
+##
+## @param r Thrift Compact reader positioned at struct start.
+## @return Parsed PqColChunk descriptor.
+func pqReadColChunk(r: TCompReader) -> PqColChunk {
+    colName = ""; pt = 6; codec = 0; numVals = 0; compSz = 0; dataOff = 0; dictOff = -1
+    last = 0
+    while true {
+        fh = r.readFieldHeader(last)
+        if fh[1] == 0 { break }
+        last = fh[0]
+        if fh[0] == 3 && fh[1] == 12 {
+            ml = 0
+            while true {
+                mf = r.readFieldHeader(ml)
+                if mf[1] == 0 { break }
+                ml = mf[0]
+                if mf[0] == 1 && mf[1] == 5 { pt = r.readZigZag() }
+                else if mf[0] == 3 && mf[1] == 9 {
+                    lh = r.readListHeader()
+                    for k in range(lh[1]) {
+                        seg = r.readTString()
+                        if k == lh[1] - 1 { colName = seg }
+                    }
+                } else if mf[0] == 4 && mf[1] == 5 { codec = r.readZigZag() }
+                else if mf[0] == 5 && mf[1] == 6 { numVals = r.readZigZag() }
+                else if mf[0] == 7 && mf[1] == 6 { compSz = r.readZigZag() }
+                else if mf[0] == 9 && mf[1] == 6 { dataOff = r.readZigZag() }
+                else if mf[0] == 11 && mf[1] == 6 { dictOff = r.readZigZag() }
+                else { r.skipValue(mf[1]) }
+            }
+        } else {
+            r.skipValue(fh[1])
+        }
+    }
+    return PqColChunk(colName, pt, codec, numVals, compSz, dataOff, dictOff)
+}
+
+## Decode a single Parquet PageHeader at offset pos in p, returning [pageType, uncompSz, compSz, numVals, encoding, defByteLen, repByteLen, isComp, bodyPos].
+##
+## @param p Raw file bytes pointer.
+## @param pos Start offset of PageHeader.
+## @param end Exclusive buffer end.
+## @return 9-element list of parsed header metadata and page body start offset.
+func pqReadPageHeader(p: Ptr, pos: int, end: int) -> List<int> {
+    r = TCompReader(p, pos, end)
+    pType = 0; uSz = 0; cSz = 0; nVals = 0; enc = 0; defLen = 0; repLen = 0; isComp = 1
+    last = 0
+    while true {
+        fh = r.readFieldHeader(last)
+        if fh[1] == 0 { break }
+        last = fh[0]
+        if fh[0] == 1 && fh[1] == 5 { pType = r.readZigZag() }
+        else if fh[0] == 2 && fh[1] == 5 { uSz = r.readZigZag() }
+        else if fh[0] == 3 && fh[1] == 5 { cSz = r.readZigZag() }
+        else if fh[0] == 5 && fh[1] == 12 {
+            dl = 0
+            while true {
+                df = r.readFieldHeader(dl)
+                if df[1] == 0 { break }
+                dl = df[0]
+                if df[0] == 1 && df[1] == 5 { nVals = r.readZigZag() }
+                else if df[0] == 2 && df[1] == 5 { enc = r.readZigZag() }
+                else { r.skipValue(df[1]) }
+            }
+        } else if fh[0] == 7 && fh[1] == 12 {
+            dl = 0
+            while true {
+                df = r.readFieldHeader(dl)
+                if df[1] == 0 { break }
+                dl = df[0]
+                if df[0] == 1 && df[1] == 5 { nVals = r.readZigZag() }
+                else if df[0] == 2 && df[1] == 5 { enc = r.readZigZag() }
+                else { r.skipValue(df[1]) }
+            }
+        } else if fh[0] == 8 && fh[1] == 12 {
+            dl = 0
+            while true {
+                df = r.readFieldHeader(dl)
+                if df[1] == 0 { break }
+                dl = df[0]
+                if df[0] == 1 && df[1] == 5 { nVals = r.readZigZag() }
+                else if df[0] == 4 && df[1] == 5 { enc = r.readZigZag() }
+                else if df[0] == 5 && df[1] == 5 { defLen = r.readZigZag() }
+                else if df[0] == 6 && df[1] == 5 { repLen = r.readZigZag() }
+                else if df[0] == 7 && df[1] == 1 { isComp = 1 }
+                else if df[0] == 7 && df[1] == 2 { isComp = 0 }
+                else { r.skipValue(df[1]) }
+            }
+        } else {
+            r.skipValue(fh[1])
+        }
+    }
+    return [pType, uSz, cSz, nVals, enc, defLen, repLen, isComp, r.pos]
+}
+
+## Decode PLAIN physical values from [pos, end) into typed lists (appends nValid entries).
+##
+## @param p Uncompressed value pointer.
+## @param pos Start byte offset.
+## @param end Exclusive byte end.
+## @param physType Parquet physical type code.
+## @param nValid Number of non-null values to read.
+## @param fOut Output float list.
+## @param iOut Output int list.
+## @param sOut Output string list.
+## @param bOut Output bool list.
+func pqDecodePlainChunk(p: Ptr, pos: int, end: int, physType: int, nValid: int, fOut: List<float>, iOut: List<int>, sOut: List<str>, bOut: List<bool>) {
+    cur = pos
+    if physType == 5 {
+        for _ in range(nValid) { fOut.push(p.readF64(cur)); cur += 8 }
+    } else if physType == 4 {
+        for _ in range(nValid) { fOut.push(p.readF32(cur)); cur += 4 }
+    } else if physType == 2 {
+        for _ in range(nValid) { iOut.push(p.readI64(cur)); cur += 8 }
+    } else if physType == 1 {
+        for _ in range(nValid) { iOut.push(p.readI32(cur)); cur += 4 }
+    } else if physType == 0 {
+        for k in range(nValid) {
+            byteVal = p.readU8(cur + (k >> 3))
+            bOut.push(((byteVal >> (k & 7)) & 1) != 0)
+        }
+    } else {
+        for _ in range(nValid) {
+            sl = p.readI32(cur); cur += 4
+            if sl > 0 && cur + sl <= end { sOut.push(p.offset(cur).readStrN(sl)) } else { sOut.push("") }
+            cur += sl
+        }
+    }
+}
+
+## Decode all pages of one Parquet ColumnChunk across a single row group into typed output buffers.
+##
+## @param pFile Raw file pointer.
+## @param fileLen Total file length.
+## @param sc Schema column descriptor.
+## @param chunk ColumnChunk metadata.
+## @param fVals Destination float list (aligned with rows).
+## @param iVals Destination int list.
+## @param sVals Destination string list.
+## @param bVals Destination bool list.
+## @param validOut Destination validity mask list.
+func pqDecodeColumnChunk(pFile: Ptr, fileLen: int, sc: PqSchemaCol, chunk: PqColChunk, fVals: List<float>, iVals: List<int>, sVals: List<str>, bVals: List<bool>, validOut: List<bool>) {
+    dictF = List<float>()
+    dictI = List<int>()
+    dictS = List<str>()
+    dictB = List<bool>()
+
+    curOff = chunk.dataPageOff
+    if chunk.dictPageOff >= 0 && chunk.dictPageOff < chunk.dataPageOff { curOff = chunk.dictPageOff }
+    chunkEnd = curOff + chunk.totalCompSize
+    if chunkEnd > fileLen { chunkEnd = fileLen }
+
+    rowsDecoded = 0
+    while rowsDecoded < chunk.numValues && curOff < chunkEnd {
+        hdr = pqReadPageHeader(pFile, curOff, chunkEnd)
+        pType = hdr[0]; cSz = hdr[2]; nVals = hdr[3]; enc = hdr[4]
+        defLenV2 = hdr[5]; repLenV2 = hdr[6]; isCompV2 = hdr[7]; bodyPos = hdr[8]
+        nextPos = bodyPos + cSz
+        if nextPos > fileLen { throw Error("Truncated Parquet page payload") }
+
+        if pType == 2 {
+            # DICTIONARY_PAGE
+            comp = bytes.alloc(cSz)
+            if cSz > 0 { c.bytesPtr(comp).copyFrom(pFile.offset(bodyPos), cSz) }
+            raw = pqDecompressPage(comp, chunk.codec)
+            pqDecodePlainChunk(c.bytesPtr(raw), 0, raw.len(), sc.physType, nVals, dictF, dictI, dictS, dictB)
+            curOff = nextPos
+            continue
+        }
+
+        valBytes = bytes.alloc(0)
+        valStart = 0
+        defLevels = listFill(nVals, 1)
+
+        if pType == 3 {
+            # DATA_PAGE_V2: rep + def are uncompressed prefix, values may be compressed
+            defStart = bodyPos + repLenV2
+            if sc.repType == 1 && defLenV2 > 0 {
+                defLevels = pqDecodeRleHybrid(pFile, defStart, defStart + defLenV2, 1, nVals)
+            }
+            vOff = defStart + defLenV2
+            vLen = cSz - repLenV2 - defLenV2
+            vComp = bytes.alloc(vLen)
+            if vLen > 0 { c.bytesPtr(vComp).copyFrom(pFile.offset(vOff), vLen) }
+            if isCompV2 == 1 { valBytes = pqDecompressPage(vComp, chunk.codec) } else { valBytes = vComp }
+            valStart = 0
+        } else {
+            # DATA_PAGE v1
+            comp = bytes.alloc(cSz)
+            if cSz > 0 { c.bytesPtr(comp).copyFrom(pFile.offset(bodyPos), cSz) }
+            valBytes = pqDecompressPage(comp, chunk.codec)
+            pv = c.bytesPtr(valBytes)
+            valStart = 0
+            if sc.repType == 1 && valBytes.len() >= 4 {
+                dLen = pv.readI32(0)
+                valStart = 4
+                if dLen > 0 && valStart + dLen <= valBytes.len() {
+                    defLevels = pqDecodeRleHybrid(pv, valStart, valStart + dLen, 1, nVals)
+                    valStart += dLen
+                }
+            }
+        }
+
+        nValid = 0
+        for i in range(nVals) { if defLevels[i] != 0 { nValid += 1 } }
+        pv = c.bytesPtr(valBytes)
+        tmpF = List<float>(); tmpI = List<int>(); tmpS = List<str>(); tmpB = List<bool>()
+        if enc == 8 || enc == 2 {
+            # RLE_DICTIONARY / PLAIN_DICTIONARY
+            if nValid > 0 && valStart < valBytes.len() {
+                bw = pv.readU8(valStart)
+                dIdx = pqDecodeRleHybrid(pv, valStart + 1, valBytes.len(), bw, nValid)
+                for k in range(nValid) {
+                    di = dIdx[k]
+                    if sc.physType == 5 || sc.physType == 4 { tmpF.push(dictF[di]) }
+                    else if sc.physType == 2 || sc.physType == 1 { tmpI.push(dictI[di]) }
+                    else if sc.physType == 0 { tmpB.push(dictB[di]) }
+                    else { tmpS.push(dictS[di]) }
+                }
+            }
+        } else {
+            pqDecodePlainChunk(pv, valStart, valBytes.len(), sc.physType, nValid, tmpF, tmpI, tmpS, tmpB)
+        }
+
+        vi = 0
+        for i in range(nVals) {
+            if defLevels[i] != 0 {
+                validOut.push(true)
+                if sc.physType == 5 || sc.physType == 4 { fVals.push(tmpF[vi]) }
+                else if sc.physType == 2 || sc.physType == 1 {
+                    iv = tmpI[vi]
+                    if sc.convType == 9 { iv *= 1000 } # TIMESTAMP_MILLIS -> micros
+                    iVals.push(iv)
+                } else if sc.physType == 0 { bVals.push(tmpB[vi]) }
+                else { sVals.push(tmpS[vi]) }
+                vi += 1
+            } else {
+                validOut.push(false)
+                if sc.physType == 5 || sc.physType == 4 { fVals.push(0.0) }
+                else if sc.physType == 2 || sc.physType == 1 { iVals.push(0) }
+                else if sc.physType == 0 { bVals.push(false) }
+                else { sVals.push("") }
+            }
+        }
+        rowsDecoded += nVals
+        curOff = nextPos
+    }
+}
+
+## Decode an Apache Parquet file payload with true column projection pushdown (skips decoding/decompressing unrequested columns).
+##
+## @param raw Raw Apache Parquet file bytes.
+## @param columns Optional list of column names to materialize (empty decodes all columns).
+## @return Decoded DataFrame preserving int64, float64, bool, UTF-8 string, Date, and Timestamp types.
+func decodeParquetProjected(raw: Bytes, columns: List<str>) -> DataFrame {
+    n = raw.len()
+    if n < 12 { throw Error("Invalid Parquet file: truncated") }
+    p = c.bytesPtr(raw)
+    if p.readU8(0) != 80 || p.readU8(1) != 65 || p.readU8(2) != 82 || p.readU8(3) != 49 {
+        throw Error("Invalid Parquet magic header (expected PAR1)")
+    }
+    if p.readU8(n - 4) != 80 || p.readU8(n - 3) != 65 || p.readU8(n - 2) != 82 || p.readU8(n - 1) != 49 {
+        throw Error("Invalid Parquet magic footer (expected PAR1)")
+    }
+    footerLen = p.readI32(n - 8)
+    footerStart = n - 8 - footerLen
+    if footerLen <= 0 || footerStart < 4 { throw Error("Invalid Parquet footer length") }
+
+    r = TCompReader(p, footerStart, n - 8)
+    schemaCols = List<PqSchemaCol>()
+    rowGroups = List<List<PqColChunk>>()
+    last = 0
+    while true {
+        fh = r.readFieldHeader(last)
+        if fh[1] == 0 { break }
+        last = fh[0]
+        if fh[0] == 2 && fh[1] == 9 {
+            lh = r.readListHeader()
+            for _ in range(lh[1]) {
+                sc = pqReadSchemaElem(r)
+                if sc.physType >= 0 { schemaCols.push(sc) }
+            }
+        } else if fh[0] == 4 && fh[1] == 9 {
+            lh = r.readListHeader()
+            for _ in range(lh[1]) {
+                rgChunks = List<PqColChunk>()
+                rgl = 0
+                while true {
+                    rf = r.readFieldHeader(rgl)
+                    if rf[1] == 0 { break }
+                    rgl = rf[0]
+                    if rf[0] == 1 && rf[1] == 9 {
+                        clh = r.readListHeader()
+                        for _ in range(clh[1]) { rgChunks.push(pqReadColChunk(r)) }
+                    } else {
+                        r.skipValue(rf[1])
+                    }
+                }
+                rowGroups.push(rgChunks)
+            }
+        } else {
+            r.skipValue(fh[1])
+        }
+    }
+
+    nc = len(schemaCols)
+    if nc == 0 { return dfEmpty() }
+    keepMask = listFill(nc, true)
+    if len(columns) > 0 {
+        kset = Map<str, bool>()
+        for i in range(len(columns)) { kset.set(columns[i], true) }
+        for ci in range(nc) { keepMask[ci] = kset.has(schemaCols[ci].name) }
+    }
+
+    outCols = List<Series>()
+    for ci in range(nc) {
+        if !keepMask[ci] { continue }
+        sc = schemaCols[ci]
+        fVals = List<float>(); iVals = List<int>(); sVals = List<str>(); bVals = List<bool>()
+        validOut = List<bool>()
+        for rgi in range(len(rowGroups)) {
+            if ci < len(rowGroups[rgi]) {
+                pqDecodeColumnChunk(p, n, sc, rowGroups[rgi][ci], fVals, iVals, sVals, bVals, validOut)
+            }
+        }
+        allOk = true
+        for i in range(len(validOut)) { if !validOut[i] { allOk = false; break } }
+        if sc.physType == 5 || sc.physType == 4 {
+            if allOk { outCols.push(seriesFloat(sc.name, fVals)) }
+            else { outCols.push(Series(sc.name, DTYPE_FLOAT, fVals, List<int>(), List<str>(), List<bool>(), validOut)) }
+        } else if sc.physType == 2 || sc.physType == 1 {
+            dt = DTYPE_INT
+            if sc.convType == 6 { dt = DTYPE_DATE }
+            else if sc.convType == 9 || sc.convType == 10 { dt = DTYPE_TIMESTAMP }
+            if allOk {
+                if dt == DTYPE_DATE { outCols.push(seriesDate(sc.name, iVals)) }
+                else if dt == DTYPE_TIMESTAMP { outCols.push(seriesTimestamp(sc.name, iVals, 0)) }
+                else { outCols.push(seriesInt(sc.name, iVals)) }
+            } else {
+                outCols.push(Series(sc.name, dt, List<float>(), iVals, List<str>(), List<bool>(), validOut))
+            }
+        } else if sc.physType == 0 {
+            if allOk { outCols.push(seriesBool(sc.name, bVals)) }
+            else { outCols.push(Series(sc.name, DTYPE_BOOL, List<float>(), List<int>(), List<str>(), bVals, validOut)) }
+        } else {
+            if allOk { outCols.push(seriesStr(sc.name, sVals)) }
+            else { outCols.push(Series(sc.name, DTYPE_STR, List<float>(), List<int>(), sVals, List<bool>(), validOut)) }
+        }
+    }
+    res = DataFrame(outCols)
+    if len(columns) > 0 { return res.select(columns) }
+    return res
+}
+
+## Decode an Apache Parquet binary buffer into a typed DataFrame.
+##
+## @param raw Raw Apache Parquet file bytes.
+## @return Decoded DataFrame.
+func decodeParquet(raw: Bytes) -> DataFrame { return decodeParquetProjected(raw, List<str>()) }
+
+## Write a DataFrame to an Apache Parquet file on disk.
+##
+## @param path Output .parquet path.
+## @param df DataFrame to persist.
+## @param compression Compression codec ("uncompressed", "snappy", "gzip", or "zstd").
+func writeParquet(path: str, df: DataFrame, compression: str) {
+    _ = file.writeBytes(path, encodeParquet(df, compression))
+}
+
+## Read an Apache Parquet file from disk into a typed DataFrame.
+##
+## @param path Input .parquet path.
+## @return Decoded DataFrame.
+func readParquet(path: str) -> DataFrame { return decodeParquet(file.readBytes(path)) }
+
+## Read only a projected subset of columns from an Apache Parquet file on disk (column pruning).
+##
+## @param path Input .parquet path.
+## @param columns Ordered column names to decode.
+## @return Projected DataFrame.
+func readParquetProjected(path: str, columns: List<str>) -> DataFrame {
+    return decodeParquetProjected(file.readBytes(path), columns)
+}

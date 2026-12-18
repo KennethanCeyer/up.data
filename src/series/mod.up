@@ -1,0 +1,8 @@
+# up.data: Barrel re-export for the decomposed Series subsystem (core, sort, numeric, string, datetime, rolling)
+
+import series.core
+import series.sort
+import series.numeric
+import series.string
+import series.datetime
+import series.rolling

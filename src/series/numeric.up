@@ -1,0 +1,846 @@
+# up.data: Numeric statistics, arithmetic, null-fill strategies, binning, ranking, and comparison methods for Series
+
+import c
+import math
+import {
+    DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series, SeriesStats,
+    dataFormatFloat, dtypeIsIntBacked, seriesFloat, seriesStr
+} from series.core
+import { dataArgsortFloat } from series.sort
+
+## Compute the sum of all non-null numeric elements.
+##
+## @return Arithmetic sum (0.0 when empty).
+func Series.sum() -> float {
+    n = this.nrows
+    if n == 0 { return 0.0 }
+    acc = 0.0
+    if this.dtype == DTYPE_FLOAT {
+        pf = c.listPtr(this.fvals)
+        if this.allValid {
+            for i in range(n) { acc += pf.readF64(i * 8) }
+            return acc
+        }
+        pv = c.listPtr(this.valid)
+        for i in range(n) {
+            if pv.readI64(i * 8) != 0 { acc += pf.readF64(i * 8) }
+        }
+        return acc
+    }
+    if dtypeIsIntBacked(this.dtype) {
+        pi = c.listPtr(this.ivals)
+        if this.allValid {
+            iacc = 0
+            for i in range(n) { iacc += pi.readI64(i * 8) }
+            return float(iacc)
+        }
+        pv = c.listPtr(this.valid)
+        for i in range(n) {
+            if pv.readI64(i * 8) != 0 { acc += float(pi.readI64(i * 8)) }
+        }
+        return acc
+    }
+    for i in range(n) {
+        if this.isValidAt(i) { acc += this.atFloat(i) }
+    }
+    return acc
+}
+
+## Compute the arithmetic mean of non-null numeric elements.
+##
+## @return Mean value (NaN when no non-null values exist).
+func Series.mean() -> float {
+    n = this.nrows
+    if n == 0 { return 0.0 / 0.0 }
+    if this.allValid { return this.sum() / float(n) }
+    acc = 0.0
+    cnt = 0
+    for i in range(n) {
+        if this.valid[i] {
+            acc += this.atFloat(i)
+            cnt += 1
+        }
+    }
+    if cnt == 0 { return 0.0 / 0.0 }
+    return acc / float(cnt)
+}
+
+## Compute the minimum non-null numeric value.
+##
+## @return Minimum float64 value.
+func Series.min() -> float {
+    n = this.nrows
+    if n == 0 { return 0.0 / 0.0 }
+    if this.dtype == DTYPE_FLOAT && this.allValid {
+        pf = c.listPtr(this.fvals)
+        best = pf.readF64(0)
+        for i in range(1, n) {
+            v = pf.readF64(i * 8)
+            if v < best { best = v }
+        }
+        return best
+    }
+    found = false
+    best = 0.0
+    for i in range(n) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            if !found || v < best { best = v; found = true }
+        }
+    }
+    if !found { return 0.0 / 0.0 }
+    return best
+}
+
+## Compute the maximum non-null numeric value.
+##
+## @return Maximum float64 value.
+func Series.max() -> float {
+    n = this.nrows
+    if n == 0 { return 0.0 / 0.0 }
+    if this.dtype == DTYPE_FLOAT && this.allValid {
+        pf = c.listPtr(this.fvals)
+        best = pf.readF64(0)
+        for i in range(1, n) {
+            v = pf.readF64(i * 8)
+            if v > best { best = v }
+        }
+        return best
+    }
+    found = false
+    best = 0.0
+    for i in range(n) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            if !found || v > best { best = v; found = true }
+        }
+    }
+    if !found { return 0.0 / 0.0 }
+    return best
+}
+
+## Compute sample variance with Bessel's correction (ddof = 1).
+##
+## @return Sample variance (0.0 when count < 2).
+func Series.variance() -> float {
+    n = this.nrows
+    if n < 2 { return 0.0 }
+    m = this.mean()
+    if this.dtype == DTYPE_FLOAT && this.allValid {
+        pf = c.listPtr(this.fvals)
+        acc = 0.0
+        for i in range(n) {
+            d = pf.readF64(i * 8) - m
+            acc += d * d
+        }
+        return acc / float(n - 1)
+    }
+    cnt = 0
+    acc = 0.0
+    for i in range(n) {
+        if this.isValidAt(i) {
+            d = this.atFloat(i) - m
+            acc += d * d
+            cnt += 1
+        }
+    }
+    if cnt < 2 { return 0.0 }
+    return acc / float(cnt - 1)
+}
+
+## Compute sample standard deviation (ddof = 1).
+##
+## @return Sample standard deviation.
+func Series.std() -> float {
+    return math.sqrt(this.variance())
+}
+
+## Compute an interpolated quantile q in [0.0, 1.0] over non-null values.
+##
+## @param q Quantile fraction between 0.0 and 1.0.
+## @return Interpolated quantile value.
+func Series.quantile(q: float) -> float {
+    if q < 0.0 || q > 1.0 { throw Error("quantile q must be in [0, 1]") }
+    vals = List<float>()
+    for i in range(this.nrows) {
+        if this.isValidAt(i) { vals.push(this.atFloat(i)) }
+    }
+    n = len(vals)
+    if n == 0 { return 0.0 / 0.0 }
+    if n == 1 { return vals[0] }
+    ord = dataArgsortFloat(vals, List<bool>(), true)
+    pos = q * float(n - 1)
+    lo = int(math.floor(pos))
+    hi = lo + 1
+    if hi >= n { hi = n - 1 }
+    frac = pos - float(lo)
+    return vals[ord[lo]] * (1.0 - frac) + vals[ord[hi]] * frac
+}
+
+## Compute the median (0.5 quantile) of non-null numeric elements.
+##
+## @return Median value.
+func Series.median() -> float {
+    return this.quantile(0.5)
+}
+
+## Compute a full summary statistics record (count, mean, std, quartiles, min, max, sum).
+##
+## @return SeriesStats record.
+func Series.describe() -> SeriesStats {
+    nulls = this.nullCount()
+    cnt = this.nrows - nulls
+    return SeriesStats(
+        cnt, nulls, this.mean(), this.std(), this.min(),
+        this.quantile(0.25), this.median(), this.quantile(0.75), this.max(), this.sum()
+    )
+}
+
+## Clamp numeric values to [lo, hi] while preserving nulls.
+##
+## @param lo Lower bound.
+## @param hi Upper bound.
+## @return Clipped float64 Series.
+func Series.clip(lo: float, hi: float) -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            if v < lo { v = lo }
+            if v > hi { v = hi }
+            fv[i] = v
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute elementwise absolute value while preserving nulls.
+##
+## @return Float64 Series of absolute values.
+func Series.abs() -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            if v < 0.0 { v = -v }
+            fv[i] = v
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Apply an affine transform a * x + b to each numeric element.
+##
+## @param factor Multiplicative scale factor.
+## @param offset Additive offset.
+## @return Transformed float64 Series.
+func Series.scale(factor: float, offset: float) -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    if this.allValid && this.dtype == DTYPE_FLOAT && n > 0 {
+        ps = c.listPtr(this.fvals)
+        pd = c.listPtr(fv)
+        for i in range(n) { pd.writeF64(i * 8, ps.readF64(i * 8) * factor + offset) }
+        return seriesFloat(this.name, fv)
+    }
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            fv[i] = this.atFloat(i) * factor + offset
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Assign 1-based ordinal or dense ranks to non-null entries (null entries remain null).
+##
+## @param ascending Rank smallest first when true, largest first when false.
+## @param dense Use consecutive dense ranks (1, 1, 2) when true, competition ranks (1, 1, 3) when false.
+## @return Float64 Series containing ranks.
+func Series.rank(ascending: bool, dense: bool) -> Series {
+    n = this.nrows
+    ord = this.argsort(ascending)
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    curRank = 0
+    seenValid = 0
+    prevVal = 0.0
+    hasPrev = false
+    for pos in range(n) {
+        idx = ord[pos]
+        if !this.isValidAt(idx) { continue }
+        v = this.atFloat(idx)
+        seenValid += 1
+        if !hasPrev {
+            curRank = 1
+            prevVal = v
+            hasPrev = true
+        } else if v != prevVal {
+            if dense { curRank += 1 } else { curRank = seenValid }
+            prevVal = v
+        }
+        fv[idx] = float(curRank)
+        nv[idx] = true
+    }
+    return Series(this.name + "_rank", DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute fractional percentile ranks in (0, 1] for non-null entries.
+##
+## @param ascending Rank smallest first when true, largest first when false.
+## @return Float64 Series of percentile ranks.
+func Series.pctRank(ascending: bool) -> Series {
+    r = this.rank(ascending, false)
+    nValid = this.nrows - this.nullCount()
+    if nValid <= 0 { return r }
+    return r.scale(1.0 / float(nValid), 0.0).rename(this.name + "_pct_rank")
+}
+
+## Standardize numeric values into z-scores using (x - mean) / std.
+##
+## @return Standardized float64 Series.
+func Series.zscore() -> Series {
+    st = this.describe()
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            if st.std > 0.0 { fv[i] = (this.atFloat(i) - st.mean) / st.std }
+            else { fv[i] = 0.0 }
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Normalize numeric values into the [0, 1] interval via min-max scaling.
+##
+## @return Scaled float64 Series.
+func Series.minMaxScale() -> Series {
+    st = this.describe()
+    span = st.max - st.min
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            if span > 0.0 { fv[i] = (this.atFloat(i) - st.min) / span }
+            else { fv[i] = 0.0 }
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute sample skewness of non-null numeric entries.
+##
+## @return Sample skewness (0.0 when fewer than 3 valid values or zero variance).
+func Series.skew() -> float {
+    st = this.describe()
+    if st.count < 3 || st.std == 0.0 { return 0.0 }
+    acc = 0.0
+    for i in range(this.nrows) {
+        if this.isValidAt(i) {
+            z = (this.atFloat(i) - st.mean) / st.std
+            acc += z * z * z
+        }
+    }
+    nf = float(st.count)
+    return (nf / ((nf - 1.0) * (nf - 2.0))) * acc
+}
+
+## Compute excess kurtosis (Fisher definition) of non-null numeric entries.
+##
+## @return Sample excess kurtosis (0.0 when fewer than 4 valid values or zero variance).
+func Series.kurtosis() -> float {
+    st = this.describe()
+    if st.count < 4 || st.std == 0.0 { return 0.0 }
+    acc = 0.0
+    for i in range(this.nrows) {
+        if this.isValidAt(i) {
+            z = (this.atFloat(i) - st.mean) / st.std
+            z2 = z * z
+            acc += z2 * z2
+        }
+    }
+    nf = float(st.count)
+    term1 = (nf * (nf + 1.0)) / ((nf - 1.0) * (nf - 2.0) * (nf - 3.0))
+    term2 = (3.0 * (nf - 1.0) * (nf - 1.0)) / ((nf - 2.0) * (nf - 3.0))
+    return term1 * acc - term2
+}
+
+## Bin numeric values into discrete intervals defined by ascending bin edges.
+##
+## @param edges Sorted bin boundary values of length k + 1.
+## @param labels Optional bin labels of length k (auto-generated when empty).
+## @return Categorical string Series of bin assignments.
+func Series.cut(edges: List<float>, labels: List<str>) -> Series {
+    n = this.nrows
+    k = len(edges) - 1
+    if k <= 0 { throw Error("cut requires at least 2 edges") }
+    binLabels = labels
+    if len(binLabels) != k {
+        binLabels = List<str>()
+        for b in range(k) {
+            binLabels.push("[" + dataFormatFloat(edges[b], 4) + ", " + dataFormatFloat(edges[b + 1], 4) + "]")
+        }
+    }
+    sv = listFill(n, "")
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            for b in range(k) {
+                inBin = false
+                if b == 0 { inBin = v >= edges[b] && v <= edges[b + 1] }
+                else { inBin = v > edges[b] && v <= edges[b + 1] }
+                if inBin { sv[i] = binLabels[b]; nv[i] = true; break }
+            }
+        }
+    }
+    return Series(this.name + "_bin", DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+}
+
+## Bin numeric values into q equal-frequency quantile buckets.
+##
+## @param q Number of quantile buckets (>= 2).
+## @param labels Optional labels of length q (auto-generated as Q1..Qq when empty).
+## @return Categorical string Series of quantile bucket assignments.
+func Series.qcut(q: int, labels: List<str>) -> Series {
+    buckets = q
+    if buckets < 2 { buckets = 2 }
+    edges = listFill(buckets + 1, 0.0)
+    for b in range(buckets + 1) { edges[b] = this.quantile(float(b) / float(buckets)) }
+    qLabels = labels
+    if len(qLabels) != buckets {
+        qLabels = List<str>()
+        for b in range(buckets) { qLabels.push("Q" + str(b + 1)) }
+    }
+    return this.cut(edges, qLabels)
+}
+
+## Elementwise addition with another numeric Series (fluent chaining wrapper).
+##
+## @param other Right-hand numeric Series.
+## @return Sum float64 Series retaining this column's name.
+func Series.add(other: Series) -> Series { return seriesAdd(this, other, this.name) }
+
+## Elementwise subtraction with another numeric Series (fluent chaining wrapper).
+##
+## @param other Right-hand numeric Series.
+## @return Difference float64 Series retaining this column's name.
+func Series.sub(other: Series) -> Series { return seriesSub(this, other, this.name) }
+
+## Elementwise multiplication with another numeric Series (fluent chaining wrapper).
+##
+## @param other Right-hand numeric Series.
+## @return Product float64 Series retaining this column's name.
+func Series.mul(other: Series) -> Series { return seriesMul(this, other, this.name) }
+
+## Elementwise division by another numeric Series (fluent chaining wrapper).
+##
+## @param other Denominator numeric Series.
+## @return Quotient float64 Series retaining this column's name.
+func Series.div(other: Series) -> Series { return seriesDiv(this, other, this.name) }
+
+## Compute Pearson correlation coefficient against another numeric Series.
+##
+## @param other Comparison numeric Series.
+## @return Pearson r in [-1, 1].
+func Series.corr(other: Series) -> float { return seriesCorr(this, other) }
+
+## Add a constant scalar offset to every valid numeric entry.
+##
+## @param v Scalar offset to add.
+## @return Shifted float64 Series.
+func Series.addScalar(v: float) -> Series { return this.scale(1.0, v) }
+
+## Subtract a constant scalar from every valid numeric entry.
+##
+## @param v Scalar to subtract.
+## @return Shifted float64 Series.
+func Series.subScalar(v: float) -> Series { return this.scale(1.0, 0.0 - v) }
+
+## Multiply every valid numeric entry by a scalar factor.
+##
+## @param v Scalar multiplier.
+## @return Scaled float64 Series.
+func Series.mulScalar(v: float) -> Series { return this.scale(v, 0.0) }
+
+## Divide every valid numeric entry by a scalar divisor (zero yields all nulls).
+##
+## @param v Scalar divisor.
+## @return Scaled float64 Series.
+func Series.divScalar(v: float) -> Series {
+    if v == 0.0 {
+        return Series(this.name, DTYPE_FLOAT, listFill(this.nrows, 0.0), List<int>(), List<str>(), List<bool>(), listFill(this.nrows, false))
+    }
+    return this.scale(1.0 / v, 0.0)
+}
+
+## Raise every valid numeric entry to power exp.
+##
+## @param exp Exponent value.
+## @return Float64 Series of pow(x, exp).
+func Series.pow(exp: float) -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) { fv[i] = math.pow(this.atFloat(i), exp); nv[i] = true }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute elementwise square root for non-negative valid numeric entries (negative yields null).
+##
+## @return Float64 Series of sqrt(x).
+func Series.sqrt() -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            if v >= 0.0 { fv[i] = math.sqrt(v); nv[i] = true }
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute natural logarithm for positive valid numeric entries (non-positive yields null).
+##
+## @return Float64 Series of ln(x).
+func Series.log() -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            if v > 0.0 { fv[i] = math.log(v); nv[i] = true }
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Round valid numeric entries to the specified number of decimal places.
+##
+## @param decimals Decimal places (0 rounds to nearest integer float).
+## @return Rounded float64 Series.
+func Series.round(decimals: int) -> Series {
+    scale = 1.0
+    for _ in range(decimals) { scale *= 10.0 }
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            fv[i] = math.round(this.atFloat(i) * scale) / scale
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Return boolean mask where valid numeric values are strictly greater than v.
+##
+## @param v Threshold value.
+## @return Boolean mask list.
+func Series.gt(v: float) -> List<bool> {
+    n = this.nrows
+    out = listFill(n, false)
+    for i in range(n) { if this.isValidAt(i) && this.atFloat(i) > v { out[i] = true } }
+    return out
+}
+
+## Return boolean mask where valid numeric values are greater than or equal to v.
+##
+## @param v Threshold value.
+## @return Boolean mask list.
+func Series.ge(v: float) -> List<bool> {
+    n = this.nrows
+    out = listFill(n, false)
+    for i in range(n) { if this.isValidAt(i) && this.atFloat(i) >= v { out[i] = true } }
+    return out
+}
+
+## Return boolean mask where valid numeric values are strictly less than v.
+##
+## @param v Threshold value.
+## @return Boolean mask list.
+func Series.lt(v: float) -> List<bool> {
+    n = this.nrows
+    out = listFill(n, false)
+    for i in range(n) { if this.isValidAt(i) && this.atFloat(i) < v { out[i] = true } }
+    return out
+}
+
+## Return boolean mask where valid numeric values are less than or equal to v.
+##
+## @param v Threshold value.
+## @return Boolean mask list.
+func Series.le(v: float) -> List<bool> {
+    n = this.nrows
+    out = listFill(n, false)
+    for i in range(n) { if this.isValidAt(i) && this.atFloat(i) <= v { out[i] = true } }
+    return out
+}
+
+## Return boolean mask where valid numeric values equal v.
+##
+## @param v Target value.
+## @return Boolean mask list.
+func Series.eqFloat(v: float) -> List<bool> {
+    n = this.nrows
+    out = listFill(n, false)
+    for i in range(n) { if this.isValidAt(i) && this.atFloat(i) == v { out[i] = true } }
+    return out
+}
+
+## Return boolean mask where valid string representations equal target.
+##
+## @param target Target string.
+## @return Boolean mask list.
+func Series.eqStr(target: str) -> List<bool> {
+    n = this.nrows
+    out = listFill(n, false)
+    for i in range(n) { if this.isValidAt(i) && this.atStr(i) == target { out[i] = true } }
+    return out
+}
+
+## Return boolean mask where valid numeric values fall within [lo, hi] inclusive.
+##
+## @param lo Inclusive lower bound.
+## @param hi Inclusive upper bound.
+## @return Boolean mask list.
+func Series.between(lo: float, hi: float) -> List<bool> {
+    n = this.nrows
+    out = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            x = this.atFloat(i)
+            if x >= lo && x <= hi { out[i] = true }
+        }
+    }
+    return out
+}
+
+## Transform every valid numeric entry with a user closure while preserving nulls.
+##
+## @param fn Transformation closure taking float and returning float.
+## @return Transformed float64 Series.
+func Series.mapFloat(fn: (float) -> float) -> Series {
+    n = this.nrows
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) { fv[i] = fn(this.atFloat(i)); nv[i] = true }
+    }
+    return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Filter Series entries using a numeric predicate closure.
+##
+## @param pred Predicate closure taking float and returning bool.
+## @return Filtered Series containing only matching non-null entries.
+func Series.filterFloat(pred: (float) -> bool) -> Series {
+    n = this.nrows
+    mask = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) && pred(this.atFloat(i)) { mask[i] = true }
+    }
+    return this.filterMask(mask)
+}
+
+## Return true if any valid entry is truthy.
+##
+## @return True when at least one valid entry evaluates true.
+func Series.any() -> bool {
+    for i in range(this.nrows) {
+        if this.isValidAt(i) && this.atBool(i) { return true }
+    }
+    return false
+}
+
+## Return true if every valid entry is truthy (and at least one valid entry exists).
+##
+## @return True when all valid entries evaluate true.
+func Series.all() -> bool {
+    seen = false
+    for i in range(this.nrows) {
+        if this.isValidAt(i) {
+            seen = true
+            if !this.atBool(i) { return false }
+        }
+    }
+    return seen
+}
+
+## Return the zero-based row index of the first maximum valid numeric value (-1 if none).
+##
+## @return Index of maximum value or -1.
+func Series.argmax() -> int {
+    bestIdx = -1
+    bestVal = 0.0
+    for i in range(this.nrows) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            if bestIdx < 0 || v > bestVal { bestVal = v; bestIdx = i }
+        }
+    }
+    return bestIdx
+}
+
+## Return the zero-based row index of the first minimum valid numeric value (-1 if none).
+##
+## @return Index of minimum value or -1.
+func Series.argmin() -> int {
+    bestIdx = -1
+    bestVal = 0.0
+    for i in range(this.nrows) {
+        if this.isValidAt(i) {
+            v = this.atFloat(i)
+            if bestIdx < 0 || v < bestVal { bestVal = v; bestIdx = i }
+        }
+    }
+    return bestIdx
+}
+
+## Elementwise addition of two numeric Series with null propagation.
+##
+## @param a Left operand Series.
+## @param b Right operand Series.
+## @param outName Name for the resulting Series.
+## @return Sum float64 Series.
+func seriesAdd(a: Series, b: Series, outName: str) -> Series {
+    n = a.len()
+    if b.len() != n { throw Error("Series length mismatch") }
+    fv = listFill(n, 0.0)
+    if a.allValid && b.allValid && a.dtype == DTYPE_FLOAT && b.dtype == DTYPE_FLOAT && n > 0 {
+        pa = c.listPtr(a.fvals)
+        pb = c.listPtr(b.fvals)
+        pd = c.listPtr(fv)
+        for i in range(n) { pd.writeF64(i * 8, pa.readF64(i * 8) + pb.readF64(i * 8)) }
+        return seriesFloat(outName, fv)
+    }
+    nv = listFill(n, false)
+    for i in range(n) {
+        if a.isValidAt(i) && b.isValidAt(i) { fv[i] = a.atFloat(i) + b.atFloat(i); nv[i] = true }
+    }
+    return Series(outName, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Elementwise subtraction (a - b) of two numeric Series with null propagation.
+##
+## @param a Left operand Series.
+## @param b Right operand Series.
+## @param outName Name for the resulting Series.
+## @return Difference float64 Series.
+func seriesSub(a: Series, b: Series, outName: str) -> Series {
+    n = a.len()
+    if b.len() != n { throw Error("Series length mismatch") }
+    fv = listFill(n, 0.0)
+    if a.allValid && b.allValid && a.dtype == DTYPE_FLOAT && b.dtype == DTYPE_FLOAT && n > 0 {
+        pa = c.listPtr(a.fvals)
+        pb = c.listPtr(b.fvals)
+        pd = c.listPtr(fv)
+        for i in range(n) { pd.writeF64(i * 8, pa.readF64(i * 8) - pb.readF64(i * 8)) }
+        return seriesFloat(outName, fv)
+    }
+    nv = listFill(n, false)
+    for i in range(n) {
+        if a.isValidAt(i) && b.isValidAt(i) { fv[i] = a.atFloat(i) - b.atFloat(i); nv[i] = true }
+    }
+    return Series(outName, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Elementwise multiplication of two numeric Series with null propagation.
+##
+## @param a Left operand Series.
+## @param b Right operand Series.
+## @param outName Name for the resulting Series.
+## @return Product float64 Series.
+func seriesMul(a: Series, b: Series, outName: str) -> Series {
+    n = a.len()
+    if b.len() != n { throw Error("Series length mismatch") }
+    fv = listFill(n, 0.0)
+    if a.allValid && b.allValid && a.dtype == DTYPE_FLOAT && b.dtype == DTYPE_FLOAT && n > 0 {
+        pa = c.listPtr(a.fvals)
+        pb = c.listPtr(b.fvals)
+        pd = c.listPtr(fv)
+        for i in range(n) { pd.writeF64(i * 8, pa.readF64(i * 8) * pb.readF64(i * 8)) }
+        return seriesFloat(outName, fv)
+    }
+    nv = listFill(n, false)
+    for i in range(n) {
+        if a.isValidAt(i) && b.isValidAt(i) { fv[i] = a.atFloat(i) * b.atFloat(i); nv[i] = true }
+    }
+    return Series(outName, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Elementwise division (a / b) of two numeric Series (division by zero yields null).
+##
+## @param a Numerator Series.
+## @param b Denominator Series.
+## @param outName Name for the resulting Series.
+## @return Quotient float64 Series.
+func seriesDiv(a: Series, b: Series, outName: str) -> Series {
+    n = a.len()
+    if b.len() != n { throw Error("Series length mismatch") }
+    fv = listFill(n, 0.0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if a.isValidAt(i) && b.isValidAt(i) {
+            denom = b.atFloat(i)
+            if denom != 0.0 { fv[i] = a.atFloat(i) / denom; nv[i] = true }
+        }
+    }
+    return Series(outName, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
+}
+
+## Compute Pearson correlation coefficient between two numeric Series.
+##
+## @param a First numeric Series.
+## @param b Second numeric Series.
+## @return Pearson r in [-1, 1] (0.0 when degenerate).
+func seriesCorr(a: Series, b: Series) -> float {
+    n = a.len()
+    if b.len() != n { throw Error("Series length mismatch") }
+    cnt = 0
+    sa = 0.0
+    sb = 0.0
+    for i in range(n) {
+        if a.isValidAt(i) && b.isValidAt(i) {
+            sa += a.atFloat(i)
+            sb += b.atFloat(i)
+            cnt += 1
+        }
+    }
+    if cnt < 2 { return 0.0 }
+    ma = sa / float(cnt)
+    mb = sb / float(cnt)
+    num = 0.0
+    da2 = 0.0
+    db2 = 0.0
+    for i in range(n) {
+        if a.isValidAt(i) && b.isValidAt(i) {
+            xa = a.atFloat(i) - ma
+            xb = b.atFloat(i) - mb
+            num += xa * xb
+            da2 += xa * xa
+            db2 += xb * xb
+        }
+    }
+    denom = math.sqrt(da2 * db2)
+    if denom == 0.0 { return 0.0 }
+    return num / denom
+}

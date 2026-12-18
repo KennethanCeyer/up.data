@@ -1,0 +1,124 @@
+# Strict unit tests for all 7 relational join modes (inner, left, right, full outer, semi, anti, cross), multi-key joins, duplicates, and NULL != NULL
+
+import {
+    DTYPE_INT, DataFrame, dfJoinMulti,
+    seriesDateFromIso, seriesFloat, seriesInt, seriesNullableInt, seriesNullableStr, seriesStr
+} from src.mod
+
+func approx(a: float, b: float, tol: float) -> bool {
+    d = a - b
+    if d < 0.0 { d = -d }
+    return d <= tol
+}
+
+test "all 7 join modes on multi-key DataFrames with 1:N, M:N duplicates, and SQL NULL != NULL semantics" {
+    # Keys: (k1, k2)
+    # Left rows:
+    #   0: (1, "a") -> lv=10  (matches right rows 0, 1 -> 1:2)
+    #   1: (1, "a") -> lv=20  (matches right rows 0, 1 -> 2:2 Cartesian = 4 total rows for (1,"a"))
+    #   2: (2, "b") -> lv=30  (unmatched left)
+    #   3: (null, "a") -> lv=40 (null key -> NEVER matches right row 2 (null, "a")!)
+    #   4: (3, "한국") -> lv=50 (UTF-8 key match -> right row 3)
+    left = DataFrame([
+        seriesNullableInt("k1", [1, 1, 2, 0, 3], [true, true, true, false, true]),
+        seriesStr("k2", ["a", "a", "b", "a", "한국"]),
+        seriesFloat("lv", [10.0, 20.0, 30.0, 40.0, 50.0])
+    ])
+    right = DataFrame([
+        seriesNullableInt("k1", [1, 1, 0, 3, 9], [true, true, false, true, true]),
+        seriesStr("k2", ["a", "a", "a", "한국", "z"]),
+        seriesFloat("rv", [100.0, 200.0, 300.0, 400.0, 500.0])
+    ])
+
+    # 1. INNER: 4 rows for (1,"a") + 1 row for (3,"한국") = 5 rows
+    jInner = left.joinMulti(right, ["k1", "k2"], "inner")
+    assertEq(jInner.nrows(), 5)
+    assertEq(jInner.col("k1").dtype, DTYPE_INT)
+    assert(approx(jInner.col("lv").sum(), 10.0 + 10.0 + 20.0 + 20.0 + 50.0, 0.001))
+    assert(approx(jInner.col("rv").sum(), 100.0 + 200.0 + 100.0 + 200.0 + 400.0, 0.001))
+
+    # 2. LEFT: 5 matched + 2 unmatched left ((2,"b") and (null,"a")) = 7 rows
+    jLeft = left.joinMulti(right, ["k1", "k2"], "left")
+    assertEq(jLeft.nrows(), 7)
+    assertEq(jLeft.col("rv").nullCount(), 2)
+    assert(approx(jLeft.col("lv").sum(), 10.0 + 10.0 + 20.0 + 20.0 + 30.0 + 40.0 + 50.0, 0.001))
+
+    # 3. RIGHT: 5 matched + 2 unmatched right ((null,"a") and (9,"z")) = 7 rows
+    jRight = left.joinMulti(right, ["k1", "k2"], "right")
+    assertEq(jRight.nrows(), 7)
+    assertEq(jRight.col("k1").dtype, DTYPE_INT)
+    assertEq(jRight.col("lv").nullCount(), 2)
+    assert(approx(jRight.col("rv").sum(), 100.0 + 200.0 + 100.0 + 200.0 + 400.0 + 300.0 + 500.0, 0.001))
+    # Unmatched right row (9,"z") coalesced k1 == 9 with int dtype preserved!
+    assertEq(jRight.col("k1").atInt(6), 9)
+    assertEq(jRight.col("k2").atStr(6), "z")
+    # Unmatched right row (null,"a") has null k1
+    assert(jRight.col("k1").isNull(5))
+
+    # 4. FULL OUTER (both "outer" and "full" aliases): 5 matched + 2 unmatched left + 2 unmatched right = 9 rows
+    jOuter = left.joinMulti(right, ["k1", "k2"], "outer")
+    jFull = left.joinMulti(right, ["k1", "k2"], "full")
+    assertEq(jOuter.nrows(), 9)
+    assertEq(jFull.nrows(), 9)
+    assertEq(jOuter.col("k1").dtype, DTYPE_INT)
+    assertEq(jOuter.col("lv").nullCount(), 2)
+    assertEq(jOuter.col("rv").nullCount(), 2)
+
+    # 5. SEMI: left rows with >= 1 match (rows 0, 1, 4 = 3 rows, left columns only!)
+    jSemi = left.joinMulti(right, ["k1", "k2"], "semi")
+    assertEq(jSemi.nrows(), 3)
+    assertEq(jSemi.ncols(), 3)
+    assert(approx(jSemi.col("lv").sum(), 80.0, 0.001))
+
+    # 6. ANTI: left rows with 0 matches (rows 2, 3 = 2 rows, including null key!)
+    jAnti = left.joinMulti(right, ["k1", "k2"], "anti")
+    assertEq(jAnti.nrows(), 2)
+    assertEq(jAnti.ncols(), 3)
+    assert(approx(jAnti.col("lv").sum(), 70.0, 0.001))
+
+    # 7. CROSS: 5 x 5 = 25 rows with _right suffix on colliding columns
+    jCross = left.joinMulti(right, List<str>(), "cross")
+    assertEq(jCross.nrows(), 25)
+    assert(jCross.hasCol("k1_right"))
+    assert(jCross.hasCol("k2_right"))
+}
+
+test "multi-key joinOnMulti with distinct key names, empty/single frames, and temporal key preservation" {
+    a = DataFrame([
+        seriesDateFromIso("dt", ["2025-01-01", "2025-01-02"]),
+        seriesStr("code", ["X", "Y"]),
+        seriesFloat("v", [1.0, 2.0])
+    ])
+    b = DataFrame([
+        seriesDateFromIso("d2", ["2025-01-02", "2025-01-03"]),
+        seriesStr("c2", ["Y", "Z"]),
+        seriesFloat("v", [20.0, 30.0])
+    ])
+
+    jm = a.joinOnMulti(b, ["dt", "code"], ["d2", "c2"], "full_outer")
+    assertEq(jm.nrows(), 3)
+    assert(jm.hasCol("v_right"))
+    assert(approx(jm.col("v").sum(), 3.0, 0.001))
+    assert(approx(jm.col("v_right").sum(), 50.0, 0.001))
+
+    # Single-key right/outer join preserves Date dtype on shared key
+    bSame = b.rename("d2", "dt").rename("c2", "code")
+    jDate = a.join(bSame, "dt", "outer")
+    assertEq(jDate.nrows(), 3)
+    assertEq(jDate.col("dt").atStr(0), "2025-01-01")
+    assertEq(jDate.col("dt").atStr(2), "2025-01-03")
+
+    # Empty DataFrame boundaries
+    emptyA = a.slice(0, 0)
+    assertEq(emptyA.joinMulti(bSame, ["dt", "code"], "inner").nrows(), 0)
+    assertEq(emptyA.joinMulti(bSame, ["dt", "code"], "left").nrows(), 0)
+    assertEq(emptyA.joinMulti(bSame, ["dt", "code"], "right").nrows(), 2)
+    assertEq(emptyA.joinMulti(bSame, ["dt", "code"], "outer").nrows(), 2)
+    assertEq(a.joinMulti(bSame.slice(0, 0), ["dt", "code"], "anti").nrows(), 2)
+    assertEq(dfJoinMulti(emptyA, bSame, List<str>(), List<str>(), "cross").nrows(), 0)
+
+    # Invalid join mode error guard
+    bad = false
+    try { _ = a.joinMulti(bSame, ["dt", "code"], "bogus") } catch e { bad = true }
+    assert(bad)
+}

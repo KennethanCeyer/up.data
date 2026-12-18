@@ -1,0 +1,281 @@
+# up.data: String & regex transformation methods for Series
+
+import regex
+import { DTYPE_INT, DTYPE_STR, Series } from series.core
+
+## Convert string values to lowercase while preserving nulls.
+##
+## @return Lowercased string Series.
+func Series.strLower() -> Series {
+    n = this.nrows
+    sv = listFill(n, "")
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            sv[i] = this.atStr(i).toLower()
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+}
+
+## Convert string values to uppercase while preserving nulls.
+##
+## @return Uppercased string Series.
+func Series.strUpper() -> Series {
+    n = this.nrows
+    sv = listFill(n, "")
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            sv[i] = this.atStr(i).toUpper()
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+}
+
+## Trim leading and trailing whitespace from string elements.
+##
+## @return Trimmed string Series.
+func Series.strTrim() -> Series {
+    n = this.nrows
+    sv = listFill(n, "")
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            sv[i] = this.atStr(i).trim()
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+}
+
+## Test whether each element contains a given substring.
+##
+## @param needle Substring to match.
+## @return Boolean mask list aligned with Series length.
+func Series.strContains(needle: str) -> List<bool> {
+    n = this.nrows
+    out = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) { out[i] = this.atStr(i).contains(needle) }
+    }
+    return out
+}
+
+## Replace all occurrences of oldSub with newSub across string entries.
+##
+## @param oldSub Substring to search for.
+## @param newSub Replacement substring.
+## @return Transformed string Series.
+func Series.strReplace(oldSub: str, newSub: str) -> Series {
+    n = this.nrows
+    sv = listFill(n, "")
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            sv[i] = this.atStr(i).replace(oldSub, newSub)
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+}
+
+## Return a boolean mask for entries starting with prefix.
+##
+## @param prefix Required prefix string.
+## @return Boolean match mask.
+func Series.strStartsWith(prefix: str) -> List<bool> {
+    n = this.nrows
+    out = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) && this.atStr(i).startsWith(prefix) { out[i] = true }
+    }
+    return out
+}
+
+## Return a boolean mask for entries ending with suffix.
+##
+## @param suffix Required suffix string.
+## @return Boolean match mask.
+func Series.strEndsWith(suffix: str) -> List<bool> {
+    n = this.nrows
+    out = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) && this.atStr(i).endsWith(suffix) { out[i] = true }
+    }
+    return out
+}
+
+## Compute byte length of each entry as a nullable integer Series.
+##
+## @return Integer Series of string lengths.
+func Series.strLen() -> Series {
+    n = this.nrows
+    iv = listFill(n, 0)
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            iv[i] = len(this.atStr(i))
+            nv[i] = true
+        }
+    }
+    return Series(this.name + "_len", DTYPE_INT, List<float>(), iv, List<str>(), List<bool>(), nv)
+}
+
+## Extract a substring slice of length count starting at byte offset start.
+##
+## @param start Zero-based start offset.
+## @param count Maximum bytes to extract.
+## @return Sliced string Series.
+func Series.strSlice(start: int, count: int) -> Series {
+    n = this.nrows
+    sv = listFill(n, "")
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            raw = this.atStr(i)
+            s0 = start
+            if s0 < 0 { s0 = 0 }
+            if s0 >= len(raw) || count <= 0 {
+                sv[i] = ""
+            } else {
+                takeLen = count
+                if s0 + takeLen > len(raw) { takeLen = len(raw) - s0 }
+                sb = StrBuf()
+                sb.append(raw.readN(s0, takeLen))
+                sv[i] = sb.str()
+            }
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+}
+
+## Test whether each string element matches a regular expression pattern.
+##
+## @param pattern Regular expression pattern.
+## @return Boolean match mask aligned with Series length.
+func Series.strRegexContains(pattern: str) -> List<bool> {
+    re = regex.compile(pattern)
+    if !re.isValid() { throw Error("Invalid regex pattern: " + pattern) }
+    n = this.nrows
+    out = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) && re.isMatch(this.atStr(i)) { out[i] = true }
+    }
+    return out
+}
+
+## Extract the first regex match from each string entry (non-matching entries become null).
+##
+## @param pattern Regular expression pattern.
+## @return Nullable string Series of extracted substrings.
+func Series.strExtract(pattern: str) -> Series {
+    re = regex.compile(pattern)
+    if !re.isValid() { throw Error("Invalid regex pattern: " + pattern) }
+    n = this.nrows
+    sv = listFill(n, "")
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            s = this.atStr(i)
+            if re.isMatch(s) {
+                sv[i] = re.find(s)
+                nv[i] = true
+            }
+        }
+    }
+    return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+}
+
+## Replace all matches of a regular expression pattern with replacement across string entries.
+##
+## @param pattern Regular expression pattern.
+## @param replacement Replacement string.
+## @return Transformed string Series preserving nulls.
+func Series.strReplaceRegex(pattern: str, replacement: str) -> Series {
+    re = regex.compile(pattern)
+    if !re.isValid() { throw Error("Invalid regex pattern: " + pattern) }
+    n = this.nrows
+    sv = listFill(n, "")
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            sv[i] = re.replaceAll(this.atStr(i), replacement)
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+}
+
+## Split every string entry on delimiter sep into a nested list of tokens (nulls yield empty lists).
+##
+## @param sep Delimiter string.
+## @return List of token lists aligned with Series length.
+func Series.strSplit(sep: str) -> List<List<str>> {
+    n = this.nrows
+    out = List<List<str>>()
+    for i in range(n) {
+        if this.isValidAt(i) {
+            out.push(this.atStr(i).split(sep))
+        } else {
+            out.push(List<str>())
+        }
+    }
+    return out
+}
+
+## Split every string entry on delimiter sep and extract token at zero-based index idx (null if out of range).
+##
+## @param sep Delimiter string.
+## @param idx Zero-based token index (supports negative index from end).
+## @return Nullable string Series of extracted tokens.
+func Series.strSplitGet(sep: str, idx: int) -> Series {
+    n = this.nrows
+    sv = listFill(n, "")
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            parts = this.atStr(i).split(sep)
+            p = idx
+            if p < 0 { p = len(parts) + p }
+            if p >= 0 && p < len(parts) {
+                sv[i] = parts[p]
+                nv[i] = true
+            }
+        }
+    }
+    return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+}
+
+## Transform every valid string entry with a user closure while preserving nulls.
+##
+## @param fn Transformation closure taking str and returning str.
+## @return Transformed string Series.
+func Series.mapStr(fn: (str) -> str) -> Series {
+    n = this.nrows
+    sv = listFill(n, "")
+    nv = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) {
+            sv[i] = fn(this.atStr(i))
+            nv[i] = true
+        }
+    }
+    return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
+}
+
+## Filter Series entries using a string predicate closure.
+##
+## @param pred Predicate closure taking str and returning bool.
+## @return Filtered Series containing only matching non-null entries.
+func Series.filterStr(pred: (str) -> bool) -> Series {
+    n = this.nrows
+    mask = listFill(n, false)
+    for i in range(n) {
+        if this.isValidAt(i) && pred(this.atStr(i)) { mask[i] = true }
+    }
+    return this.filterMask(mask)
+}

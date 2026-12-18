@@ -1,0 +1,147 @@
+# Strict tests for LazyFrame optimizer: Lazy==Eager equivalence, Projection/Predicate Pushdown telemetry, CSE, explainOpt, and streaming chunked I/O
+
+import file
+import {
+    DataFrame, readCsvChunked, readJsonlChunked,
+    scanArrowIpc, scanCsv, scanFrame, scanJsonl, scanParquet, scanUpdf,
+    seriesFloat, seriesInt, seriesStr,
+    writeArrowIpc, writeCsv, writeJsonl, writeParquet, writeUpdf
+} from src.mod
+
+func approx(a: float, b: float, tol: float) -> bool {
+    d = a - b
+    if d < 0.0 { d = -d }
+    return d <= tol
+}
+
+func assertDfEq(a: DataFrame, b: DataFrame) {
+    assertEq(a.nrows(), b.nrows())
+    assertEq(a.ncols(), b.ncols())
+    for c in range(a.ncols()) {
+        assertEq(a.cols[c].name, b.cols[c].name)
+        for r in range(a.nrows()) {
+            assertEq(a.cols[c].isValidAt(r), b.cols[c].isValidAt(r))
+            if a.cols[c].isValidAt(r) {
+                assertEq(a.cols[c].atStr(r), b.cols[c].atStr(r))
+            }
+        }
+    }
+}
+
+test "Lazy vs Eager equivalence (optimized ON vs OFF) + telemetry proving Projection Pushdown, Predicate Pushdown, and CSE" {
+    base = DataFrame([
+        seriesInt("id", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+        seriesStr("region", ["apac", "eu", "apac", "us", "eu", "apac", "us", "eu", "apac", "us"]),
+        seriesFloat("revenue", [50.0, 120.0, 260.0, 80.0, 310.0, 420.0, 15.0, 290.0, 500.0, 95.0]),
+        seriesFloat("cost", [20.0, 60.0, 100.0, 40.0, 120.0, 150.0, 5.0, 110.0, 200.0, 35.0]),
+        seriesStr("notes", ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10"]),
+        seriesInt("unused_flag", [0, 1, 0, 1, 0, 1, 0, 1, 0, 1])
+    ])
+
+    tmp = file.tempDir()
+    csvPath = tmp + "/updata_lazy_opt.csv"
+    jsonlPath = tmp + "/updata_lazy_opt.jsonl"
+    updfPath = tmp + "/updata_lazy_opt.updf"
+    pqPath = tmp + "/updata_lazy_opt.parquet"
+    arrPath = tmp + "/updata_lazy_opt.arrow"
+    writeCsv(csvPath, base)
+    writeJsonl(jsonlPath, base)
+    writeUpdf(updfPath, base)
+    writeParquet(pqPath, base, "snappy")
+    writeArrowIpc(arrPath, base)
+
+    # Eager reference pipeline
+    eager = base
+        .filterGt("revenue", 100.0)
+        .filterGt("revenue", 250.0)
+        .filterLt("revenue", 490.0)
+        .sortDesc("revenue")
+        .select(["region", "revenue"])
+
+    # Lazy CSV plan with intentional redundant filters & late filter after sort (tests Pushdown + CSE!)
+    lfCsv = scanCsv(csvPath)
+        .sortDesc("revenue")
+        .filterGt("revenue", 100.0)
+        .filterGt("revenue", 250.0)
+        .filterGt("revenue", 250.0)
+        .filterLt("revenue", 999.0)
+        .filterLt("revenue", 490.0)
+        .select(["id", "region", "revenue"])
+        .select(["region", "revenue"])
+
+    planRaw = lfCsv.explainOpt(false)
+    planOpt = lfCsv.explainOpt(true)
+    assert(planRaw.contains("UNOPTIMIZED PLAN"))
+    assert(planOpt.contains("OPTIMIZED PLAN"))
+    assert(planOpt.contains("PROJECTION_PUSHDOWN"))
+    assert(planOpt.contains("PREDICATE_PUSHDOWN"))
+    assert(planOpt.contains("CSE_ELIMINATED"))
+
+    resOpt = lfCsv.collectWithStats()
+    resUnopt = lfCsv.collectOpt(false)
+    assertDfEq(resOpt.df, eager)
+    assertDfEq(resUnopt, eager)
+
+    # Prove projection pushdown decoded strictly fewer columns (2 of 6)
+    assertEq(resOpt.stats.colsAvailable, 6)
+    assertEq(resOpt.stats.colsDecoded, 2)
+    # Prove predicate pushdown pruned rows at scan time (5 of 10 rows > 250 before < 490)
+    assertEq(resOpt.stats.rowsScanned, 10)
+    assert(resOpt.stats.rowsAfterScan < resOpt.stats.rowsScanned)
+    assertEq(resOpt.stats.rowsAfterScan, 5)
+    # Prove CSE eliminated duplicate/subsumed ops (filterGt 100, dup filterGt 250, weaker filterLt 999, earlier select)
+    assert(resOpt.stats.cseEliminated >= 3)
+    assert(resOpt.stats.predicatesPushed >= 1)
+
+    # Verify Parquet, Arrow IPC, UPDF, JSONL, and DataFrame scan equivalence + projection pushdown
+    resPq = scanParquet(pqPath).filterGt("revenue", 250.0).filterLt("revenue", 490.0).sortDesc("revenue").select(["region", "revenue"]).collectWithStats()
+    assertDfEq(resPq.df, eager)
+    assertEq(resPq.stats.colsDecoded, 2)
+    assertEq(resPq.stats.rowsAfterScan, 5)
+
+    resArr = scanArrowIpc(arrPath).filterGt("revenue", 250.0).filterLt("revenue", 490.0).sortDesc("revenue").select(["region", "revenue"]).collectWithStats()
+    assertDfEq(resArr.df, eager)
+    assertEq(resArr.stats.colsDecoded, 2)
+
+    resUpdf = scanUpdf(updfPath).filterGt("revenue", 250.0).filterLt("revenue", 490.0).sortDesc("revenue").select(["region", "revenue"]).collectWithStats()
+    assertDfEq(resUpdf.df, eager)
+    assertEq(resUpdf.stats.colsDecoded, 2)
+
+    resJsonl = scanJsonl(jsonlPath).filterGt("revenue", 250.0).filterLt("revenue", 490.0).sortDesc("revenue").select(["region", "revenue"]).collectWithStats()
+    assertDfEq(resJsonl.df, eager)
+    assertEq(resJsonl.stats.colsDecoded, 2)
+
+    resFrame = scanFrame(base).filterGt("revenue", 250.0).filterLt("revenue", 490.0).sortDesc("revenue").select(["region", "revenue"]).collectWithStats()
+    assertDfEq(resFrame.df, eager)
+    assertEq(resFrame.stats.colsDecoded, 2)
+
+    # CSE on consecutive identical assignExpr
+    lfExpr = scanFrame(base).assignExpr("net", "revenue - cost").assignExpr("net", "revenue - cost").filterGt("net", 150.0)
+    resExpr = lfExpr.collectWithStats()
+    assert(resExpr.stats.cseEliminated >= 1)
+    assertDfEq(resExpr.df, lfExpr.collectOpt(false))
+
+    # Streaming chunked CSV & JSONL readers
+    csvChunks = [0]
+    csvSum = [0.0]
+    totCsv = readCsvChunked(csvPath, 3, chunk => {
+        csvChunks[0] = csvChunks[0] + 1
+        csvSum[0] = csvSum[0] + chunk.col("revenue").sum()
+    })
+    assertEq(totCsv, 10)
+    assertEq(csvChunks[0], 4) # ceil(10 / 3) = 4 chunks
+    assert(approx(csvSum[0], base.col("revenue").sum(), 0.001))
+
+    jsonlChunks = [0]
+    totJsonl = readJsonlChunked(jsonlPath, 4, chunk => {
+        jsonlChunks[0] = jsonlChunks[0] + 1
+    })
+    assertEq(totJsonl, 10)
+    assertEq(jsonlChunks[0], 3) # ceil(10 / 4) = 3 chunks
+
+    _ = file.remove(csvPath)
+    _ = file.remove(jsonlPath)
+    _ = file.remove(updfPath)
+    _ = file.remove(pqPath)
+    _ = file.remove(arrPath)
+}

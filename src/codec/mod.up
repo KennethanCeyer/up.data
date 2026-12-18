@@ -1,0 +1,10 @@
+# up.data: Barrel re-export for all tabular I/O codecs (CSV SWAR/RFC 4180, JSON/JSONL/TOML/YAML/XLSX, UPDF, Parquet, Arrow IPC)
+
+import codec.schema
+import codec.csv_rfc4180
+import codec.csv_swar
+import codec.structured
+import codec.updf
+import codec.parquet_thrift
+import codec.parquet
+import codec.arrow

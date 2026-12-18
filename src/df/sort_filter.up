@@ -1,0 +1,976 @@
+# up.data: Parallel filtering, bucket+radix multi-key sorting, sampling, deduplication, and null-fill methods for DataFrame
+
+import c
+import math
+import {
+    DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
+    dataDictRanks, dataFloatBitsToSortKey, dataRadixSortPairsPtr, dataThreadCount, dtypeIsIntBacked,
+    seriesBool, seriesFloat, seriesInt, seriesStr
+} from series
+import { DataFrame, DataRow } from df.core
+import { dfAssignExpr, dfEval, dfQuery } from query
+
+## Worker helper counting rows matching a float comparison over [start, end).
+##
+## @param pf Source float64 pointer.
+## @param start Inclusive start row.
+## @param end Exclusive end row.
+## @param op Comparison mode: 1 for >, 2 for >=, 3 for <.
+## @param threshold Threshold value.
+## @return Number of matching rows in [start, end).
+func dfFilterFloatCountWorker(pf: Ptr, start: int, end: int, op: int, threshold: float) -> int {
+    cnt = 0
+    if op == 1 {
+        for i in range(start, end) { if pf.readF64(i * 8) > threshold { cnt += 1 } }
+    } else if op == 2 {
+        for i in range(start, end) { if pf.readF64(i * 8) >= threshold { cnt += 1 } }
+    } else {
+        for i in range(start, end) { if pf.readF64(i * 8) < threshold { cnt += 1 } }
+    }
+    return cnt
+}
+
+## Worker helper scattering matching row indices for a float comparison over [start, end).
+##
+## @param pf Source float64 pointer.
+## @param pOut Destination int64 row index pointer.
+## @param outOff Starting write offset in pOut (element index).
+## @param start Inclusive start row.
+## @param end Exclusive end row.
+## @param op Comparison mode: 1 for >, 2 for >=, 3 for <.
+## @param threshold Threshold value.
+## @return Number of indices written.
+func dfFilterFloatScatterWorker(pf: Ptr, pOut: Ptr, outOff: int, start: int, end: int, op: int, threshold: float) -> int {
+    pos = outOff
+    if op == 1 {
+        for i in range(start, end) {
+            if pf.readF64(i * 8) > threshold { pOut.writeI64(pos * 8, i); pos += 1 }
+        }
+    } else if op == 2 {
+        for i in range(start, end) {
+            if pf.readF64(i * 8) >= threshold { pOut.writeI64(pos * 8, i); pos += 1 }
+        }
+    } else {
+        for i in range(start, end) {
+            if pf.readF64(i * 8) < threshold { pOut.writeI64(pos * 8, i); pos += 1 }
+        }
+    }
+    return pos - outOff
+}
+
+## Worker helper radix-sorting a single bucket of row indices by a float64 secondary key.
+##
+## @param pPerm Row index array pointer (sorted in place over [start, end)).
+## @param pFvals Source float64 column pointer.
+## @param start Inclusive bucket start offset.
+## @param end Exclusive bucket end offset.
+## @param ascending Sort ascending when true, descending when false.
+## @return Number of rows sorted.
+func dfSortBucketFloatWorker(pPerm: Ptr, pFvals: Ptr, start: int, end: int, ascending: bool) -> int {
+    cnt = end - start
+    if cnt <= 1 { return cnt }
+    kMem = c.alloc(cnt * 8)
+    iMem = c.alloc(cnt * 8)
+    pk = kMem.ptr()
+    pi = iMem.ptr()
+    pSlice = pPerm.offset(start * 8)
+    for i in range(cnt) {
+        r = pSlice.readI64(i * 8)
+        pk.writeI64(i * 8, dataFloatBitsToSortKey(pFvals.readI64(r * 8), ascending))
+        pi.writeI64(i * 8, r)
+    }
+    dataRadixSortPairsPtr(pk, pi, cnt, pSlice)
+    return cnt
+}
+
+## Worker helper radix-sorting a single bucket of row indices by an int64 secondary key.
+##
+## @param pPerm Row index array pointer (sorted in place over [start, end)).
+## @param pIvals Source int64 column pointer.
+## @param start Inclusive bucket start offset.
+## @param end Exclusive bucket end offset.
+## @param ascending Sort ascending when true, descending when false.
+## @return Number of rows sorted.
+func dfSortBucketIntWorker(pPerm: Ptr, pIvals: Ptr, start: int, end: int, ascending: bool) -> int {
+    cnt = end - start
+    if cnt <= 1 { return cnt }
+    kMem = c.alloc(cnt * 8)
+    iMem = c.alloc(cnt * 8)
+    pk = kMem.ptr()
+    pi = iMem.ptr()
+    pSlice = pPerm.offset(start * 8)
+    if ascending {
+        for i in range(cnt) {
+            r = pSlice.readI64(i * 8)
+            pk.writeI64(i * 8, pIvals.readI64(r * 8))
+            pi.writeI64(i * 8, r)
+        }
+    } else {
+        for i in range(cnt) {
+            r = pSlice.readI64(i * 8)
+            pk.writeI64(i * 8, -1 - pIvals.readI64(r * 8))
+            pi.writeI64(i * 8, r)
+        }
+    }
+    dataRadixSortPairsPtr(pk, pi, cnt, pSlice)
+    return cnt
+}
+
+## Worker helper counting dictionary ranks over [start, end) for parallel bucket partitioning.
+##
+## @param pCodes Source dictionary codes pointer.
+## @param codeWidth Byte width of codes (1 or 4).
+## @param pRank Rank lookup pointer (code -> sorted rank).
+## @param pOutCnt Destination per-thread rank count pointer (u * 8 bytes).
+## @param start Inclusive start row.
+## @param end Exclusive end row.
+## @return Rows counted.
+func dfCountRanksWorker(pCodes: Ptr, codeWidth: int, pRank: Ptr, pOutCnt: Ptr, start: int, end: int) -> int {
+    if codeWidth == 1 {
+        for i in range(start, end) {
+            r = pRank.readI64(pCodes.readU8(i) * 8)
+            pOutCnt.writeI64(r * 8, pOutCnt.readI64(r * 8) + 1)
+        }
+    } else {
+        for i in range(start, end) {
+            r = pRank.readI64(pCodes.readI32(i * 4) * 8)
+            pOutCnt.writeI64(r * 8, pOutCnt.readI64(r * 8) + 1)
+        }
+    }
+    return end - start
+}
+
+## Worker helper scattering row indices into rank buckets over [start, end).
+##
+## @param pCodes Source dictionary codes pointer.
+## @param codeWidth Byte width of codes (1 or 4).
+## @param pRank Rank lookup pointer (code -> sorted rank).
+## @param pCurOff Mutable per-thread write cursor array (u * 8 bytes).
+## @param pPerm Destination row permutation array pointer.
+## @param start Inclusive start row.
+## @param end Exclusive end row.
+## @return Rows scattered.
+func dfScatterRanksWorker(pCodes: Ptr, codeWidth: int, pRank: Ptr, pCurOff: Ptr, pPerm: Ptr, start: int, end: int) -> int {
+    if codeWidth == 1 {
+        for i in range(start, end) {
+            r = pRank.readI64(pCodes.readU8(i) * 8)
+            pos = pCurOff.readI64(r * 8)
+            pCurOff.writeI64(r * 8, pos + 1)
+            pPerm.writeI64(pos * 8, i)
+        }
+    } else {
+        for i in range(start, end) {
+            r = pRank.readI64(pCodes.readI32(i * 4) * 8)
+            pos = pCurOff.readI64(r * 8)
+            pCurOff.writeI64(r * 8, pos + 1)
+            pPerm.writeI64(pos * 8, i)
+        }
+    }
+    return end - start
+}
+
+## Parallel bucket + radix 2-key sort fast path for dictionary primary key and dense numeric secondary key.
+##
+## @param df Input DataFrame.
+## @param k0 Dictionary-encoded primary key Series.
+## @param k1 Dense numeric secondary key Series.
+## @param asc0 Primary sort direction.
+## @param asc1 Secondary sort direction.
+## @return Sorted DataFrame.
+func dfSortByMultiDictFast(df: DataFrame, k0: Series, k1: Series, asc0: bool, asc1: bool) -> DataFrame {
+    n = df.nrows()
+    u = len(k0.dict)
+    ranks = dataDictRanks(k0.dict, asc0)
+    pRank = c.listPtr(ranks)
+    pCodes = c.bytesPtr(k0.codes)
+    permMem = c.alloc(n * 8)
+    pPerm = permMem.ptr()
+    bStartMem = c.alloc((u + 1) * 8)
+    pBStart = bStartMem.ptr()
+    w = dataThreadCount()
+    if w > 1 && n >= 131072 {
+        tCntMem = c.alloc(w * u * 8)
+        pTCnt = tCntMem.ptr()
+        pTCnt.fill(0, w * u * 8)
+        chunk = (n + w - 1) / w
+        starts = listFill(w, 0)
+        ends = listFill(w, 0)
+        cFlows = List<UpFlow<int>>()
+        nw = 0
+        r0 = 0
+        while r0 < n {
+            r1 = r0 + chunk
+            if r1 > n { r1 = n }
+            starts[nw] = r0
+            ends[nw] = r1
+            cFlows.push(up dfCountRanksWorker(pCodes, k0.codeWidth, pRank, pTCnt.offset(nw * u * 8), r0, r1))
+            nw += 1
+            r0 = r1
+        }
+        for ti in range(len(cFlows)) { _ = down cFlows[ti] }
+        acc = 0
+        for b in range(u) {
+            pBStart.writeI64(b * 8, acc)
+            for ti in range(nw) {
+                off = (ti * u + b) * 8
+                c0 = pTCnt.readI64(off)
+                pTCnt.writeI64(off, acc)
+                acc += c0
+            }
+        }
+        pBStart.writeI64(u * 8, acc)
+        sFlows = List<UpFlow<int>>()
+        for ti in range(nw) {
+            sFlows.push(up dfScatterRanksWorker(pCodes, k0.codeWidth, pRank, pTCnt.offset(ti * u * 8), pPerm, starts[ti], ends[ti]))
+        }
+        for ti in range(len(sFlows)) { _ = down sFlows[ti] }
+    } else {
+        cntMem = c.alloc(u * 8)
+        pCnt = cntMem.ptr()
+        pCnt.fill(0, u * 8)
+        _ = dfCountRanksWorker(pCodes, k0.codeWidth, pRank, pCnt, 0, n)
+        acc = 0
+        for b in range(u) {
+            pBStart.writeI64(b * 8, acc)
+            c0 = pCnt.readI64(b * 8)
+            pCnt.writeI64(b * 8, acc)
+            acc += c0
+        }
+        pBStart.writeI64(u * 8, acc)
+        _ = dfScatterRanksWorker(pCodes, k0.codeWidth, pRank, pCnt, pPerm, 0, n)
+    }
+
+    if k1.dtype == DTYPE_FLOAT {
+        pFvals = c.listPtr(k1.fvals)
+        if w > 1 && u > 1 && n >= 16384 {
+            flows = List<UpFlow<int>>()
+            for b in range(u) {
+                bs = pBStart.readI64(b * 8)
+                be = pBStart.readI64((b + 1) * 8)
+                if be - bs > 1 { flows.push(up dfSortBucketFloatWorker(pPerm, pFvals, bs, be, asc1)) }
+            }
+            for fi in range(len(flows)) { _ = down flows[fi] }
+        } else {
+            for b in range(u) {
+                bs = pBStart.readI64(b * 8)
+                be = pBStart.readI64((b + 1) * 8)
+                if be - bs > 1 { _ = dfSortBucketFloatWorker(pPerm, pFvals, bs, be, asc1) }
+            }
+        }
+    } else {
+        pIvals = c.listPtr(k1.ivals)
+        if w > 1 && u > 1 && n >= 16384 {
+            flows = List<UpFlow<int>>()
+            for b in range(u) {
+                bs = pBStart.readI64(b * 8)
+                be = pBStart.readI64((b + 1) * 8)
+                if be - bs > 1 { flows.push(up dfSortBucketIntWorker(pPerm, pIvals, bs, be, asc1)) }
+            }
+            for fi in range(len(flows)) { _ = down flows[fi] }
+        } else {
+            for b in range(u) {
+                bs = pBStart.readI64(b * 8)
+                be = pBStart.readI64((b + 1) * 8)
+                if be - bs > 1 { _ = dfSortBucketIntWorker(pPerm, pIvals, bs, be, asc1) }
+            }
+        }
+    }
+    return df.takePtr(pPerm, n, true)
+}
+
+## Keep only rows where mask[i] is true.
+##
+## @param mask Boolean row filter mask.
+## @return Filtered DataFrame.
+func DataFrame.filterMask(mask: List<bool>) -> DataFrame {
+    if len(mask) != this.nrows() { throw Error("Row mask length mismatch") }
+    n = len(mask)
+    if n == 0 { return this.slice(0, 0) }
+    pMask = c.listPtr(mask)
+    idxMem = c.alloc(n * 8)
+    pIdx = idxMem.ptr()
+    cnt = 0
+    for i in range(n) {
+        if pMask.readI64(i * 8) != 0 {
+            pIdx.writeI64(cnt * 8, i)
+            cnt += 1
+        }
+    }
+    return this.takePtr(pIdx, cnt, true)
+}
+
+## Internal helper executing parallel float comparisons (1: >, 2: >=, 3: <).
+##
+## @param colName Target numeric column name.
+## @param op Comparison mode (1: >, 2: >=, 3: <).
+## @param threshold Bound value.
+## @return Filtered DataFrame.
+func DataFrame.filterFloatOp(colName: str, op: int, threshold: float) -> DataFrame {
+    col = this.col(colName)
+    n = col.len()
+    if n == 0 { return this.slice(0, 0) }
+    if col.dtype == DTYPE_FLOAT && col.allValid {
+        pf = c.listPtr(col.fvals)
+        w = dataThreadCount()
+        if w > 1 && n >= 131072 {
+            chunk = (n + w - 1) / w
+            cFlows = List<UpFlow<int>>()
+            starts = List<int>()
+            ends = List<int>()
+            r0 = 0
+            while r0 < n {
+                r1 = r0 + chunk
+                if r1 > n { r1 = n }
+                starts.push(r0)
+                ends.push(r1)
+                cFlows.push(up dfFilterFloatCountWorker(pf, r0, r1, op, threshold))
+                r0 = r1
+            }
+            nb = len(cFlows)
+            offs = listFill(nb, 0)
+            total = 0
+            for b in range(len(cFlows)) { offs[b] = total; total += down cFlows[b] }
+            if total == 0 { return this.slice(0, 0) }
+            idxMem = c.alloc(total * 8)
+            pIdx = idxMem.ptr()
+            sFlows = List<UpFlow<int>>()
+            for b in range(nb) {
+                sFlows.push(up dfFilterFloatScatterWorker(pf, pIdx, offs[b], starts[b], ends[b], op, threshold))
+            }
+            for b in range(len(sFlows)) { _ = down sFlows[b] }
+            return this.takePtr(pIdx, total, true)
+        }
+        idxMem = c.alloc(n * 8)
+        pIdx = idxMem.ptr()
+        cnt = dfFilterFloatScatterWorker(pf, pIdx, 0, 0, n, op, threshold)
+        return this.takePtr(pIdx, cnt, true)
+    }
+    idxMem = c.alloc(n * 8)
+    pIdx = idxMem.ptr()
+    cnt = 0
+    for i in range(n) {
+        if col.isValidAt(i) {
+            v = col.atFloat(i)
+            hit = false
+            if op == 1 { hit = v > threshold }
+            else if op == 2 { hit = v >= threshold }
+            else { hit = v < threshold }
+            if hit { pIdx.writeI64(cnt * 8, i); cnt += 1 }
+        }
+    }
+    return this.takePtr(pIdx, cnt, true)
+}
+
+## Filter rows where numeric column colName > threshold.
+##
+## @param colName Target numeric column name.
+## @param threshold Strict lower bound.
+## @return Filtered DataFrame.
+func DataFrame.filterGt(colName: str, threshold: float) -> DataFrame { return this.filterFloatOp(colName, 1, threshold) }
+
+## Filter rows where numeric column colName >= threshold.
+##
+## @param colName Target numeric column name.
+## @param threshold Inclusive lower bound.
+## @return Filtered DataFrame.
+func DataFrame.filterGe(colName: str, threshold: float) -> DataFrame { return this.filterFloatOp(colName, 2, threshold) }
+
+## Filter rows where numeric column colName < threshold.
+##
+## @param colName Target numeric column name.
+## @param threshold Strict upper bound.
+## @return Filtered DataFrame.
+func DataFrame.filterLt(colName: str, threshold: float) -> DataFrame { return this.filterFloatOp(colName, 3, threshold) }
+
+## Filter rows where numeric column colName <= threshold.
+##
+## @param colName Target numeric column name.
+## @param threshold Inclusive upper bound.
+## @return Filtered DataFrame.
+func DataFrame.filterLe(colName: str, threshold: float) -> DataFrame { return this.filterMask(this.col(colName).le(threshold)) }
+
+## Filter rows where numeric column colName == value.
+##
+## @param colName Target numeric column name.
+## @param value Target numeric value.
+## @return Filtered DataFrame.
+func DataFrame.filterEq(colName: str, value: float) -> DataFrame { return this.filterMask(this.col(colName).eqFloat(value)) }
+
+## Filter rows where numeric column colName != value (and non-null).
+##
+## @param colName Target numeric column name.
+## @param value Excluded numeric value.
+## @return Filtered DataFrame.
+func DataFrame.filterNe(colName: str, value: float) -> DataFrame {
+    col = this.col(colName)
+    n = col.len()
+    mask = listFill(n, false)
+    for i in range(n) {
+        if col.isValidAt(i) && col.atFloat(i) != value { mask[i] = true }
+    }
+    return this.filterMask(mask)
+}
+
+## Filter rows where column colName equals a given string value.
+##
+## @param colName Target column name.
+## @param value Exact string value to match.
+## @return Filtered DataFrame.
+func DataFrame.filterEqStr(colName: str, value: str) -> DataFrame {
+    col = this.col(colName)
+    n = col.len()
+    if n == 0 { return this.slice(0, 0) }
+    idxMem = c.alloc(n * 8)
+    pIdx = idxMem.ptr()
+    cnt = 0
+    if col.dtype == DTYPE_STR && col.isDict {
+        targetCode = -1
+        for d in range(len(col.dict)) {
+            if col.dict[d] == value { targetCode = d; break }
+        }
+        if targetCode < 0 { return this.slice(0, 0) }
+        pc = c.bytesPtr(col.codes)
+        for i in range(n) {
+            if col.isValidAt(i) {
+                cd = 0
+                if col.codeWidth == 1 { cd = pc.readU8(i) } else { cd = pc.readI32(i * 4) }
+                if cd == targetCode { pIdx.writeI64(cnt * 8, i); cnt += 1 }
+            }
+        }
+        return this.takePtr(pIdx, cnt, true)
+    }
+    for i in range(n) {
+        if col.isValidAt(i) && col.atStr(i) == value {
+            pIdx.writeI64(cnt * 8, i)
+            cnt += 1
+        }
+    }
+    return this.takePtr(pIdx, cnt, true)
+}
+
+## Filter rows where column colName does not equal a given string value.
+##
+## @param colName Target column name.
+## @param value Excluded string value.
+## @return Filtered DataFrame.
+func DataFrame.filterNeStr(colName: str, value: str) -> DataFrame {
+    col = this.col(colName)
+    n = col.len()
+    mask = listFill(n, false)
+    for i in range(n) {
+        if col.isValidAt(i) && col.atStr(i) != value { mask[i] = true }
+    }
+    return this.filterMask(mask)
+}
+
+## Filter rows where numeric column colName lies in the inclusive range [lo, hi].
+##
+## @param colName Target numeric column name.
+## @param lo Inclusive lower bound.
+## @param hi Inclusive upper bound.
+## @return Filtered DataFrame.
+func DataFrame.filterBetween(colName: str, lo: float, hi: float) -> DataFrame {
+    col = this.col(colName)
+    n = col.len()
+    if n == 0 { return this.slice(0, 0) }
+    idxMem = c.alloc(n * 8)
+    pIdx = idxMem.ptr()
+    cnt = 0
+    if col.dtype == DTYPE_FLOAT && col.allValid {
+        pf = c.listPtr(col.fvals)
+        for i in range(n) {
+            v = pf.readF64(i * 8)
+            if v >= lo && v <= hi { pIdx.writeI64(cnt * 8, i); cnt += 1 }
+        }
+        return this.takePtr(pIdx, cnt, true)
+    }
+    for i in range(n) {
+        if col.isValidAt(i) {
+            v = col.atFloat(i)
+            if v >= lo && v <= hi { pIdx.writeI64(cnt * 8, i); cnt += 1 }
+        }
+    }
+    return this.takePtr(pIdx, cnt, true)
+}
+
+## Filter rows where column colName matches any string in values.
+##
+## @param colName Target column name.
+## @param values Allowed string values.
+## @return Filtered DataFrame.
+func DataFrame.filterIsIn(colName: str, values: List<str>) -> DataFrame { return this.filterMask(this.col(colName).isin(values)) }
+
+## Filter rows where column colName is null.
+##
+## @param colName Target column name.
+## @return Filtered DataFrame containing rows with null in colName.
+func DataFrame.filterNull(colName: str) -> DataFrame { return this.filterMask(this.col(colName).isna()) }
+
+## Filter rows where column colName is not null.
+##
+## @param colName Target column name.
+## @return Filtered DataFrame containing rows with valid values in colName.
+func DataFrame.filterNotNull(colName: str) -> DataFrame { return this.filterMask(this.col(colName).notna()) }
+
+## Filter rows where string column colName contains substring needle.
+##
+## @param colName Target string column name.
+## @param needle Substring to match.
+## @return Filtered DataFrame.
+func DataFrame.filterContains(colName: str, needle: str) -> DataFrame { return this.filterMask(this.col(colName).strContains(needle)) }
+
+## Filter rows where string column colName starts with prefix.
+##
+## @param colName Target string column name.
+## @param prefix Required prefix.
+## @return Filtered DataFrame.
+func DataFrame.filterStartsWith(colName: str, prefix: str) -> DataFrame { return this.filterMask(this.col(colName).strStartsWith(prefix)) }
+
+## Filter rows where string column colName ends with suffix.
+##
+## @param colName Target string column name.
+## @param suffix Required suffix.
+## @return Filtered DataFrame.
+func DataFrame.filterEndsWith(colName: str, suffix: str) -> DataFrame { return this.filterMask(this.col(colName).strEndsWith(suffix)) }
+
+## Filter rows using a declarative Pandas-style boolean expression string.
+##
+## @param expr Boolean query expression.
+## @return Filtered DataFrame.
+func DataFrame.query(expr: str) -> DataFrame { return dfQuery(this, expr) }
+
+## Evaluate a vectorized column expression and attach or replace colName.
+##
+## @param colName Destination column name.
+## @param expr Expression string.
+## @return Updated DataFrame.
+func DataFrame.assignExpr(colName: str, expr: str) -> DataFrame { return dfAssignExpr(this, colName, expr) }
+
+## Evaluate one or more semicolon- or newline-separated assignments (`a = ...; b = ...`).
+##
+## @param script Multi-assignment script.
+## @return Updated DataFrame with computed columns attached.
+func DataFrame.eval(script: str) -> DataFrame { return dfEval(this, script) }
+
+## Compute and attach a float64 column from a row closure.
+##
+## @param colName Destination column name.
+## @param fn Row closure returning float64.
+## @return New DataFrame with colName attached.
+func DataFrame.assignFloat(colName: str, fn: (DataRow) -> float) -> DataFrame {
+    n = this.nrows()
+    fv = listFill(n, 0.0)
+    for i in range(n) { fv[i] = fn(DataRow(this, i)) }
+    return this.withCol(seriesFloat(colName, fv))
+}
+
+## Compute and attach an int64 column from a row closure.
+##
+## @param colName Destination column name.
+## @param fn Row closure returning int64.
+## @return New DataFrame with colName attached.
+func DataFrame.assignInt(colName: str, fn: (DataRow) -> int) -> DataFrame {
+    n = this.nrows()
+    iv = listFill(n, 0)
+    for i in range(n) { iv[i] = fn(DataRow(this, i)) }
+    return this.withCol(seriesInt(colName, iv))
+}
+
+## Compute and attach a string column from a row closure.
+##
+## @param colName Destination column name.
+## @param fn Row closure returning str.
+## @return New DataFrame with colName attached.
+func DataFrame.assignStr(colName: str, fn: (DataRow) -> str) -> DataFrame {
+    n = this.nrows()
+    sv = listFill(n, "")
+    for i in range(n) { sv[i] = fn(DataRow(this, i)) }
+    return this.withCol(seriesStr(colName, sv))
+}
+
+## Compute and attach a boolean column from a row closure.
+##
+## @param colName Destination column name.
+## @param fn Row closure returning bool.
+## @return New DataFrame with colName attached.
+func DataFrame.assignBool(colName: str, fn: (DataRow) -> bool) -> DataFrame {
+    n = this.nrows()
+    bv = listFill(n, false)
+    for i in range(n) { bv[i] = fn(DataRow(this, i)) }
+    return this.withCol(seriesBool(colName, bv))
+}
+
+## Transform a numeric column elementwise with a closure and attach it as outName.
+##
+## @param colName Source numeric column name.
+## @param outName Destination column name.
+## @param fn Float transformation closure.
+## @return Updated DataFrame.
+func DataFrame.mapColFloat(colName: str, outName: str, fn: (float) -> float) -> DataFrame {
+    return this.withCol(this.col(colName).mapFloat(fn).rename(outName))
+}
+
+## Transform a string column elementwise with a closure and attach it as outName.
+##
+## @param colName Source string column name.
+## @param outName Destination column name.
+## @param fn String transformation closure.
+## @return Updated DataFrame.
+func DataFrame.mapColStr(colName: str, outName: str, fn: (str) -> str) -> DataFrame {
+    return this.withCol(this.col(colName).mapStr(fn).rename(outName))
+}
+
+## Cast column colName to float64 in-place within the returned DataFrame.
+##
+## @param colName Target column name.
+## @return Updated DataFrame.
+func DataFrame.castFloat(colName: str) -> DataFrame { return this.withCol(this.col(colName).astypeFloat()) }
+
+## Cast column colName to int64 in-place within the returned DataFrame.
+##
+## @param colName Target column name.
+## @return Updated DataFrame.
+func DataFrame.castInt(colName: str) -> DataFrame { return this.withCol(this.col(colName).astypeInt()) }
+
+## Cast column colName to string in-place within the returned DataFrame.
+##
+## @param colName Target column name.
+## @return Updated DataFrame.
+func DataFrame.castStr(colName: str) -> DataFrame { return this.withCol(this.col(colName).astypeStr()) }
+
+## Sort all rows by a single column (nulls always placed last).
+##
+## @param colName Column name to sort by.
+## @param ascending Sort ascending when true, descending when false.
+## @return Sorted DataFrame.
+func DataFrame.sortBy(colName: str, ascending: bool) -> DataFrame {
+    ord = this.col(colName).argsort(ascending)
+    if len(ord) == 0 { return this.slice(0, 0) }
+    return this.takePtr(c.listPtr(ord), len(ord), true)
+}
+
+## Sort rows ascending by colName.
+##
+## @param colName Target column name.
+## @return Sorted DataFrame.
+func DataFrame.sortAsc(colName: str) -> DataFrame { return this.sortBy(colName, true) }
+
+## Sort rows descending by colName.
+##
+## @param colName Target column name.
+## @return Sorted DataFrame.
+func DataFrame.sortDesc(colName: str) -> DataFrame { return this.sortBy(colName, false) }
+
+## Sort rows by multiple columns in priority order (parallel bucket + radix sort for dictionary/numeric keys).
+##
+## @param colNames Ordered list of sort key column names.
+## @param ascendingList Per-column ascending flags (defaults to ascending when shorter than colNames).
+## @return Multi-key sorted DataFrame.
+func DataFrame.sortByMulti(colNames: List<str>, ascendingList: List<bool>) -> DataFrame {
+    nKeys = len(colNames)
+    if nKeys == 0 { return this }
+    if nKeys == 1 {
+        asc0 = true
+        if len(ascendingList) > 0 { asc0 = ascendingList[0] }
+        return this.sortBy(colNames[0], asc0)
+    }
+    n = this.nrows()
+    if n <= 1 { return this }
+    if nKeys == 2 {
+        k0 = this.col(colNames[0])
+        k1 = this.col(colNames[1])
+        asc0 = true
+        asc1 = true
+        if len(ascendingList) > 0 { asc0 = ascendingList[0] }
+        if len(ascendingList) > 1 { asc1 = ascendingList[1] }
+        if k0.isDict && k0.allValid && k1.allValid && (k1.dtype == DTYPE_FLOAT || dtypeIsIntBacked(k1.dtype)) && len(k0.dict) > 0 && len(k0.dict) <= 256 {
+            return dfSortByMultiDictFast(this, k0, k1, asc0, asc1)
+        }
+    }
+    permMem = c.alloc(n * 8)
+    nextMem = c.alloc(n * 8)
+    pPerm = permMem.ptr()
+    pNext = nextMem.ptr()
+    for i in range(n) { pPerm.writeI64(i * 8, i) }
+    k = nKeys - 1
+    while k >= 0 {
+        asc = true
+        if k < len(ascendingList) { asc = ascendingList[k] }
+        keyCol = this.col(colNames[k]).takePtr(pPerm, n, true)
+        step = keyCol.argsort(asc)
+        pStep = c.listPtr(step)
+        for i in range(n) { pNext.writeI64(i * 8, pPerm.readI64(pStep.readI64(i * 8) * 8)) }
+        pPerm.copyFrom(pNext, n * 8)
+        k -= 1
+    }
+    return this.takePtr(pPerm, n, true)
+}
+
+## Return the top k rows ordered descending by a numeric column.
+##
+## @param k Number of rows to keep.
+## @param colName Target column name.
+## @return Top-k DataFrame.
+func DataFrame.nlargest(k: int, colName: str) -> DataFrame { return this.sortBy(colName, false).head(k) }
+
+## Return the bottom k rows ordered ascending by a numeric column.
+##
+## @param k Number of rows to keep.
+## @param colName Target column name.
+## @return Bottom-k DataFrame.
+func DataFrame.nsmallest(k: int, colName: str) -> DataFrame { return this.sortBy(colName, true).head(k) }
+
+## Deterministically draw up to k rows without replacement using a seeded linear congruential generator.
+##
+## @param k Number of rows to sample.
+## @param seed Deterministic RNG seed.
+## @return Sampled DataFrame.
+func DataFrame.sample(k: int, seed: int) -> DataFrame {
+    n = this.nrows()
+    takeN = k
+    if takeN <= 0 || n == 0 { return this.slice(0, 0) }
+    if takeN > n { takeN = n }
+    pool = listFill(n, 0)
+    for i in range(n) { pool[i] = i }
+    state = seed
+    if state < 0 { state = -state }
+    if state == 0 { state = 1337 }
+    outIdx = listFill(takeN, 0)
+    for i in range(takeN) {
+        state = (state * 1103515245 + 12345) % 2147483647
+        if state < 0 { state = -state }
+        rem = n - i
+        j = i + (state % rem)
+        tmp = pool[i]
+        pool[i] = pool[j]
+        pool[j] = tmp
+        outIdx[i] = pool[i]
+    }
+    return this.take(outIdx)
+}
+
+## Sample a fraction frac in [0, 1] of rows deterministically using seed.
+##
+## @param frac Sampling fraction in [0.0, 1.0].
+## @param seed Deterministic PRNG seed.
+## @return Sampled DataFrame.
+func DataFrame.sampleFrac(frac: float, seed: int) -> DataFrame {
+    k = int(math.round(float(this.nrows()) * frac))
+    if k < 0 { k = 0 }
+    return this.sample(k, seed)
+}
+
+## Fill nulls in a single numeric column with a constant float value.
+##
+## @param colName Target column name.
+## @param val Replacement numeric value.
+## @return Updated DataFrame.
+func DataFrame.fillnaFloat(colName: str, val: float) -> DataFrame { return this.withCol(this.col(colName).fillnaFloat(val)) }
+
+## Fill nulls in string column colName with val.
+##
+## @param colName Target column name.
+## @param val Replacement string.
+## @return Updated DataFrame.
+func DataFrame.fillnaStr(colName: str, val: str) -> DataFrame { return this.withCol(this.col(colName).fillnaStr(val)) }
+
+## Fill nulls across every numeric (float/int) column with val.
+##
+## @param val Replacement numeric value.
+## @return Updated DataFrame.
+func DataFrame.fillnaAllFloat(val: float) -> DataFrame {
+    out = List<Series>()
+    for i in range(len(this.cols)) {
+        col = this.cols[i]
+        if (col.dtype == DTYPE_FLOAT || col.dtype == DTYPE_INT) && col.nullCount() > 0 {
+            out.push(col.fillnaFloat(val))
+        } else {
+            out.push(col)
+        }
+    }
+    return DataFrame(out)
+}
+
+## Fill nulls in colName using a named strategy ("forward", "backward", "interpolate", "mean", "median", "min", "max", "zero").
+##
+## @param colName Target column name.
+## @param strategy Fill strategy name.
+## @return Updated DataFrame.
+func DataFrame.fillNull(colName: str, strategy: str) -> DataFrame {
+    return this.withCol(this.col(colName).fillNull(strategy))
+}
+
+## Forward-fill nulls in a single column.
+##
+## @param colName Target column name.
+## @return Updated DataFrame.
+func DataFrame.ffill(colName: str) -> DataFrame { return this.withCol(this.col(colName).ffill()) }
+
+## Backward-fill nulls in a single column.
+##
+## @param colName Target column name.
+## @return Updated DataFrame.
+func DataFrame.bfill(colName: str) -> DataFrame { return this.withCol(this.col(colName).bfill()) }
+
+## Linearly interpolate missing numeric values in a single column.
+##
+## @param colName Target column name.
+## @return Updated DataFrame.
+func DataFrame.interpolate(colName: str) -> DataFrame { return this.withCol(this.col(colName).interpolate()) }
+
+## Drop any row containing at least one null value across all columns.
+##
+## @return DataFrame with complete rows only.
+func DataFrame.dropna() -> DataFrame {
+    n = this.nrows()
+    mask = listFill(n, true)
+    for j in range(len(this.cols)) {
+        col = this.cols[j]
+        if !col.allValid {
+            for i in range(n) { if !col.valid[i] { mask[i] = false } }
+        }
+    }
+    return this.filterMask(mask)
+}
+
+## Drop rows where any column in subset is null (Pandas `df.dropna(subset=[...])`).
+##
+## @param subset Column names to inspect for nulls (empty means all columns).
+## @return Cleaned DataFrame.
+func DataFrame.dropnaCols(subset: List<str>) -> DataFrame {
+    if len(subset) == 0 { return this.dropna() }
+    n = this.nrows()
+    checkCols = List<Series>()
+    for ci in range(len(subset)) { checkCols.push(this.col(subset[ci])) }
+    mask = listFill(n, true)
+    for i in range(n) {
+        for j in range(len(checkCols)) {
+            if !checkCols[j].isValidAt(i) { mask[i] = false; break }
+        }
+    }
+    return this.filterMask(mask)
+}
+
+## Polars-style alias for dropnaCols(subset) dropping rows with nulls in subset (all columns when subset is empty).
+##
+## @param subset Key columns to check for nulls (empty checks all columns).
+## @return Cleaned DataFrame.
+func DataFrame.dropNulls(subset: List<str>) -> DataFrame { return this.dropnaCols(subset) }
+
+## Clip values in numeric column colName to [lo, hi].
+##
+## @param colName Target numeric column name.
+## @param lo Inclusive lower bound.
+## @param hi Inclusive upper bound.
+## @return Updated DataFrame.
+func DataFrame.clipCol(colName: str, lo: float, hi: float) -> DataFrame { return this.withCol(this.col(colName).clip(lo, hi)) }
+
+## Return distinct non-null string representations from column colName.
+##
+## @param colName Target column name.
+## @return Ordered unique values list.
+func DataFrame.unique(colName: str) -> List<str> { return this.col(colName).unique() }
+
+## Return count of distinct non-null values in column colName.
+##
+## @param colName Target column name.
+## @return Distinct value count.
+func DataFrame.nunique(colName: str) -> int { return this.col(colName).nunique() }
+
+## Return a two-column DataFrame (`column`, `nulls`) summarizing missing values per column.
+##
+## @return Null-count summary DataFrame.
+func DataFrame.nullCounts() -> DataFrame {
+    names = List<str>()
+    counts = List<int>()
+    for i in range(len(this.cols)) {
+        names.push(this.cols[i].name)
+        counts.push(this.cols[i].nullCount())
+    }
+    return DataFrame([seriesStr("column", names), seriesInt("nulls", counts)])
+}
+
+## Compute a frequency table DataFrame (value, count, proportion) for a single column.
+##
+## @param colName Target column name.
+## @return Frequency summary DataFrame sorted descending by count.
+func DataFrame.valueCounts(colName: str) -> DataFrame {
+    vc = this.col(colName).valueCounts()
+    m = len(vc)
+    total = 0
+    for i in range(m) { total += vc[i].count }
+    vals = listFill(m, "")
+    cnts = listFill(m, 0)
+    props = listFill(m, 0.0)
+    for i in range(m) {
+        vals[i] = vc[i].value
+        cnts[i] = vc[i].count
+        if total > 0 { props[i] = float(vc[i].count) / float(total) }
+    }
+    return DataFrame([seriesStr(colName, vals), seriesInt("count", cnts), seriesFloat("proportion", props)])
+}
+
+## Return a boolean mask marking duplicate rows (true for second and subsequent occurrences) on subset columns.
+##
+## @param subset Key columns (all columns when empty).
+## @return Boolean duplicate indicator list.
+func DataFrame.duplicated(subset: List<str>) -> List<bool> {
+    n = this.nrows()
+    keyCols = subset
+    if len(keyCols) == 0 { keyCols = this.columns() }
+    cols = List<Series>()
+    for k in range(len(keyCols)) { cols.push(this.col(keyCols[k])) }
+    seen = Map<str, bool>()
+    out = listFill(n, false)
+    for i in range(n) {
+        sb = StrBuf()
+        for j in range(len(cols)) {
+            if j > 0 { sb.append("\u001f") }
+            if !cols[j].isValidAt(i) { sb.append("0:") }
+            else { sb.append("1:" + cols[j].atStr(i)) }
+        }
+        key = sb.str()
+        if seen.has(key) { out[i] = true }
+        else { seen.set(key, true) }
+    }
+    return out
+}
+
+## Drop duplicate rows based on a subset of key columns (all columns when subset is empty).
+##
+## @param subset Key column names to deduplicate on (empty means all columns).
+## @return Deduplicated DataFrame preserving first occurrence.
+func DataFrame.dropDuplicates(subset: List<str>) -> DataFrame {
+    dups = this.duplicated(subset)
+    n = len(dups)
+    keep = listFill(n, false)
+    for i in range(n) { keep[i] = !dups[i] }
+    return this.filterMask(keep)
+}
+
+## Deduplicate rows across all columns.
+##
+## @return Deduplicated DataFrame.
+func DataFrame.distinct() -> DataFrame { return this.dropDuplicates(this.columns()) }
+
+## Compute one or more summary metrics over a single numeric column as a 1-row DataFrame.
+##
+## @param colName Target numeric column name.
+## @param metrics Metrics list ("count", "sum", "mean", "min", "max", "std", "median").
+## @return Single-row summary DataFrame.
+func DataFrame.aggCol(colName: str, metrics: List<str>) -> DataFrame {
+    col = this.col(colName)
+    out = List<Series>()
+    for i in range(len(metrics)) {
+        m = metrics[i]
+        if m == "count" { out.push(seriesInt("count", [col.len() - col.nullCount()])) }
+        else if m == "sum" { out.push(seriesFloat("sum", [col.sum()])) }
+        else if m == "mean" { out.push(seriesFloat("mean", [col.mean()])) }
+        else if m == "min" { out.push(seriesFloat("min", [col.min()])) }
+        else if m == "max" { out.push(seriesFloat("max", [col.max()])) }
+        else if m == "std" { out.push(seriesFloat("std", [col.std()])) }
+        else if m == "median" { out.push(seriesFloat("median", [col.median()])) }
+        else { throw Error("Unknown aggCol metric: " + m) }
+    }
+    return DataFrame(out)
+}

@@ -1,0 +1,780 @@
+# up.data: Parallel 64-bit SWAR byte-slice CSV/TSV fast-path scanner and parallel file range reader
+
+import bytes
+import c
+import file
+import {
+    DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
+    dataThreadCount, seriesBool, seriesDictStr, seriesFloat, seriesInt
+} from series
+import { DataFrame, dfEmpty } from df.core
+import {
+    csvSliceEq, csvSliceIsNull, csvSliceLooksBool, csvSliceLooksFloat, csvSliceLooksInt
+} from codec.schema
+import { parseDelimitedLegacy } from codec.csv_rfc4180
+
+## Worker helper counting lines in a byte chunk [start, end) using pure branchless 64-bit SWAR (returns -1 if any quote byte '"' is seen).
+##
+## @param p Raw CSV bytes pointer.
+## @param start Inclusive byte offset.
+## @param end Exclusive byte offset.
+## @return Newline/line count, or -1 if a quote byte is encountered.
+func csvCountLinesWorker(p: Ptr, start: int, end: int) -> int {
+    cnt = 0
+    pos = start
+    m01 = 72340172838076673
+    m80 = -9187201950435737472
+    mNl = 723401728380766730
+    mQt = 2459565876494606882
+    limit8 = end - 8
+    while pos <= limit8 {
+        w = p.readI64(pos)
+        xq = w ^ mQt
+        if (((xq - m01) & (-1 ^ xq)) & m80) != 0 { return -1 }
+        xn = w ^ mNl
+        hitNl = ((xn - m01) & (-1 ^ xn)) & m80
+        if hitNl != 0 {
+            b01 = (hitNl >> 7) & m01
+            cnt += ((b01 * m01) >> 56) & 255
+        }
+        pos += 8
+    }
+    while pos < end {
+        b = p.readU8(pos)
+        if b == 34 { return -1 }
+        if b == 10 { cnt += 1 }
+        pos += 1
+    }
+    if end > start && p.readU8(end - 1) != 10 {
+        k = end - 1
+        while k >= start {
+            b = p.readU8(k)
+            if b == 10 { break }
+            if b > 32 { cnt += 1; break }
+            k -= 1
+        }
+    }
+    return cnt
+}
+
+## Pack up to 8 bytes of a raw byte slice in little-endian order into a single int64 key matching readI64().
+##
+## @param p Raw byte buffer pointer.
+## @param s Inclusive start offset.
+## @param n Byte length (1..8).
+## @return Packed little-endian 64-bit key.
+func csvPackKey64(p: Ptr, s: int, n: int) -> int {
+    k = 0
+    for i in range(n) { k = k | (p.readU8(s + i) << (i * 8)) }
+    return k
+}
+
+## Compute a fast 64-bit hash for a string slice using its packed 8-byte little-endian prefix key64.
+##
+## @param key64 Packed first min(sLen, 8) bytes of the string.
+## @return Mixed 64-bit hash value.
+func csvHashKey64(key64: int) -> int {
+    return (key64 * 7046029254386353131) >> 24
+}
+
+## Advance past field delimiter or CRLF/LF line terminator, returning next byte position or -1 on format mismatch.
+##
+## @param p Raw CSV bytes pointer.
+## @param pos Current byte offset at terminator byte ch.
+## @param end Exclusive chunk end offset.
+## @param ch Current terminator byte.
+## @param sepByte Delimiter byte.
+## @param isLast True when parsing the final column of a row.
+## @return Next byte offset, or -1 on error.
+func csvAdvanceDelim(p: Ptr, pos: int, end: int, ch: int, sepByte: int, isLast: bool) -> int {
+    if !isLast {
+        if ch != sepByte { return -1 }
+        return pos + 1
+    }
+    if ch == 10 { return pos + 1 }
+    if ch == 13 {
+        nx = pos + 1
+        if nx < end && p.readU8(nx) == 10 { nx += 1 }
+        return nx
+    }
+    if ch == 0 { return pos }
+    return -1
+}
+
+## Slow fallback for integer CSV fields (negative, leading/trailing whitespace, >=8 digits, or EOF tail).
+##
+## @param p Raw CSV bytes pointer.
+## @param pos Start byte offset.
+## @param end Exclusive chunk end offset.
+## @param sepByte Delimiter byte.
+## @param isLast True when final column of row.
+## @param row Output row index.
+## @param dstPtr Destination i64 array pointer.
+## @return Next byte offset or -1 on parse failure.
+func csvParseIntSlow(p: Ptr, pos: int, end: int, sepByte: int, isLast: bool, row: int, dstPtr: Ptr) -> int {
+    cur = pos
+    ch = p.readU8(cur)
+    while ch == 32 || ch == 9 { cur += 1; ch = p.readU8(cur) }
+    neg = false
+    if ch == 45 { neg = true; cur += 1; ch = p.readU8(cur) }
+    else if ch == 43 { cur += 1; ch = p.readU8(cur) }
+    d0 = ch - 48
+    if d0 < 0 || d0 > 9 { return -1 }
+    val = d0
+    cur += 1
+    ch = p.readU8(cur)
+    while ch >= 48 && ch <= 57 { val = val * 10 + (ch - 48); cur += 1; ch = p.readU8(cur) }
+    while ch == 32 || ch == 9 { cur += 1; ch = p.readU8(cur) }
+    if neg { val = -val }
+    nx = csvAdvanceDelim(p, cur, end, ch, sepByte, isLast)
+    if nx < 0 { return -1 }
+    dstPtr.writeI64(row * 8, val)
+    return nx
+}
+
+## Slow fallback for float64 CSV fields (negative, scientific notation, >7 chars, whitespace, or EOF tail).
+##
+## @param p Raw CSV bytes pointer.
+## @param pos Start byte offset.
+## @param end Exclusive chunk end offset.
+## @param sepByte Delimiter byte.
+## @param isLast True when final column of row.
+## @param row Output row index.
+## @param dstPtr Destination f64 array pointer.
+## @return Next byte offset or -1 on parse failure.
+func csvParseFloatSlow(p: Ptr, pos: int, end: int, sepByte: int, isLast: bool, row: int, dstPtr: Ptr) -> int {
+    cur = pos
+    ch = p.readU8(cur)
+    while ch == 32 || ch == 9 { cur += 1; ch = p.readU8(cur) }
+    a0 = cur
+    neg = false
+    if ch == 45 { neg = true; cur += 1; ch = p.readU8(cur) }
+    else if ch == 43 { cur += 1; ch = p.readU8(cur) }
+    intPart = 0; digits = 0; fracPart = 0; fracScale = 1; hasDot = false; exotic = false
+    while ch != sepByte && ch != 10 && ch != 13 && ch != 0 && ch != 32 && ch != 9 {
+        if ch >= 48 && ch <= 57 {
+            digits += 1
+            if digits > 15 { exotic = true; break }
+            if !hasDot { intPart = intPart * 10 + (ch - 48) }
+            else { fracPart = fracPart * 10 + (ch - 48); fracScale *= 10 }
+        } else if ch == 46 && !hasDot { hasDot = true }
+        else { exotic = true; break }
+        cur += 1; ch = p.readU8(cur)
+    }
+    fv = 0.0
+    if exotic {
+        while ch != sepByte && ch != 10 && ch != 13 && ch != 0 { cur += 1; ch = p.readU8(cur) }
+        bEnd = cur
+        while bEnd > a0 && p.readU8(bEnd - 1) <= 32 { bEnd -= 1 }
+        if !csvSliceLooksFloat(p, a0, bEnd) { return -1 }
+        fv = p.offset(a0).readStrN(bEnd - a0).toFloat()
+    } else {
+        if digits == 0 { return -1 }
+        while ch == 32 || ch == 9 { cur += 1; ch = p.readU8(cur) }
+        if hasDot && fracScale > 1 { fv = float(intPart * fracScale + fracPart) / float(fracScale) }
+        else { fv = float(intPart) }
+        if neg { fv = -fv }
+    }
+    nx = csvAdvanceDelim(p, cur, end, ch, sepByte, isLast)
+    if nx < 0 { return -1 }
+    dstPtr.writeF64(row * 8, fv)
+    return nx
+}
+
+## Slow fallback for dictionary string fields (>= 8 bytes or EOF tail).
+##
+## @param p Raw CSV bytes pointer.
+## @param pos Start byte offset.
+## @param end Exclusive chunk end offset.
+## @param sepByte Delimiter byte.
+## @param isLast True when final column of row.
+## @param row Output row index.
+## @param dstPtr Destination u8 dictionary code pointer.
+## @param dTab Dictionary hash table pointer.
+## @param dictMask Hash table mask.
+## @return Next byte offset, -1 on parse failure, or -2 on unseen dictionary string.
+func csvParseDictSlow(p: Ptr, pos: int, end: int, sepByte: int, isLast: bool, row: int, dstPtr: Ptr, dTab: Ptr, dictMask: int) -> int {
+    cur = pos
+    key64 = 0
+    sLen = 0
+    ch = p.readU8(cur)
+    while ch != sepByte && ch != 10 && ch != 13 && ch != 0 {
+        if sLen < 8 { key64 = key64 | (ch << (sLen * 8)) }
+        sLen += 1; cur += 1; ch = p.readU8(cur)
+    }
+    if sLen == 0 { return -1 }
+    slot = ((key64 * 7046029254386353131) >> 24) & dictMask
+    foundCode = -1
+    while true {
+        sOff = slot * 32
+        slotCode = dTab.readI64(sOff + 16)
+        if slotCode < 0 { break }
+        if dTab.readI64(sOff + 24) == key64 && dTab.readI64(sOff + 8) == sLen {
+            if sLen <= 8 { foundCode = slotCode; break }
+            refOff = dTab.readI64(sOff)
+            eq = true
+            for k in range(8, sLen) {
+                if p.readU8(pos + k) != p.readU8(refOff + k) { eq = false; break }
+            }
+            if eq { foundCode = slotCode; break }
+        }
+        slot = (slot + 1) & dictMask
+    }
+    if foundCode < 0 { return -2 }
+    nx = csvAdvanceDelim(p, cur, end, ch, sepByte, isLast)
+    if nx < 0 { return -1 }
+    dstPtr.writeU8(row, foundCode)
+    return nx
+}
+
+## Worker helper parsing an unquoted byte chunk [start, end) with zero-call inline 64-bit SWAR fast paths for int, float, and dict strings.
+##
+## @param p Raw CSV bytes pointer.
+## @param start Inclusive chunk byte offset.
+## @param end Exclusive chunk byte offset.
+## @param safeEnd8 Highest byte offset safe for readI64.
+## @param sepByte Delimiter ASCII byte.
+## @param nc Total column count.
+## @param rowStart Starting output row index for this chunk.
+## @param pColDesc Contiguous column descriptor array (nc * 24 bytes: [dtype:i64, dstPtr:Ptr, dTab:Ptr]).
+## @param dictMask Dictionary hash table capacity mask.
+## @return Number of rows parsed, or negative error code (-1=parse fail, -2=unseen dict string).
+func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: int, nc: int, rowStart: int, pColDesc: Ptr, dictMask: int) -> int {
+    pos = start
+    row = rowStart
+    lastCol = nc - 1
+    m01 = 72340172838076673
+    m80 = -9187201950435737472
+    mSep = m01 * sepByte
+    mNl = 723401728380766730
+    mCr = 940422246894996749
+    while pos < end {
+        b0 = p.readU8(pos)
+        if b0 == 10 || b0 == 13 { pos += 1; continue }
+        for col in range(nc) {
+            dBase = col * 24
+            dt = pColDesc.readI64(dBase)
+            if dt < 0 {
+                ch = p.readU8(pos)
+                while ch != sepByte && ch != 10 && ch != 13 && ch != 0 { pos += 1; ch = p.readU8(pos) }
+                nx = csvAdvanceDelim(p, pos, end, ch, sepByte, col == lastCol)
+                if nx < 0 { return -1 }
+                pos = nx
+                continue
+            }
+            dstPtr = pColDesc.readPtr(dBase + 8)
+            if dt == DTYPE_INT {
+                if pos <= safeEnd8 {
+                    w = p.readI64(pos); ch = w & 255; d0 = ch - 48
+                    if d0 >= 0 && d0 <= 9 {
+                        val = d0; adv = 1; w = w >> 8; ch = w & 255
+                        while ch >= 48 && ch <= 57 { val = val * 10 + (ch - 48); adv += 1; w = w >> 8; ch = w & 255 }
+                        if adv < 8 && ((col < lastCol && ch == sepByte) || (col == lastCol && ch == 10)) {
+                            pos += adv + 1; dstPtr.writeI64(row * 8, val); continue
+                        }
+                    }
+                }
+                nx = csvParseIntSlow(p, pos, end, sepByte, col == lastCol, row, dstPtr)
+                if nx < 0 { return nx }
+                pos = nx
+            } else if dt == DTYPE_FLOAT {
+                if pos <= safeEnd8 {
+                    w = p.readI64(pos); ch = w & 255; d0 = ch - 48
+                    if d0 >= 0 && d0 <= 9 {
+                        ip = d0; adv = 1; w = w >> 8; ch = w & 255
+                        while ch >= 48 && ch <= 57 { ip = ip * 10 + (ch - 48); adv += 1; w = w >> 8; ch = w & 255 }
+                        fv = float(ip); ok = adv < 8
+                        if ok && ch == 46 {
+                            adv += 1; w = w >> 8; ch = w & 255; fp = 0; fs = 1
+                            while ch >= 48 && ch <= 57 { fp = fp * 10 + (ch - 48); fs *= 10; adv += 1; w = w >> 8; ch = w & 255 }
+                            if adv < 8 { if fs > 1 { fv = float(ip * fs + fp) / float(fs) } } else { ok = false }
+                        }
+                        if ok && ((col < lastCol && ch == sepByte) || (col == lastCol && ch == 10)) {
+                            pos += adv + 1; dstPtr.writeF64(row * 8, fv); continue
+                        }
+                    }
+                }
+                nx = csvParseFloatSlow(p, pos, end, sepByte, col == lastCol, row, dstPtr)
+                if nx < 0 { return nx }
+                pos = nx
+            } else if dt == DTYPE_STR {
+                dTab = pColDesc.readPtr(dBase + 16)
+                if pos <= safeEnd8 {
+                    w = p.readI64(pos)
+                    xs = w ^ mSep; xn = w ^ mNl; xr = w ^ mCr
+                    hit = (((xs - m01) & (-1 ^ xs)) | ((xn - m01) & (-1 ^ xn)) | ((xr - m01) & (-1 ^ xr))) & m80
+                    if hit != 0 {
+                        lowBit = hit & (0 - hit)
+                        mask = 72057594037927935
+                        if lowBit > 0 { mask = (lowBit >> 7) - 1 }
+                        sLen = (((mask & m01) * m01) >> 56) & 255
+                        if sLen == 0 { return -1 }
+                        ch = (w >> (sLen * 8)) & 255
+                        key64 = w & mask
+                        slot = ((key64 * 7046029254386353131) >> 24) & dictMask
+                        fc = -1
+                        while true {
+                            sOff = slot * 32; sc = dTab.readI64(sOff + 16)
+                            if sc < 0 { break }
+                            if dTab.readI64(sOff + 24) == key64 && dTab.readI64(sOff + 8) == sLen { fc = sc; break }
+                            slot = (slot + 1) & dictMask
+                        }
+                        if fc < 0 { return -2 }
+                        if (col < lastCol && ch == sepByte) || (col == lastCol && ch == 10) {
+                            pos += sLen + 1; dstPtr.writeU8(row, fc); continue
+                        }
+                    } else {
+                        # Fast >=8B dict string path reusing already-loaded key64 = w
+                        sLen = 8; cur = pos + 8; ch = p.readU8(cur)
+                        while ch != sepByte && ch != 10 && ch != 13 && ch != 0 { sLen += 1; cur += 1; ch = p.readU8(cur) }
+                        slot = ((w * 7046029254386353131) >> 24) & dictMask
+                        fc = -1
+                        while true {
+                            sOff = slot * 32; sc = dTab.readI64(sOff + 16)
+                            if sc < 0 { break }
+                            if dTab.readI64(sOff + 24) == w && dTab.readI64(sOff + 8) == sLen {
+                                refOff = dTab.readI64(sOff); eq = true
+                                for k in range(8, sLen) { if p.readU8(pos + k) != p.readU8(refOff + k) { eq = false; break } }
+                                if eq { fc = sc; break }
+                            }
+                            slot = (slot + 1) & dictMask
+                        }
+                        if fc < 0 { return -2 }
+                        if (col < lastCol && ch == sepByte) || (col == lastCol && ch == 10) {
+                            pos = cur + 1; dstPtr.writeU8(row, fc); continue
+                        }
+                    }
+                }
+                nx = csvParseDictSlow(p, pos, end, sepByte, col == lastCol, row, dstPtr, dTab, dictMask)
+                if nx < 0 { return nx }
+                pos = nx
+            } else {
+                fStart = pos; ch = p.readU8(pos)
+                while ch != sepByte && ch != 10 && ch != 13 && ch != 0 { pos += 1; ch = p.readU8(pos) }
+                a = fStart; b = pos
+                while a < b && p.readU8(a) <= 32 { a += 1 }
+                while b > a && p.readU8(b - 1) <= 32 { b -= 1 }
+                if !csvSliceLooksBool(p, a, b) { return -1 }
+                c0 = p.readU8(a)
+                if c0 == 116 || c0 == 84 { dstPtr.writeI64(row * 8, 1) } else { dstPtr.writeI64(row * 8, 0) }
+                nx = csvAdvanceDelim(p, pos, end, ch, sepByte, col == lastCol)
+                if nx < 0 { return -1 }
+                pos = nx
+            }
+        }
+        row += 1
+    }
+    return row - rowStart
+}
+
+## Scan the header row of an unquoted CSV/TSV buffer (returns dataStart offset, or -1 if quoted/empty).
+##
+## @param p Raw bytes pointer.
+## @param totalLen Buffer length in bytes.
+## @param sepByte Delimiter byte.
+## @param headersOut Output list populated with trimmed header names.
+## @return Byte offset of first data row, or -1 to trigger RFC 4180 fallback.
+func csvScanHeaderFast(p: Ptr, totalLen: int, sepByte: int, headersOut: List<str>) -> int {
+    pos = 0
+    if totalLen >= 3 && p.readU8(0) == 239 && p.readU8(1) == 187 && p.readU8(2) == 191 { pos = 3 }
+    hdrStart = 0
+    hdrEnd = 0
+    foundHdr = false
+    while pos < totalLen {
+        ls = pos
+        hasNonWs = false
+        while pos < totalLen {
+            b = p.readU8(pos)
+            if b == 10 { break }
+            if b == 34 { return -1 }
+            if b > 32 { hasNonWs = true }
+            pos += 1
+        }
+        le = pos
+        if pos < totalLen && p.readU8(pos) == 10 { pos += 1 }
+        if hasNonWs {
+            if le > ls && p.readU8(le - 1) == 13 { le -= 1 }
+            hdrStart = ls; hdrEnd = le; foundHdr = true; break
+        }
+    }
+    if !foundHdr { return -2 }
+    hp = hdrStart
+    while hp <= hdrEnd {
+        fs = hp
+        while hp < hdrEnd && p.readU8(hp) != sepByte { hp += 1 }
+        fe = hp
+        while fs < fe && p.readU8(fs) <= 32 { fs += 1 }
+        while fe > fs && p.readU8(fe - 1) <= 32 { fe -= 1 }
+        if fe > fs { headersOut.push(p.offset(fs).readStrN(fe - fs)) } else { headersOut.push("") }
+        if hp < hdrEnd && p.readU8(hp) == sepByte { hp += 1 } else { break }
+    }
+    return pos
+}
+
+## Sample up to 512 rows to infer dense column dtypes and seed low-cardinality string dictionaries.
+##
+## @param p Raw CSV bytes pointer.
+## @param dataStart Byte offset of first data row.
+## @param totalLen Total buffer length.
+## @param sepByte Delimiter byte.
+## @param keepMask Column keep mask.
+## @param dictTables Pre-allocated dictionary hash tables.
+## @param dictPools Per-column string pools.
+## @param dictMask Dictionary hash table mask.
+## @param colTypesOut Output inferred dtype codes (-1 for skipped columns).
+## @return True when sample qualifies for zero-copy SWAR fast path.
+func csvSampleSchemaFast(p: Ptr, dataStart: int, totalLen: int, sepByte: int, keepMask: List<bool>, dictTables: List<CMem>, dictPools: List<List<str>>, dictMask: int, colTypesOut: List<int>) -> bool {
+    nc = len(keepMask)
+    colBool = listFill(nc, true)
+    colInt = listFill(nc, true)
+    colFloat = listFill(nc, true)
+    colHasNull = listFill(nc, false)
+    dictOverflow = listFill(nc, false)
+    sampleRows = 0
+    sp = dataStart
+    while sp < totalLen && sampleRows < 512 {
+        ls = sp
+        hasNonWs = false
+        while sp < totalLen {
+            b = p.readU8(sp)
+            if b == 10 { break }
+            if b == 34 { return false }
+            if b > 32 { hasNonWs = true }
+            sp += 1
+        }
+        le = sp
+        if sp < totalLen && p.readU8(sp) == 10 { sp += 1 }
+        if !hasNonWs { continue }
+        if le > ls && p.readU8(le - 1) == 13 { le -= 1 }
+        fp = ls
+        for col in range(nc) {
+            fs = fp
+            while fp < le && p.readU8(fp) != sepByte { fp += 1 }
+            fe = fp
+            if fp < le && p.readU8(fp) == sepByte { fp += 1 }
+            if !keepMask[col] { continue }
+            if csvSliceIsNull(p, fs, fe) {
+                colHasNull[col] = true
+            } else {
+                if colBool[col] && !csvSliceLooksBool(p, fs, fe) { colBool[col] = false }
+                if colInt[col] && !csvSliceLooksInt(p, fs, fe) { colInt[col] = false }
+                if colFloat[col] && !csvSliceLooksFloat(p, fs, fe) { colFloat[col] = false }
+                if !colBool[col] && !colInt[col] && !colFloat[col] && !dictOverflow[col] {
+                    dTab = dictTables[col].ptr()
+                    sLen = fe - fs
+                    kLen = sLen
+                    if kLen > 8 { kLen = 8 }
+                    k64 = csvPackKey64(p, fs, kLen)
+                    h = csvHashKey64(k64) & dictMask
+                    found = false
+                    while true {
+                        sOff = h * 32
+                        sc = dTab.readI64(sOff + 16)
+                        if sc < 0 { break }
+                        if dTab.readI64(sOff + 8) == sLen && dTab.readI64(sOff + 24) == k64 && csvSliceEq(p, fs, sLen, dTab.readI64(sOff), sLen) {
+                            found = true; break
+                        }
+                        h = (h + 1) & dictMask
+                    }
+                    if !found {
+                        uid = len(dictPools[col])
+                        if uid >= 255 { dictOverflow[col] = true }
+                        else {
+                            dTab.writeI64(h * 32, fs); dTab.writeI64(h * 32 + 8, sLen)
+                            dTab.writeI64(h * 32 + 16, uid); dTab.writeI64(h * 32 + 24, k64)
+                            dictPools[col].push(p.offset(fs).readStrN(sLen))
+                        }
+                    }
+                }
+            }
+        }
+        sampleRows += 1
+    }
+    if sampleRows == 0 { return false }
+    for col in range(nc) {
+        if !keepMask[col] { colTypesOut[col] = -1; continue }
+        if colHasNull[col] { return false }
+        if colBool[col] { colTypesOut[col] = DTYPE_BOOL }
+        else if colInt[col] { colTypesOut[col] = DTYPE_INT }
+        else if colFloat[col] { colTypesOut[col] = DTYPE_FLOAT }
+        else {
+            if dictOverflow[col] || len(dictPools[col]) == 0 { return false }
+            colTypesOut[col] = DTYPE_STR
+        }
+    }
+    return true
+}
+
+## Parallel zero-copy byte-slice delimited parser with optional column projection pushdown.
+##
+## @param raw Raw CSV/TSV file bytes.
+## @param sep Field delimiter string ("," or "\t").
+## @param keepCols Optional subset of column names to materialize (empty means all columns).
+## @return Parsed DataFrame.
+func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataFrame {
+    totalLen = raw.len()
+    if totalLen == 0 { return dfEmpty() }
+    p = c.bytesPtr(raw)
+    sepByte = sep.byteAt(0)
+    headers = List<str>()
+    dataStart = csvScanHeaderFast(p, totalLen, sepByte, headers)
+    if dataStart == -2 { return dfEmpty() }
+    nc = len(headers)
+    if dataStart < 0 || dataStart >= totalLen || nc == 0 {
+        df = parseDelimitedLegacy(raw.toStr(), sep)
+        if len(keepCols) > 0 { return df.select(keepCols) }
+        return df
+    }
+
+    keepMask = listFill(nc, true)
+    if len(keepCols) > 0 {
+        keepSet = Map<str, bool>()
+        for i in range(len(keepCols)) { keepSet.set(keepCols[i], true) }
+        for col in range(nc) { keepMask[col] = keepSet.has(headers[col]) }
+    }
+
+    dictCap = 512
+    dictMask = dictCap - 1
+    dictTables = List<CMem>()
+    dictPools = List<List<str>>()
+    for col in range(nc) {
+        dm = c.alloc(dictCap * 32)
+        dp = dm.ptr()
+        for s in range(dictCap) { dp.writeI64(s * 32 + 16, -1) }
+        dictTables.push(dm)
+        dictPools.push(List<str>())
+    }
+    colTypes = listFill(nc, -1)
+    if !csvSampleSchemaFast(p, dataStart, totalLen, sepByte, keepMask, dictTables, dictPools, dictMask, colTypes) {
+        df = parseDelimitedLegacy(raw.toStr(), sep)
+        if len(keepCols) > 0 { return df.select(keepCols) }
+        return df
+    }
+
+    w = dataThreadCount()
+    if totalLen - dataStart < 65536 { w = 1 }
+    cStarts = List<int>()
+    cEnds = List<int>()
+    if w == 1 {
+        cStarts.push(dataStart); cEnds.push(totalLen)
+    } else {
+        chunkBytes = (totalLen - dataStart + w - 1) / w
+        cur = dataStart
+        for ti in range(w) {
+            if cur >= totalLen { break }
+            target = cur + chunkBytes
+            if ti == w - 1 || target >= totalLen { cStarts.push(cur); cEnds.push(totalLen); break }
+            while target < totalLen && p.readU8(target) != 10 { target += 1 }
+            if target < totalLen { target += 1 }
+            cStarts.push(cur); cEnds.push(target); cur = target
+        }
+    }
+    nw = len(cStarts)
+    rowOffs = listFill(nw, 0)
+    totalRows = 0
+    hasQuote = false
+    if nw == 1 {
+        rc = csvCountLinesWorker(p, cStarts[0], cEnds[0])
+        if rc < 0 { hasQuote = true } else { totalRows = rc }
+    } else {
+        cntFlows = List<UpFlow<int>>()
+        for ti in range(nw) { cntFlows.push(up csvCountLinesWorker(p, cStarts[ti], cEnds[ti])) }
+        for ti in range(len(cntFlows)) {
+            rc = down cntFlows[ti]
+            if rc < 0 { hasQuote = true } else { rowOffs[ti] = totalRows; totalRows += rc }
+        }
+    }
+    if hasQuote || totalRows == 0 {
+        df = parseDelimitedLegacy(raw.toStr(), sep)
+        if len(keepCols) > 0 { return df.select(keepCols) }
+        return df
+    }
+
+    return csvMaterializeFast(raw, sep, headers, keepCols, colTypes, dictTables, dictPools, dictMask, cStarts, cEnds, rowOffs, totalRows)
+}
+
+## Allocate final typed column buffers, execute parallel SWAR chunk workers, and assemble the DataFrame.
+##
+## @param raw Raw CSV/TSV bytes.
+## @param sep Field separator (used only on rare fallback).
+## @param headers Parsed column header names.
+## @param keepCols Optional projected column order.
+## @param colTypes Per-column inferred dtypes (-1 for skipped).
+## @param dictTables Per-column dictionary hash tables.
+## @param dictPools Per-column string pools.
+## @param dictMask Dictionary hash mask.
+## @param cStarts Chunk start offsets.
+## @param cEnds Chunk end offsets.
+## @param rowOffs Starting row index per chunk.
+## @param totalRows Exact total data row count.
+## @return Materialized DataFrame.
+func csvMaterializeFast(raw: Bytes, sep: str, headers: List<str>, keepCols: List<str>, colTypes: List<int>, dictTables: List<CMem>, dictPools: List<List<str>>, dictMask: int, cStarts: List<int>, cEnds: List<int>, rowOffs: List<int>, totalRows: int) -> DataFrame {
+    nc = len(headers)
+    nw = len(cStarts)
+    p = c.bytesPtr(raw)
+    sepByte = sep.byteAt(0)
+    safeEnd8 = raw.len() - 8
+    fCols = List<List<float>>()
+    iCols = List<List<int>>()
+    bCols = List<List<bool>>()
+    sCodes = List<Bytes>()
+    colDescMem = c.alloc(nc * 24)
+    pColDesc = colDescMem.ptr()
+
+    for col in range(nc) {
+        dt = colTypes[col]
+        dBase = col * 24
+        pColDesc.writeI64(dBase, dt)
+        pColDesc.writePtr(dBase + 16, dictTables[col].ptr())
+        if dt == DTYPE_FLOAT {
+            fv = listFill(totalRows, 0.0)
+            pColDesc.writePtr(dBase + 8, c.listPtr(fv))
+            fCols.push(fv); iCols.push(List<int>()); bCols.push(List<bool>()); sCodes.push(bytes.alloc(0))
+        } else if dt == DTYPE_INT {
+            iv = listFill(totalRows, 0)
+            pColDesc.writePtr(dBase + 8, c.listPtr(iv))
+            fCols.push(List<float>()); iCols.push(iv); bCols.push(List<bool>()); sCodes.push(bytes.alloc(0))
+        } else if dt == DTYPE_STR {
+            sc = bytes.alloc(totalRows)
+            pColDesc.writePtr(dBase + 8, c.bytesPtr(sc))
+            fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(List<bool>()); sCodes.push(sc)
+        } else if dt == DTYPE_BOOL {
+            bv = listFill(totalRows, false)
+            pColDesc.writePtr(dBase + 8, c.listPtr(bv))
+            fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(bv); sCodes.push(bytes.alloc(0))
+        } else {
+            pColDesc.writeI64(dBase + 8, 0)
+            fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(List<bool>()); sCodes.push(bytes.alloc(0))
+        }
+    }
+
+    parseOk = true
+    if nw == 1 {
+        if csvParseChunkWorker(p, cStarts[0], cEnds[0], safeEnd8, sepByte, nc, 0, pColDesc, dictMask) != totalRows { parseOk = false }
+    } else {
+        pFlows = List<UpFlow<int>>()
+        for ti in range(nw) {
+            pFlows.push(up csvParseChunkWorker(p, cStarts[ti], cEnds[ti], safeEnd8, sepByte, nc, rowOffs[ti], pColDesc, dictMask))
+        }
+        parsedTot = 0
+        for ti in range(len(pFlows)) {
+            r = down pFlows[ti]
+            if r < 0 { parseOk = false } else { parsedTot += r }
+        }
+        if parsedTot != totalRows { parseOk = false }
+    }
+    if !parseOk {
+        df = parseDelimitedLegacy(raw.toStr(), sep)
+        if len(keepCols) > 0 { return df.select(keepCols) }
+        return df
+    }
+
+    outSeries = List<Series>()
+    if len(keepCols) > 0 {
+        for ki in range(len(keepCols)) {
+            targetName = keepCols[ki]
+            for col in range(nc) {
+                if headers[col] == targetName {
+                    dt = colTypes[col]
+                    if dt == DTYPE_FLOAT { outSeries.push(seriesFloat(headers[col], fCols[col])) }
+                    else if dt == DTYPE_INT { outSeries.push(seriesInt(headers[col], iCols[col])) }
+                    else if dt == DTYPE_STR { outSeries.push(seriesDictStr(headers[col], dictPools[col], sCodes[col], 1, totalRows)) }
+                    else { outSeries.push(seriesBool(headers[col], bCols[col])) }
+                    break
+                }
+            }
+        }
+    } else {
+        for col in range(nc) {
+            dt = colTypes[col]
+            if dt == DTYPE_FLOAT { outSeries.push(seriesFloat(headers[col], fCols[col])) }
+            else if dt == DTYPE_INT { outSeries.push(seriesInt(headers[col], iCols[col])) }
+            else if dt == DTYPE_STR { outSeries.push(seriesDictStr(headers[col], dictPools[col], sCodes[col], 1, totalRows)) }
+            else { outSeries.push(seriesBool(headers[col], bCols[col])) }
+        }
+    }
+    return DataFrame(outSeries)
+}
+
+## Parse delimited text (CSV or TSV) with a header row and automatic column type inference.
+##
+## @param text Full delimited text payload.
+## @param sep Field separator ("," for CSV, "\t" for TSV).
+## @return Parsed DataFrame.
+func parseDelimited(text: str, sep: str) -> DataFrame {
+    if len(text) == 0 { return dfEmpty() }
+    return parseDelimitedBytesFast(bytes.fromStr(text), sep, List<str>())
+}
+
+## Parse RFC 4180 CSV text into a typed DataFrame.
+##
+## @param text CSV string with header row.
+## @return Parsed DataFrame.
+func parseCsv(text: str) -> DataFrame { return parseDelimited(text, ",") }
+
+## Worker helper reading a byte range [off, off + length) from disk in parallel into a shared destination buffer.
+##
+## @param path Filesystem path to read.
+## @param off Starting byte offset in file.
+## @param length Number of bytes to read.
+## @param pDst Destination buffer pointer.
+## @return Number of bytes read.
+func csvReadRangeWorker(path: str, off: int, length: int, pDst: Ptr) -> int {
+    chunk = file.readBytesRange(path, off, length)
+    got = chunk.len()
+    if got > 0 { pDst.offset(off).copyFrom(c.bytesPtr(chunk), got) }
+    return got
+}
+
+## Read a file from disk into a Bytes buffer using parallel range reads across worker threads for large files.
+##
+## @param path Filesystem path to read.
+## @return Full file contents as Bytes.
+func readFileBytesParallel(path: str) -> Bytes {
+    sz = file.size(path)
+    w = dataThreadCount()
+    if sz < 262144 || w <= 1 { return file.readBytes(path) }
+    out = bytes.alloc(sz)
+    pDst = c.bytesPtr(out)
+    chunk = (sz + w - 1) / w
+    flows = List<UpFlow<int>>()
+    off = 0
+    while off < sz {
+        rem = sz - off
+        take = chunk
+        if take > rem { take = rem }
+        flows.push(up csvReadRangeWorker(path, off, take, pDst))
+        off += take
+    }
+    tot = 0
+    for fi in range(len(flows)) { tot += down flows[fi] }
+    if tot != sz { return file.readBytes(path) }
+    return out
+}
+
+## Read and parse a CSV file from disk into a typed DataFrame using parallel I/O and 64-bit SWAR byte-slice parsing.
+##
+## @param path Filesystem path to a .csv file.
+## @return Parsed DataFrame.
+func readCsv(path: str) -> DataFrame { return parseDelimitedBytesFast(readFileBytesParallel(path), ",", List<str>()) }
+
+## Read and parse only a projected subset of columns from a CSV file (projection pushdown).
+##
+## @param path Filesystem path to a .csv file.
+## @param columns Ordered list of column names to parse and materialize.
+## @return Projected DataFrame.
+func readCsvProjected(path: str, columns: List<str>) -> DataFrame {
+    return parseDelimitedBytesFast(readFileBytesParallel(path), ",", columns)
+}
+
+## Parse TSV (tab-separated) text into a typed DataFrame.
+##
+## @param text TSV string with header row.
+## @return Parsed DataFrame.
+func dfParseTsv(text: str) -> DataFrame { return parseDelimited(text, "\t") }
+
+## Read and parse a TSV file from disk into a typed DataFrame.
+##
+## @param path Filesystem path to a .tsv file.
+## @return Parsed DataFrame.
+func readTsv(path: str) -> DataFrame { return parseDelimitedBytesFast(readFileBytesParallel(path), "\t", List<str>()) }
