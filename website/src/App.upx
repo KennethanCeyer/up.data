@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo, useRef } from 'react'
 import {
     SiteHeader,
     SiteFooter,
@@ -16,87 +16,10 @@ import { DOC_CHAPTERS, DOC_GROUPS, findDocChapter } from './data/docs.upx'
 import { REFERENCE_ITEMS, REFERENCE_MODULES, REFERENCE_STATS } from './data/reference.upx'
 import { BENCH_ENV, BENCH_META } from './data/benchmarks.upx'
 import { BrandMark } from './components/BrandMark.upx'
+import { CopyCodeBlock, InstallCopyPill } from './components/CopyCodeBlock.upx'
 import { InteractiveWorkspace } from './components/InteractiveWorkspace.upx'
 import { BenchmarksPage } from './pages/BenchmarksPage.upx'
 
-const ECOSYSTEM = [
-    {
-        "label": "up",
-        "href": "https://uplang.dev"
-    },
-    {
-        "label": "upx",
-        "href": "https://upx.uplang.dev"
-    },
-    {
-        "label": "uptrans",
-        "href": "https://uptrans.uplang.dev"
-    },
-    {
-        "label": "upkg",
-        "href": "https://upkg.uplang.dev"
-    },
-    {
-        "label": "uplift",
-        "href": "https://uplift.uplang.dev"
-    },
-    {
-        "label": "upkit",
-        "href": "https://upkit.uplang.dev"
-    },
-    {
-        "label": "upterm",
-        "href": "https://upterm.uplang.dev"
-    },
-    {
-        "label": "upped",
-        "href": "https://upped.uplang.dev"
-    },
-    {
-        "label": "upcom",
-        "href": "https://upcom.uplang.dev"
-    },
-    {
-        "label": "termrec",
-        "href": "https://termrec.uplang.dev"
-    },
-    {
-        "label": "wrapup",
-        "href": "https://wrapup.uplang.dev"
-    },
-    {
-        "label": "milo",
-        "href": "https://milo.uplang.dev"
-    },
-    {
-        "label": "up.num",
-        "href": "https://num.uplang.dev"
-    },
-    {
-        "label": "up.image",
-        "href": "https://image.uplang.dev"
-    },
-    {
-        "label": "up.audio",
-        "href": "https://audio.uplang.dev"
-    },
-    {
-        "label": "up.ml",
-        "href": "https://ml.uplang.dev"
-    },
-    {
-        "label": "up.data",
-        "href": "https://data.uplang.dev"
-    },
-    {
-        "label": "up.plot",
-        "href": "https://plot.uplang.dev"
-    },
-    {
-        "label": "upnote",
-        "href": "https://note.uplang.dev"
-    }
-]
 const HIGHLIGHTS = [
     {
         "title": "Fluent Chaining, df.query and upquery",
@@ -111,8 +34,8 @@ const HIGHLIGHTS = [
         "desc": "Deferred LazyFrame optimizer with predicate & projection pushdown plus Dask-style PartitionedFrame (mapPartitions, query, groupByAggPar, head) over upflow."
     },
     {
-        "title": "Parallel SWAR CSV & Striped LZ4 .updf",
-        "desc": "Multi-threaded 64-bit SWAR CSV/TSV with projection pushdown, JSON/JSONL codecs, and xxhash64-verified striped LZ4 columnar .updf containers."
+        "title": "Modular SWAR CSV, Structured Codecs & .updf",
+        "desc": "Multi-threaded 64-bit SWAR CSV/TSV with UTF-8 BOM & RFC 4180 multi-line support, JSON/JSONL/TOML/YAML/XLSX codecs, and xxhash64-verified striped LZ4 columnar .updf containers."
     }
 ]
 const HERO_CODE = "import { readCsv } from up.data\n\nfunc main() {\n    summary = readCsv(\"sales.csv\")\n        .query(\"revenue > 100 and region in ('west', 'east')\")\n        .eval(\"margin = revenue - cost\")\n        .queryRows(rows => from r in rows where r.f(\"margin\") > 40.0 orderby r.f(\"revenue\") desc select r)\n        .groupBy(\"region\")\n        .aggMulti([[\"revenue\", \"sum\", \"total\"], [\"margin\", \"mean\", \"avg_margin\"]])\n        .sortDesc(\"total\")\n    print(summary.toTable(10, true))\n}"
@@ -177,6 +100,8 @@ export func App({ initialPath = "/" }) {
     const [route, setRoute] = useState(normalizePath(initialPath))
     const [theme, setTheme] = useState("dark")
     const [query, setQuery] = useState("")
+    const [activeModule, setActiveModule] = useState("all")
+    const searchRef = useRef(null)
 
     useEffect(() => {
         const t = resolveInitialTheme("up-data-theme", "dark")
@@ -209,6 +134,28 @@ export func App({ initialPath = "/" }) {
         }
     }, [route])
 
+    useEffect(() => {
+        const onKeyDown = (e) => {
+            const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : ""
+            const isEditable = tag === "input" || tag === "textarea" || tag === "select" || (e.target && e.target.isContentEditable)
+            if e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !isEditable {
+                if route === "/reference" && searchRef.current {
+                    e.preventDefault()
+                    searchRef.current.focus()
+                }
+            } else if e.key === "Escape" && route === "/reference" && searchRef.current && document.activeElement === searchRef.current {
+                if query.length > 0 {
+                    e.preventDefault()
+                    setQuery("")
+                } else {
+                    searchRef.current.blur()
+                }
+            }
+        }
+        window.addEventListener("keydown", onKeyDown)
+        return () => window.removeEventListener("keydown", onKeyDown)
+    }, [route, query])
+
     const navItems = [
         { label: "Docs", href: "/docs", isDocs: true },
         { label: "Benchmarks", href: "/benchmarks" },
@@ -216,11 +163,31 @@ export func App({ initialPath = "/" }) {
         { label: "Reference", href: "/reference" }
     ]
 
+    const moduleFilterIds = useMemo(() => ["all", ...REFERENCE_MODULES.map((m) => m.id)], [])
+
+    const onFilterKeyDown = (e, idx) => {
+        if e.key === "ArrowRight" {
+            e.preventDefault()
+            const next = moduleFilterIds[(idx + 1) % moduleFilterIds.length]
+            setActiveModule(next)
+        } else if e.key === "ArrowLeft" {
+            e.preventDefault()
+            const prev = moduleFilterIds[(idx - 1 + moduleFilterIds.length) % moduleFilterIds.length]
+            setActiveModule(prev)
+        } else if e.key === "Home" {
+            e.preventDefault()
+            setActiveModule("all")
+        }
+    }
+
     const filteredRefs = useMemo(() => {
         const q = query.trim().toLowerCase()
-        if !q { return REFERENCE_ITEMS }
-        return REFERENCE_ITEMS.filter((it) => it.name.toLowerCase().includes(q) || it.summary.toLowerCase().includes(q) || it.module.toLowerCase().includes(q))
-    }, [query])
+        return REFERENCE_ITEMS.filter((it) => {
+            if activeModule !== "all" && it.module !== activeModule { return false }
+            if !q { return true }
+            return it.name.toLowerCase().includes(q) || it.summary.toLowerCase().includes(q) || it.module.toLowerCase().includes(q)
+        })
+    }, [query, activeModule])
 
     const suffix = theme === "light" ? "light" : "dark"
     const isDocsRoute = route === "/docs" || route.startsWith("/docs/")
@@ -228,6 +195,7 @@ export func App({ initialPath = "/" }) {
 
     return (
         <div>
+            <a className="skip-link" href="#main-content">Skip to main content</a>
             <SiteHeader
                 brand={{ name: "up.data", href: "/", logoNode: <BrandMark /> }}
                 navItems={navItems}
@@ -241,7 +209,7 @@ export func App({ initialPath = "/" }) {
                 repoUrl="https://github.com/KennethanCeyer/up.data"
                 repoTitle="GitHub: KennethanCeyer/up.data"
             />
-            <main className="site-main">
+            <main id="main-content" className="site-main" tabIndex={-1} aria-label="Main content">
                 {isDocsRoute ? (
                     <DocsLayout
                         chapters={DOC_CHAPTERS}
@@ -254,11 +222,58 @@ export func App({ initialPath = "/" }) {
                 ) : route === "/benchmarks" ? (
                     <BenchmarksPage theme={theme} />
                 ) : route === "/reference" ? (
-                    <section className="sec" style={{ borderBottom: "none" }}>
+                    <section className="sec" style={{ borderBottom: "none" }} aria-label="API Reference">
                         <h1>API Reference</h1>
                         <p className="sec-sub">{REFERENCE_STATS.totalSymbols} exported symbols across {REFERENCE_STATS.moduleCount} modules (100% docstring coverage).</p>
-                        <input className="search-input" type="search" placeholder="Filter symbols..." value={query} onChange={(e) => setQuery(e.target.value)} />
-                        {filteredRefs.map((sym) => (
+                        <div className="ref-toolbar">
+                            <div className="ref-search-row">
+                                <input
+                                    ref={searchRef}
+                                    id="ref-search-input"
+                                    className="search-input"
+                                    type="search"
+                                    placeholder="Filter symbols by name, module, or summary..."
+                                    aria-label="Filter API reference symbols"
+                                    aria-describedby="ref-search-hint"
+                                    value={query}
+                                    onChange={(e) => setQuery(e.target.value)}
+                                />
+                                <span id="ref-search-hint" className="ref-kbd-help">
+                                    Press <kbd className="kbd-hint">/</kbd> to focus, <kbd className="kbd-hint">Esc</kbd> to clear
+                                </span>
+                            </div>
+                            <div className="ref-filter-bar" role="group" aria-label="Filter API symbols by module">
+                                <button
+                                    type="button"
+                                    className={activeModule === "all" ? "ref-filter-btn ref-filter-btn-active" : "ref-filter-btn"}
+                                    aria-pressed={activeModule === "all"}
+                                    onClick={() => setActiveModule("all")}
+                                    onKeyDown={(e) => onFilterKeyDown(e, 0)}
+                                >
+                                    All ({REFERENCE_STATS.totalSymbols})
+                                </button>
+                                {REFERENCE_MODULES.map((m, idx) => (
+                                    <button
+                                        key={m.id}
+                                        type="button"
+                                        className={activeModule === m.id ? "ref-filter-btn ref-filter-btn-active" : "ref-filter-btn"}
+                                        aria-pressed={activeModule === m.id}
+                                        onClick={() => setActiveModule(m.id)}
+                                        onKeyDown={(e) => onFilterKeyDown(e, idx + 1)}
+                                    >
+                                        {m.id} ({m.count})
+                                    </button>
+                                ))}
+                            </div>
+                            <div className="ref-live-status" role="status" aria-live="polite">
+                                Showing {filteredRefs.length} of {REFERENCE_STATS.totalSymbols} symbols{activeModule !== "all" ? ` in ${activeModule}` : ""}{query.trim() ? ` matching "${query.trim()}"` : ""}
+                            </div>
+                        </div>
+                        {filteredRefs.length === 0 ? (
+                            <div className="card">
+                                <p>No symbols match your filter. Press <kbd className="kbd-hint">Esc</kbd> or clear the search query.</p>
+                            </div>
+                        ) : filteredRefs.map((sym) => (
                             <div className="ref-item" key={sym.id}>
                                 <HeadingAnchor id={sym.id} as="h3" title={sym.name} className="ref-sig-heading">
                                     <code>{sym.name}</code>
@@ -269,26 +284,30 @@ export func App({ initialPath = "/" }) {
                         ))}
                     </section>
                 ) : route === "/playground" ? (
-                    <section className="sec" style={{ borderBottom: "none" }}>
+                    <section className="sec" style={{ borderBottom: "none" }} aria-label="Interactive Playground">
                         <h1>Interactive Playground</h1>
                         <p className="sec-sub">Live reactive controls, tabular filtering, and vector plotting rendered in .upx.</p>
                         <InteractiveWorkspace theme={theme} />
                     </section>
                 ) : (
                     <div>
-                        <section className="hero">
+                        <section className="hero" aria-label="Introduction">
                             <div>
                                 <h1>up.data</h1>
                                 <p>Columnar DataFrames, typed Series, GroupBy, hash joins, and .updf binary I/O.</p>
-                                <div className="install-pill"><code>$ up pkg add up.data</code></div>
+                                <InstallCopyPill command="up pkg add up.data" />
                                 <div className="btn-row">
                                     <a className="btn-primary" href="/benchmarks" onClick={(e) => { e.preventDefault(); navigate("/benchmarks") }}>GCP n2 Benchmarks</a>
                                     <a className="btn-ghost" href="/playground" onClick={(e) => { e.preventDefault(); navigate("/playground") }}>Interactive Playground</a>
                                     <a className="btn-ghost" href="/reference" onClick={(e) => { e.preventDefault(); navigate("/reference") }}>API Reference ({REFERENCE_STATS.totalSymbols})</a>
-                                    <a className="btn-ghost" href="https://github.com/KennethanCeyer/up.data" target="_blank" rel="noreferrer">GitHub</a>
+                                    <a className="btn-ghost" href="https://github.com/KennethanCeyer/up.data" target="_blank" rel="noreferrer" aria-label="View up.data repository on GitHub">GitHub</a>
                                 </div>
                             </div>
-                            <pre className="code-card"><code>{highlightCode(HERO_CODE, "up")}</code></pre>
+                            <CopyCodeBlock
+                                code={HERO_CODE}
+                                lang="up"
+                                label="quickstart.up"
+                            />
                         </section>
 
                         <section className="sec">
@@ -321,15 +340,21 @@ export func App({ initialPath = "/" }) {
                                     Explore Full Benchmark Tables & Provenance
                                 </a>
                             </div>
-                            <div className="table-scroll-wrap">
+                            <div
+                                className="table-scroll-wrap"
+                                role="region"
+                                tabIndex={0}
+                                aria-label="Peer library comparison table"
+                            >
                                 <table className="nb-tbl">
+                                    <caption className="sr-only">Comparison of up.data against Pandas, Polars, and Dask</caption>
                                     <thead>
                                         <tr>
-                                            <th>Area</th>
-                                            <th>up.data</th>
-                                            <th>Pandas</th>
-                                            <th>Polars</th>
-                                            <th>Dask</th>
+                                            <th scope="col">Area</th>
+                                            <th scope="col">up.data</th>
+                                            <th scope="col">Pandas</th>
+                                            <th scope="col">Polars</th>
+                                            <th scope="col">Dask</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -345,7 +370,7 @@ export func App({ initialPath = "/" }) {
                                     </tbody>
                                 </table>
                             </div>
-                            <div className="table-scroll-hint" aria-hidden="true">Swipe table horizontally to compare all columns</div>
+                            <div className="table-scroll-hint" aria-hidden="true">Swipe or use arrow keys to compare all columns</div>
                         </section>
 
                         <section className="sec" style={{ borderBottom: "none" }}>

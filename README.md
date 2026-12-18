@@ -21,7 +21,7 @@
 
 ## Install
 
-Requires the [up v0.3.0](https://github.com/KennethanCeyer/up/releases/tag/v0.3.0) toolchain. Install `up.data` using [upkg](https://upkg.uplang.dev):
+Requires the [up v0.4.2](https://github.com/KennethanCeyer/up/releases/tag/v0.4.2) toolchain. Install `up.data` using [upkg](https://upkg.uplang.dev):
 
 ```bash
 up pkg add up.data
@@ -31,7 +31,7 @@ Or declare it in `upkg.toml` and run `up pkg install`:
 
 ```toml
 [toolchain]
-up = "0.3.0"
+up = "0.4.2"
 
 [dependencies]
 "up.data" = "0.2.0"
@@ -103,7 +103,7 @@ up run -O3 examples/quickstart.up
 - **Columnar `DataFrame`**: `select`, `exclude`, `dropCols`, `rename`, `renameCols`, `withCol`, `withCols`, `castFloat`/`Int`/`Str`, parallel `filterGt`/`Ge`/`Lt`, `filterLe`/`Eq`/`Ne`/`Between`/`IsIn`/`Contains`/`StartsWith`/`EndsWith`, parallel bucket + IEEE-754 radix `sortByMulti`, `sortAsc`/`sortDesc`, `skip`/`limit`, `sample`/`sampleFrac`, `distinct`/`duplicated`/`dropDuplicates`, `nullCounts`, `valueCounts`, `explode`, `melt`, `pivot`, `pivotTable`, `crosstab`, `concat`/`concatCols`, `describe`, `aggCol`, and `corrMatrix`.
 - **GroupBy and Joins**: Fluent `df.groupBy(col)` / `df.groupByMulti(cols)` (`agg`, `aggMulti`, `count`, `sum`, `mean`, `min`, `max`, `median`, `std`, `first`, `last`, `nunique`, `quantile`, `summary`, `keys`, `getGroup`, `head`, `transformMean`, `transformSum`) with parallel shifted-origin variance merges, plus flat-table parallel relational joins (`df.join`, `df.joinOn`, `df.merge`, `inner`/`left`/`right`/`outer`/`semi`/`anti`/`cross`) and ordered `df.joinAsof` (`backward`, `forward`, `nearest`).
 - **Lazy Plans and Dask-style Parallel Partitions**: Deferred `LazyFrame` (`df.lazy()`, `scanCsv`, `query`, `assignExpr`, `eval`, `join`, `groupByAgg`, `sortByMulti`, `pipe`, `rows`, `queryRows`, `explain`, `collect`) with predicate and projection pushdown, plus Dask-style `PartitionedFrame` (`df.repartition(n)`, `mapPartitions`, `query`, `filter`, `assignExpr`, `eval`, `sumPar`, `meanPar`, `minPar`, `maxPar`, `countPar`, `groupBySumPar`, `groupByAggPar`, `sortByPar`, `head`, `rows`, `queryRows`) backed by `upflow`.
-- **I/O and Display**: Multi-threaded 64-bit SWAR RFC 4180 CSV/TSV with parallel range reads and projection pushdown (`readCsvProjected`), JSON/JSONL codecs, xxhash64-verified striped LZ4 columnar `.updf` binary containers (with v1 zlib backward compatibility), chainable `writeCsv`/`Tsv`/`Json`/`Jsonl`/`Updf`, terminal tables (`toTable`, `show`), Markdown, HTML, and `upnote` MIME tables.
+- **I/O and Display**: Multi-threaded 64-bit SWAR RFC 4180 CSV/TSV with UTF-8 BOM stripping, multi-line quoted records, parallel range reads, and projection pushdown (`readCsvProjected`); structured JSON, malformed-line-tolerant JSONL, TOML, YAML, and XLSX codecs (`codec_structured.up`); xxhash64-verified striped LZ4 columnar `.updf` binary containers (`codec_updf.up`); chainable `writeCsv`/`Tsv`/`Json`/`Jsonl`/`Toml`/`Yaml`/`Xlsx`/`Updf`; UTF-8/Hangul/CJK display-width-aligned terminal tables with numeric right-alignment and head/tail ellipsis (`toTable`, `show`); Markdown, HTML, and `upnote` MIME tables.
 
 ## Peer Comparison and GCP `n2-standard-8` Benchmarks
 

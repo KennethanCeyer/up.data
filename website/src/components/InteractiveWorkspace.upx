@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { highlightCode } from 'wrapup'
+import { CopyCodeBlock } from './CopyCodeBlock.upx'
 
 const SAMPLE_ROWS = [
     { region: "west", quarter: "Q1", revenue: 120.5, units: 12 },
@@ -22,38 +22,87 @@ export func InteractiveWorkspace({ theme }) {
         return true
     })
     const maxV = Math.max(1, ...filtered.map((r) => r.revenue))
+    const totalRev = filtered.reduce((acc, r) => acc + r.revenue, 0)
     const barCol = theme === "dark" ? "#38bdf8" : "#0284c7"
 
     const pipelineCode = region === "all"
-        ? `df.filterGe("revenue", ${minRev}.0).sortDesc("revenue")`
-        : `df.filterEq("region", "${region}").filterGe("revenue", ${minRev}.0).sortDesc("revenue")`
+        ? `df.query("revenue >= ${minRev}.0").sortDesc("revenue")`
+        : `df.query("region == '${region}' and revenue >= ${minRev}.0").sortDesc("revenue")`
+
+    const applyPreset = (nextRegion, nextRev) => {
+        setRegion(nextRegion)
+        setMinRev(nextRev)
+    }
 
     return (
         <div className="card">
+            <div className="nb-preset-row" role="group" aria-label="Quick filter presets">
+                <button
+                    type="button"
+                    className={(region === "all" && minRev === 80) ? "nb-preset-btn nb-preset-btn-active" : "nb-preset-btn"}
+                    aria-pressed={region === "all" && minRev === 80}
+                    onClick={() => applyPreset("all", 80)}
+                >
+                    All rows
+                </button>
+                <button
+                    type="button"
+                    className={(region === "all" && minRev === 120) ? "nb-preset-btn nb-preset-btn-active" : "nb-preset-btn"}
+                    aria-pressed={region === "all" && minRev === 120}
+                    onClick={() => applyPreset("all", 120)}
+                >
+                    {"Revenue >= 120"}
+                </button>
+                <button
+                    type="button"
+                    className={(region === "west" && minRev === 90) ? "nb-preset-btn nb-preset-btn-active" : "nb-preset-btn"}
+                    aria-pressed={region === "west" && minRev === 90}
+                    onClick={() => applyPreset("west", 90)}
+                >
+                    West region
+                </button>
+                <button
+                    type="button"
+                    className="nb-preset-btn"
+                    aria-label="Reset playground filters to defaults"
+                    onClick={() => applyPreset("all", 90)}
+                >
+                    Reset
+                </button>
+            </div>
+
             <div className="nb-slider-row">
-                <label className="nb-control">
+                <label className="nb-control" htmlFor="nb-rev-slider">
                     <span className="nb-control-head">
                         <strong>Revenue threshold</strong>
                         <span className="nb-control-val">{">= "}{minRev}.0 ({filtered.length} rows)</span>
                     </span>
                     <input
+                        id="nb-rev-slider"
                         className="nb-range"
                         type="range"
                         min="80"
                         max="160"
                         step="5"
                         value={minRev}
+                        aria-label="Revenue threshold filter"
+                        aria-valuemin={80}
+                        aria-valuemax={160}
+                        aria-valuenow={minRev}
+                        aria-valuetext={`Revenue greater than or equal to ${minRev}.0`}
                         onChange={(e) => setMinRev(Number(e.target.value))}
                     />
                 </label>
-                <label className="nb-control">
+                <label className="nb-control" htmlFor="nb-region-select">
                     <span className="nb-control-head">
                         <strong>Region filter</strong>
                         <span className="nb-control-val">{region}</span>
                     </span>
                     <select
+                        id="nb-region-select"
                         className="nb-select"
                         value={region}
+                        aria-label="Filter DataFrame rows by region"
                         onChange={(e) => setRegion(e.target.value)}
                     >
                         {REGIONS.map((reg) => (
@@ -64,16 +113,33 @@ export func InteractiveWorkspace({ theme }) {
                     </select>
                 </label>
             </div>
-            <pre className="code-card nb-code-preview"><code>{highlightCode(pipelineCode, "up")}</code></pre>
-            <div className="table-scroll-wrap">
+
+            <div className="nb-live-summary" role="status" aria-live="polite">
+                Showing {filtered.length} of {SAMPLE_ROWS.length} rows ({region === "all" ? "all regions" : region}, total revenue {totalRev.toFixed(1)})
+            </div>
+
+            <CopyCodeBlock
+                code={pipelineCode}
+                lang="up"
+                label="Generated up.data pipeline"
+                compact={true}
+            />
+
+            <div
+                className="table-scroll-wrap"
+                role="region"
+                tabIndex={0}
+                aria-label="Filtered DataFrame preview table"
+            >
                 <table className="nb-tbl">
+                    <caption className="sr-only">Interactive DataFrame preview filtered by revenue threshold and region</caption>
                     <thead>
                         <tr>
-                            <th>region</th>
-                            <th>quarter</th>
-                            <th>revenue</th>
-                            <th>units</th>
-                            <th>bar (up.plot)</th>
+                            <th scope="col">region</th>
+                            <th scope="col">quarter</th>
+                            <th scope="col" style={{ textAlign: "right" }}>revenue</th>
+                            <th scope="col" style={{ textAlign: "right" }}>units</th>
+                            <th scope="col">bar (up.plot)</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -87,11 +153,13 @@ export func InteractiveWorkspace({ theme }) {
                             <tr key={idx}>
                                 <td>{r.region}</td>
                                 <td>{r.quarter}</td>
-                                <td>{r.revenue.toFixed(1)}</td>
-                                <td>{r.units}</td>
+                                <td style={{ textAlign: "right" }}>{r.revenue.toFixed(1)}</td>
+                                <td style={{ textAlign: "right" }}>{r.units}</td>
                                 <td>
                                     <div
                                         className="nb-bar"
+                                        role="img"
+                                        aria-label={`Revenue bar ${r.revenue.toFixed(1)}`}
                                         style={{ width: `${Math.round((r.revenue / maxV) * 140)}px`, background: barCol }}
                                     />
                                 </td>
@@ -100,7 +168,7 @@ export func InteractiveWorkspace({ theme }) {
                     </tbody>
                 </table>
             </div>
-            <div className="table-scroll-hint" aria-hidden="true">Swipe table horizontally to inspect all columns</div>
+            <div className="table-scroll-hint" aria-hidden="true">Swipe or press arrow keys to inspect all columns</div>
         </div>
     )
 }

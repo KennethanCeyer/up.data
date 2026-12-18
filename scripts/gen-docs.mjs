@@ -59,8 +59,20 @@ const MODULE_META = [
   {
     "id": "codec",
     "file": "codec.up",
-    "title": "CSV, TSV, JSON, JSONL, and .updf I/O",
-    "summary": "RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files."
+    "title": "CSV & TSV Parallel Codec",
+    "summary": "Multi-threaded 64-bit SWAR CSV/TSV parser, RFC 4180 multi-line/BOM fallback, projection pushdown, and type inference."
+  },
+  {
+    "id": "codec-structured",
+    "file": "codec_structured.up",
+    "title": "JSON, JSONL, TOML, YAML & XLSX Codecs",
+    "summary": "Structured document and spreadsheet codecs with BOM stripping, malformed-line tolerance, and ZIP magic guards."
+  },
+  {
+    "id": "codec-updf",
+    "file": "codec_updf.up",
+    "title": "UPDF Binary Columnar Codec",
+    "summary": "Parallel row-group striped LZ4 + xxhash64 `.updf` v3/v2 containers with legacy v1 zlib compatibility."
   },
   {
     "id": "lazy",

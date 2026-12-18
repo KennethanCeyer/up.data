@@ -1,0 +1,167 @@
+# Null and IEEE-754 NaN boundary tests across Series, Rolling windows, GroupBy, Joins, Pivot, and describe()
+
+import {
+    DTYPE_INT, Series, dfFromSeries, dfJoin, dfJoinAsof, seriesFloat, seriesInt,
+    seriesNullableFloat, seriesNullableStr, seriesStr
+} from mod
+
+test "NaN normalization in seriesFloat/seriesNullableFloat and rolling window boundaries" {
+    nan = 0.0 / 0.0
+    s = seriesFloat("x", [10.0, nan, 30.0, 40.0, nan, 60.0])
+    assertEq(s.nullCount(), 2)
+    assert(s.isValidAt(0))
+    assert(!s.isValidAt(1))
+    assertEq(s.atStr(1), "null")
+    vNan = s.atFloat(1)
+    assert(vNan != vNan)
+    assert(abs(s.sum() - 140.0) < 1e-9)
+    assert(abs(s.mean() - 35.0) < 1e-9)
+    assertEq(s.dropna().len(), 4)
+    assert(abs(s.fillnaFloat(0.0).sum() - 140.0) < 1e-9)
+
+    # seriesNullableFloat also normalizes NaN entries that were marked valid=true
+    sn = seriesNullableFloat("y", [1.0, nan, 3.0, 4.0], [true, true, false, true])
+    assertEq(sn.nullCount(), 2)
+    assert(!sn.isValidAt(1))
+    assert(!sn.isValidAt(2))
+    assert(abs(sn.sum() - 5.0) < 1e-9)
+
+    # Rolling windows: NaN must NOT poison subsequent windows after sliding out
+    rMean = s.rollingMean(2)
+    assert(!rMean.isValidAt(0))
+    assert(rMean.isValidAt(1))
+    assert(abs(rMean.atFloat(1) - 10.0) < 1e-9)
+    assert(abs(rMean.atFloat(2) - 30.0) < 1e-9)
+    assert(abs(rMean.atFloat(3) - 35.0) < 1e-9)
+    assert(abs(rMean.atFloat(4) - 40.0) < 1e-9)
+    assert(abs(rMean.atFloat(5) - 60.0) < 1e-9)
+
+    rSum = s.rollingSum(2)
+    assert(abs(rSum.atFloat(3) - 70.0) < 1e-9)
+    assert(abs(rSum.atFloat(5) - 60.0) < 1e-9)
+
+    rMin = s.rollingMin(2)
+    rMax = s.rollingMax(2)
+    assert(abs(rMin.atFloat(3) - 30.0) < 1e-9)
+    assert(abs(rMax.atFloat(3) - 40.0) < 1e-9)
+    assert(abs(rMin.atFloat(5) - 60.0) < 1e-9)
+    assert(abs(rMax.atFloat(5) - 60.0) < 1e-9)
+
+    rStd = s.rollingStd(3)
+    assert(!rStd.isValidAt(0))
+    assert(!rStd.isValidAt(1))
+    assert(rStd.isValidAt(2))
+    assert(rStd.atFloat(2) > 14.0 && rStd.atFloat(2) < 14.2)
+
+    # All-null rolling windows remain invalid (never divide by zero or leak garbage)
+    allNull = seriesFloat("all_nan", [nan, nan, nan, nan])
+    assertEq(allNull.nullCount(), 4)
+    anMean = allNull.rollingMean(2)
+    anMin = allNull.rollingMin(2)
+    anMax = allNull.rollingMax(2)
+    assertEq(anMean.nullCount(), 4)
+    assertEq(anMin.nullCount(), 4)
+    assertEq(anMax.nullCount(), 4)
+}
+
+test "GroupBy, Pivot, Join, and describe() null and NaN edge boundaries" {
+    nan = 0.0 / 0.0
+    df = dfFromSeries([
+        seriesNullableStr("grp", ["a", "a", "b", "b", "c", ""], [true, true, true, true, true, false]),
+        seriesNullableStr("cat", ["x", "y", "x", "", "x", "x"], [true, true, true, false, true, true]),
+        seriesFloat("val", [10.0, nan, 20.0, 40.0, nan, 99.0])
+    ])
+
+    # GroupBy: skips null keys, handles groups with partial nulls and all-null values
+    gb = df.groupBy("grp")
+    gSum = gb.sum("val").sortAsc("grp")
+    assertEq(gSum.nrows(), 3)
+    assertEq(gSum.col("grp").atStr(0), "a")
+    assert(abs(gSum.col("val").atFloat(0) - 10.0) < 1e-9)
+    assert(abs(gSum.col("val").atFloat(1) - 60.0) < 1e-9)
+    assert(abs(gSum.col("val").atFloat(2) - 0.0) < 1e-9)
+
+    gMean = gb.mean("val").sortAsc("grp")
+    assert(abs(gMean.col("val").atFloat(0) - 10.0) < 1e-9)
+    assert(abs(gMean.col("val").atFloat(1) - 30.0) < 1e-9)
+    assert(!gMean.col("val").isValidAt(2))
+
+    gAgg = gb.agg("val", ["count", "sum", "mean", "min", "max"]).sortAsc("grp")
+    assertEq(gAgg.nrows(), 3)
+    assertEq(gAgg.col("count").atInt(0), 2)
+    assertEq(gAgg.col("count").atInt(1), 2)
+    assertEq(gAgg.col("count").atInt(2), 1)
+    assert(!gAgg.col("mean").isValidAt(2))
+    assert(!gAgg.col("min").isValidAt(2))
+    assert(!gAgg.col("max").isValidAt(2))
+
+    # Pivot & PivotTable with missing keys, missing pivot cols, and NaN values
+    piv = df.pivotTable("grp", "cat", "val", "mean")
+    assertEq(piv.nrows(), 3)
+    assert(piv.hasCol("x"))
+    assert(piv.hasCol("y"))
+    # grp="a", cat="y" had NaN -> must be null in pivot result
+    pivSorted = piv.sortAsc("grp")
+    assert(pivSorted.col("x").isValidAt(0))
+    assert(!pivSorted.col("y").isValidAt(0))
+    # grp="c", cat="x" had NaN -> must be null
+    assert(!pivSorted.col("x").isValidAt(2))
+
+    # Hash joins with null keys: null keys must NOT match each other across left/right
+    leftDf = dfFromSeries([
+        Series("k", DTYPE_INT, List<float>(), [1, 0, 2], List<str>(), List<bool>(), [true, false, true]),
+        seriesStr("lv", ["L1", "Lnull", "L2"])
+    ])
+    rightDf = dfFromSeries([
+        Series("k", DTYPE_INT, List<float>(), [1, 0, 3], List<str>(), List<bool>(), [true, false, true]),
+        seriesStr("rv", ["R1", "Rnull", "R3"])
+    ])
+    jInner = dfJoin(leftDf, rightDf, "k", "inner")
+    assertEq(jInner.nrows(), 1)
+    assertEq(jInner.col("lv").atStr(0), "L1")
+    assertEq(jInner.col("rv").atStr(0), "R1")
+
+    jLeft = dfJoin(leftDf, rightDf, "k", "left")
+    assertEq(jLeft.nrows(), 3)
+    assert(!jLeft.col("rv").isValidAt(1))
+    assert(!jLeft.col("rv").isValidAt(2))
+
+    jAnti = dfJoin(leftDf, rightDf, "k", "anti")
+    assertEq(jAnti.nrows(), 2)
+
+    # As-of join with nulls in timestamps
+    asofL = dfFromSeries([
+        seriesNullableFloat("ts", [1.0, 0.0, 5.0], [true, false, true]),
+        seriesInt("lid", [1, 2, 3])
+    ])
+    asofR = dfFromSeries([
+        seriesNullableFloat("ts", [0.5, 0.0, 4.0], [true, false, true]),
+        seriesFloat("px", [100.0, 999.0, 105.0])
+    ])
+    jAsof = dfJoinAsof(asofL, asofR, "ts", "backward")
+    assertEq(jAsof.nrows(), 3)
+    # dfJoinAsof sorts by keyCol ascending with nulls placed last -> [1.0, 5.0, null]
+    assert(abs(jAsof.col("px").atFloat(0) - 100.0) < 1e-9)
+    assert(abs(jAsof.col("px").atFloat(1) - 105.0) < 1e-9)
+    assert(!jAsof.col("px").isValidAt(2))
+
+    # DataFrame.describe() with all-null numeric column and non-numeric-only frame
+    dfDesc = dfFromSeries([
+        seriesStr("name", ["a", "b"]),
+        seriesFloat("ok", [10.0, 20.0]),
+        seriesFloat("empty_num", [nan, nan])
+    ])
+    d = dfDesc.describe()
+    assertEq(d.nrows(), 8)
+    assert(d.hasCol("ok"))
+    assert(d.hasCol("empty_num"))
+    assert(abs(d.col("empty_num").atFloat(0) - 0.0) < 1e-9)
+    # mean/std/min/max for all-null column are normalized to null cleanly
+    assert(!d.col("empty_num").isValidAt(1))
+    assertEq(d.col("empty_num").atStr(1), "null")
+
+    # All-string DataFrame describe() returns 8-row stat frame without error
+    dfStrOnly = dfFromSeries([seriesStr("only_str", ["hello", "world"])])
+    assertEq(dfStrOnly.describe().nrows(), 8)
+    assertEq(dfStrOnly.describe().ncols(), 1)
+}

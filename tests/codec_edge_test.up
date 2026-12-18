@@ -1,0 +1,251 @@
+# Comprehensive codec edge-case tests: CSV (quotes/newlines/BOM/empty), JSON, JSONL (malformed lines), TOML, YAML, XLSX, and UPDF
+
+import bytes
+import c
+import file
+import path
+import {
+    dataStripBom, decodeUpdf, dfFromSeries, dfToCsv, dfToJson, dfToJsonl,
+    dfToToml, dfToYaml, encodeUpdf, encodeXlsx, parseCsv, parseCsvOptions, parseJson,
+    parseJsonl, parseToml, parseXlsx, parseYaml, readCsv, readJson, readJsonl, readToml,
+    readUpdf, readXlsx, readYaml, seriesBool, seriesInt, seriesNullableFloat,
+    seriesStr, splitDelimitedRecords, writeCsv, writeJson, writeJsonl, writeToml, writeUpdf,
+    writeXlsx, writeYaml, xlsxSheetNames
+} from mod
+
+## Build a UTF-8 BOM (0xEF 0xBB 0xBF) string for codec edge-case tests.
+##
+## @return 3-byte UTF-8 BOM string.
+func testUtf8Bom() -> str {
+    b = bytes.alloc(3)
+    p = c.bytesPtr(b)
+    p.writeU8(0, 239)
+    p.writeU8(1, 187)
+    p.writeU8(2, 191)
+    return b.toStr()
+}
+
+test "codec CSV edge cases: RFC 4180 quotes, embedded newlines, UTF-8 BOM, empty and header-only files" {
+    # UTF-8 BOM helper
+    bom = testUtf8Bom()
+    assertEq(dataStripBom(bom + "hello"), "hello")
+    assertEq(dataStripBom(bom), "")
+    assertEq(dataStripBom("plain"), "plain")
+
+    # 1. Unquoted fast-path CSV with UTF-8 BOM + CRLF
+    bomCsv = bom + "region,revenue,units\r\nwest,120.5,12\r\neast,98.0,10\r\n"
+    dfBom = parseCsv(bomCsv)
+    assertEq(dfBom.nrows(), 2)
+    assertEq(dfBom.ncols(), 3)
+    assert(dfBom.hasCol("region"))
+    assertEq(dfBom.col("region").atStr(0), "west")
+    assert(abs(dfBom.col("revenue").atFloat(0) - 120.5) < 1e-9)
+
+    # 2. Quoted fields with embedded commas, escaped quotes (""), and multi-line newlines (\n and \r\n)
+    quotedCsv = bom + "id,note,amount\n1,\"Hello, \"\"world\"\"\nline two\",42.5\n2,\"Seoul\r\nBusan\",100.0\n3,\"\",NA\n"
+    recs = splitDelimitedRecords(quotedCsv)
+    assertEq(len(recs), 4)
+    dfQuoted = parseCsv(quotedCsv)
+    assertEq(dfQuoted.nrows(), 3)
+    assertEq(dfQuoted.col("id").atInt(0), 1)
+    assertEq(dfQuoted.col("note").atStr(0), "Hello, \"world\"\nline two")
+    assertEq(dfQuoted.col("note").atStr(1), "Seoul\r\nBusan")
+    assert(!dfQuoted.col("note").isValidAt(2))
+    assert(!dfQuoted.col("amount").isValidAt(2))
+    assert(abs(dfQuoted.col("amount").atFloat(1) - 100.0) < 1e-9)
+
+    # 3. Roundtrip CSV containing embedded newlines and quotes
+    rtCsv = dfToCsv(dfQuoted)
+    dfRt = parseCsv(rtCsv)
+    assertEq(dfRt.nrows(), 3)
+    assertEq(dfRt.col("note").atStr(0), "Hello, \"world\"\nline two")
+
+    # 4. Empty, whitespace-only, BOM-only, and header-only CSV
+    assertEq(parseCsv("").ncols(), 0)
+    assertEq(parseCsv("   \r\n\t \n").ncols(), 0)
+    assertEq(parseCsv(bom).ncols(), 0)
+    dfHdrOnly = parseCsv("alpha,beta,gamma\n")
+    assertEq(dfHdrOnly.ncols(), 3)
+    assertEq(dfHdrOnly.nrows(), 0)
+    assert(dfHdrOnly.hasCol("alpha"))
+    assert(dfHdrOnly.hasCol("gamma"))
+
+    # 5. parseCsvOptions: custom delimiter, skipRows, headerless, BOM, and quoted newline
+    optCsv = bom + "# metadata line\n10;\"multi\nline\";true\n20;plain;false\n"
+    dfOpt = parseCsvOptions(optCsv, ";", false, 1)
+    assertEq(dfOpt.nrows(), 2)
+    assertEq(dfOpt.ncols(), 3)
+    assertEq(dfOpt.col("c0").atInt(0), 10)
+    assertEq(dfOpt.col("c1").atStr(0), "multi\nline")
+    assert(dfOpt.col("c2").atBool(0))
+    assert(!dfOpt.col("c2").atBool(1))
+    assertEq(parseCsvOptions(optCsv, ";", true, 99).ncols(), 0)
+}
+
+test "codec JSON and JSONL edge cases: BOM, malformed lines, non-object rows, and disk roundtrips" {
+    bom = testUtf8Bom()
+
+    # Empty, malformed, scalar, and single-object JSON
+    assertEq(parseJson("").ncols(), 0)
+    assertEq(parseJson(bom + "   ").ncols(), 0)
+    assertEq(parseJson("{invalid json").ncols(), 0)
+    assertEq(parseJson("12345").ncols(), 0)
+    assertEq(parseJson("[]").ncols(), 0)
+    dfSingle = parseJson(bom + "{\"city\":\"Seoul\",\"pop\":9500000,\"active\":true}")
+    assertEq(dfSingle.nrows(), 1)
+    assertEq(dfSingle.col("city").atStr(0), "Seoul")
+    assertEq(dfSingle.col("pop").atInt(0), 9500000)
+
+    # JSONL with BOM, broken lines, scalar lines, array lines, empty objects, and heterogeneous keys
+    dirtyJsonl = bom + """
+{"id": 1, "name": "alice", "score": 95.5}
+{broken json line
+12345
+[1, 2, 3]
+{}
+{"id": 2, "name": "bob", "score": null, "extra": true}
+not json at all
+{"id": 3, "name": "carol", "score": 88.0}
+"""
+    dfJl = parseJsonl(dirtyJsonl)
+    assertEq(dfJl.nrows(), 3)
+    assertEq(dfJl.ncols(), 4)
+    assertEq(dfJl.col("id").atInt(0), 1)
+    assertEq(dfJl.col("id").atInt(2), 3)
+    assert(!dfJl.col("score").isValidAt(1))
+    assert(!dfJl.col("extra").isValidAt(0))
+    assert(dfJl.col("extra").atBool(1))
+
+    # All-corrupt JSONL returns empty DataFrame safely
+    assertEq(parseJsonl("{bad\n[1,2]\n\"str\"\n").ncols(), 0)
+
+    # Disk roundtrip for JSON & JSONL
+    tmpDir = file.tempDir()
+    pJson = path.join(tmpDir, "up_data_edge_codec.json")
+    pJsonl = path.join(tmpDir, "up_data_edge_codec.jsonl")
+    pCsv = path.join(tmpDir, "up_data_edge_codec.csv")
+    writeJson(pJson, dfJl)
+    writeJsonl(pJsonl, dfJl)
+    writeCsv(pCsv, dfJl)
+    assertEq(readJson(pJson).nrows(), 3)
+    assertEq(readJsonl(pJsonl).nrows(), 3)
+    assertEq(readCsv(pCsv).nrows(), 3)
+    assert(dfToJson(dfJl).contains("alice"))
+    assert(dfToJsonl(dfJl).contains("carol"))
+    _ = file.remove(pJson)
+    _ = file.remove(pJsonl)
+    _ = file.remove(pCsv)
+}
+
+test "codec TOML, YAML, XLSX, and UPDF edge cases and roundtrips" {
+    bom = testUtf8Bom()
+    base = dfFromSeries([
+        seriesStr("city", ["서울", "부산", "제주"]),
+        seriesInt("stores", [12, 8, 4]),
+        seriesNullableFloat("revenue", [150.5, 0.0, 72.25], [true, false, true]),
+        seriesBool("active", [true, false, true])
+    ])
+
+    # 1. TOML roundtrip + custom array-of-tables + flat object + empty/malformed
+    tomlText = base.toToml()
+    assert(tomlText.contains("[[rows]]"))
+    dfToml = parseToml(bom + tomlText)
+    assertEq(dfToml.nrows(), 3)
+    assertEq(dfToml.col("city").atStr(0), "서울")
+    assertEq(dfToml.col("stores").atInt(1), 8)
+    assert(!dfToml.col("revenue").isValidAt(1))
+    assert(abs(dfToml.col("revenue").atFloat(2) - 72.25) < 1e-6)
+
+    customToml = "[[workers]]\nname = \"w1\"\nthreads = 4\n\n[[workers]]\nname = \"w2\"\nthreads = 8\n"
+    dfWorkers = parseToml(customToml)
+    assertEq(dfWorkers.nrows(), 2)
+    assertEq(dfWorkers.col("threads").atInt(1), 8)
+
+    flatToml = "service = \"up.data\"\nport = 8080\n"
+    dfFlatToml = parseToml(flatToml)
+    assertEq(dfFlatToml.nrows(), 1)
+    assertEq(dfFlatToml.col("port").atInt(0), 8080)
+
+    assertEq(parseToml("").ncols(), 0)
+    assertEq(parseToml("   \n").ncols(), 0)
+    assertEq(parseToml("not valid === [[[").ncols(), 0)
+
+    # 2. YAML roundtrip + keyed sequence + flat mapping + empty/malformed
+    yamlText = base.toYaml()
+    dfYaml = parseYaml(bom + yamlText)
+    assertEq(dfYaml.nrows(), 3)
+    assertEq(dfYaml.col("city").atStr(2), "제주")
+    assertEq(dfYaml.col("stores").atInt(0), 12)
+    assert(!dfYaml.col("revenue").isValidAt(1))
+
+    keyedYaml = "items:\n  - id: 1\n    label: alpha\n  - id: 2\n    label: beta\n"
+    dfKeyedYaml = parseYaml(keyedYaml)
+    assertEq(dfKeyedYaml.nrows(), 2)
+    assertEq(dfKeyedYaml.col("label").atStr(1), "beta")
+
+    flatYaml = "env: prod\nreplicas: 3\n"
+    dfFlatYaml = parseYaml(flatYaml)
+    assertEq(dfFlatYaml.nrows(), 1)
+    assertEq(dfFlatYaml.col("replicas").atInt(0), 3)
+
+    assertEq(parseYaml("").ncols(), 0)
+    assertEq(parseYaml(bom + "   ").ncols(), 0)
+
+    # 3. XLSX encode/decode, sheet names, missing sheet, corrupt/empty bytes guard
+    xlsxBytes = base.toXlsx("Sales")
+    sheets = xlsxSheetNames(xlsxBytes)
+    assertEq(len(sheets), 1)
+    assertEq(sheets[0], "Sales")
+
+    dfXlsx = parseXlsx(xlsxBytes, "Sales")
+    assertEq(dfXlsx.nrows(), 3)
+    assertEq(dfXlsx.col("city").atStr(0), "서울")
+    assertEq(dfXlsx.col("stores").atInt(2), 4)
+    assert(abs(dfXlsx.col("revenue").atFloat(0) - 150.5) < 1e-6)
+    assert(!dfXlsx.col("revenue").isValidAt(1))
+    assert(dfXlsx.col("active").atBool(0))
+    assert(!dfXlsx.col("active").atBool(1))
+
+    # Empty sheetName selects first sheet automatically; missing sheet returns empty DataFrame
+    assertEq(parseXlsx(xlsxBytes, "").nrows(), 3)
+    assertEq(parseXlsx(xlsxBytes, "MissingSheet").ncols(), 0)
+
+    # Empty / corrupt bytes never crash XLSX codec
+    emptyBytes = bytes.fromStr("")
+    badBytes = bytes.fromStr("not a zip archive")
+    assertEq(len(xlsxSheetNames(emptyBytes)), 0)
+    assertEq(len(xlsxSheetNames(badBytes)), 0)
+    assertEq(parseXlsx(emptyBytes, "").ncols(), 0)
+    assertEq(parseXlsx(badBytes, "Sales").ncols(), 0)
+
+    # Default sheet name when empty string passed to encodeXlsx
+    defXlsx = encodeXlsx(base, "")
+    assertEq(xlsxSheetNames(defXlsx)[0], "Sheet1")
+
+    # Disk roundtrips for TOML, YAML, XLSX, UPDF (including fluent DataFrame.write*)
+    tmpDir = file.tempDir()
+    pToml = path.join(tmpDir, "up_data_edge.toml")
+    pYaml = path.join(tmpDir, "up_data_edge.yaml")
+    pXlsx = path.join(tmpDir, "up_data_edge.xlsx")
+    pUpdf = path.join(tmpDir, "up_data_edge.updf")
+    _ = base.writeToml(pToml).writeYaml(pYaml).writeXlsx(pXlsx, "Report").writeUpdf(pUpdf)
+    assertEq(readToml(pToml).nrows(), 3)
+    assertEq(readYaml(pYaml).nrows(), 3)
+    assertEq(readXlsx(pXlsx, "Report").nrows(), 3)
+    assertEq(readUpdf(pUpdf).col("city").atStr(0), "서울")
+
+    # Also exercise free functions writeToml/writeYaml/writeXlsx/writeUpdf & UPDF binary roundtrip
+    writeToml(pToml, base)
+    writeYaml(pYaml, base)
+    writeXlsx(pXlsx, base, "SheetA")
+    writeUpdf(pUpdf, base)
+    assertEq(readXlsx(pXlsx, "SheetA").nrows(), 3)
+    assertEq(decodeUpdf(encodeUpdf(base)).nrows(), 3)
+    assert(dfToToml(base).contains("서울"))
+    assert(dfToYaml(base).contains("제주"))
+
+    _ = file.remove(pToml)
+    _ = file.remove(pYaml)
+    _ = file.remove(pXlsx)
+    _ = file.remove(pUpdf)
+}

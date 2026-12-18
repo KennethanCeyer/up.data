@@ -10,10 +10,12 @@ import {
 } from series
 import { GroupBy, dfGroupBy, dfGroupByMulti } from groupby
 import { dfJoin, dfJoinAsof, dfJoinOn } from join
+import { buildInferredSeries, dfToCsv, dfToTsv, writeCsv, writeTsv } from codec
 import {
-    buildInferredSeries, dfToCsv, dfToJson, dfToJsonl, dfToTsv, encodeUpdf,
-    writeCsv, writeJson, writeJsonl, writeTsv, writeUpdf
-} from codec
+    dfToJson, dfToJsonl, dfToToml, dfToYaml, encodeXlsx,
+    writeJson, writeJsonl, writeToml, writeXlsx, writeYaml
+} from codec_structured
+import { encodeUpdf, writeUpdf } from codec_updf
 import { LazyFrame, PartitionedFrame, dfPartition, scanFrame } from lazy
 import { renderTerminalTable, toUpnoteTableJson } from terminal
 import { dfAssignExpr, dfEval, dfQuery } from query
@@ -2191,6 +2193,56 @@ class DataFrame {
     ## @return This DataFrame.
     func writeUpdf(path: str) -> DataFrame {
         writeUpdf(path, this)
+        return this
+    }
+
+    ## Serialize this DataFrame to TOML format (`[[rows]]` array-of-tables).
+    ##
+    ## @return TOML string.
+    func toToml() -> str {
+        return dfToToml(this)
+    }
+
+    ## Write this DataFrame as a TOML file and return `this` for continued fluent chaining.
+    ##
+    ## @param path Destination .toml path.
+    ## @return This DataFrame.
+    func writeToml(path: str) -> DataFrame {
+        writeToml(path, this)
+        return this
+    }
+
+    ## Serialize this DataFrame to YAML format (sequence of row mappings).
+    ##
+    ## @return YAML string.
+    func toYaml() -> str {
+        return dfToYaml(this)
+    }
+
+    ## Write this DataFrame as a YAML file and return `this` for continued fluent chaining.
+    ##
+    ## @param path Destination .yaml path.
+    ## @return This DataFrame.
+    func writeYaml(path: str) -> DataFrame {
+        writeYaml(path, this)
+        return this
+    }
+
+    ## Encode this DataFrame as a single-sheet `.xlsx` spreadsheet payload.
+    ##
+    ## @param sheetName Output worksheet name (defaults to "Sheet1" when empty).
+    ## @return Encoded .xlsx Bytes.
+    func toXlsx(sheetName: str) -> Bytes {
+        return encodeXlsx(this, sheetName)
+    }
+
+    ## Write this DataFrame as an `.xlsx` file and return `this` for continued fluent chaining.
+    ##
+    ## @param path Destination .xlsx path.
+    ## @param sheetName Output worksheet name (defaults to "Sheet1" when empty).
+    ## @return This DataFrame.
+    func writeXlsx(path: str, sheetName: str) -> DataFrame {
+        writeXlsx(path, this, sheetName)
         return this
     }
 

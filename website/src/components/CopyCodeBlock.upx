@@ -1,0 +1,94 @@
+import { useState } from 'react'
+import { highlightCode } from 'wrapup'
+
+func copyFallbackTextarea(text) {
+    if typeof document === "undefined" { return false }
+    try {
+        const ta = document.createElement("textarea")
+        ta.value = text
+        ta.setAttribute("readonly", "")
+        ta.style.position = "fixed"
+        ta.style.opacity = "0"
+        document.body.appendChild(ta)
+        ta.select()
+        const ok = document.execCommand("copy")
+        document.body.removeChild(ta)
+        return ok
+    } catch (e) {
+        return false
+    }
+}
+
+func copyTextToClipboard(text) {
+    if typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText {
+        return navigator.clipboard.writeText(text).then(() => true).catch(() => copyFallbackTextarea(text))
+    }
+    return Promise.resolve(copyFallbackTextarea(text))
+}
+
+export func CopyCodeBlock({ code, lang = "up", label = "Code snippet", compact = false }) {
+    const [copied, setCopied] = useState(false)
+
+    const onCopy = () => {
+        copyTextToClipboard(code).then((ok) => {
+            if ok {
+                setCopied(true)
+                setTimeout(() => { setCopied(false) }, 1800)
+            }
+        })
+    }
+
+    return (
+        <div className={compact ? "code-shell code-shell-compact" : "code-shell"}>
+            <div className="code-shell-head">
+                <span className="code-shell-label">{label}</span>
+                <button
+                    type="button"
+                    className={copied ? "copy-btn copy-btn-copied" : "copy-btn"}
+                    onClick={onCopy}
+                    aria-label={copied ? `${label} copied` : `Copy ${label}`}
+                >
+                    <i className={copied ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
+                    <span>{copied ? "Copied" : "Copy"}</span>
+                </button>
+            </div>
+            <pre className={compact ? "code-card nb-code-preview" : "code-card"} tabIndex={0} aria-label={label}>
+                <code>{highlightCode(code, lang)}</code>
+            </pre>
+            <span className="sr-only" role="status" aria-live="polite">
+                {copied ? `${label} copied to clipboard.` : ""}
+            </span>
+        </div>
+    )
+}
+
+export func InstallCopyPill({ command = "up pkg add up.data" }) {
+    const [copied, setCopied] = useState(false)
+
+    const onCopy = () => {
+        copyTextToClipboard(command).then((ok) => {
+            if ok {
+                setCopied(true)
+                setTimeout(() => { setCopied(false) }, 1800)
+            }
+        })
+    }
+
+    return (
+        <div className="install-pill">
+            <code>$ {command}</code>
+            <button
+                type="button"
+                className={copied ? "copy-btn copy-btn-inline copy-btn-copied" : "copy-btn copy-btn-inline"}
+                onClick={onCopy}
+                aria-label={copied ? "Install command copied" : `Copy install command: ${command}`}
+            >
+                <i className={copied ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
+                <span>{copied ? "Copied" : "Copy"}</span>
+            </button>
+            <span className="sr-only" role="status" aria-live="polite">
+                {copied ? "Install command copied to clipboard." : ""}
+            </span>
+        </div>
+    )
+}

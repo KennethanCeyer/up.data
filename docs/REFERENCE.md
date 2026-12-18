@@ -1,6 +1,6 @@
 # up.data API Reference
 
-Complete API reference for `up.data` covering 538 exported symbols across 9 modules.
+Complete API reference for `up.data` covering 568 exported symbols across 11 modules.
 
 ## Modules
 
@@ -8,13 +8,15 @@ Complete API reference for `up.data` covering 538 exported symbols across 9 modu
 | --- | --- | ---: | --- |
 | [Package Entry Point](#mod) | `src/mod.up` | 1 | Unified re-export of all up.data subsystems and package version metadata. |
 | [Typed Series](#series) | `src/series.up` | 151 | Columnar vectors with null masks, arithmetic, statistics, string ops, rolling windows, and sorting. |
-| [DataFrame & DataRow](#dataframe) | `src/dataframe.up` | 163 | Fluent chainable tabular container, DataRow upquery views, filtering, sorting, reshaping, stats, joins, I/O, and parallel reductions. |
+| [DataFrame & DataRow](#dataframe) | `src/dataframe.up` | 169 | Fluent chainable tabular container, DataRow upquery views, filtering, sorting, reshaping, stats, joins, I/O, and parallel reductions. |
 | [Declarative Query & Eval Engine](#query) | `src/query.up` | 37 | Vectorized Pandas-style boolean query filtering (`df.query`), computed column expressions (`df.assignExpr`), and multi-statement scripts (`df.eval`). |
 | [GroupBy Aggregations](#groupby) | `src/groupby.up` | 28 | Hash-partitioned group aggregations (count, sum, mean, min, max, std, median, and multi-metric summary). |
 | [Relational Hash Joins](#join) | `src/join.up` | 6 | Inner, left, right, outer, semi, anti, and cross joins with automatic column collision suffixes. |
-| [CSV, TSV, JSON, JSONL, and .updf I/O](#codec) | `src/codec.up` | 50 | RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files. |
+| [CSV & TSV Parallel Codec](#codec) | `src/codec.up` | 34 | Multi-threaded 64-bit SWAR CSV/TSV parser, RFC 4180 multi-line/BOM fallback, projection pushdown, and type inference. |
+| [JSON, JSONL, TOML, YAML & XLSX Codecs](#codec-structured) | `src/codec_structured.up` | 27 | Structured document and spreadsheet codecs with BOM stripping, malformed-line tolerance, and ZIP magic guards. |
+| [UPDF Binary Columnar Codec](#codec-updf) | `src/codec_updf.up` | 9 | Parallel row-group striped LZ4 + xxhash64 `.updf` v3/v2 containers with legacy v1 zlib compatibility. |
 | [Lazy Query Planner and Partitioned Frames](#lazy) | `src/lazy.up` | 98 | Deferred LazyFrame optimization with predicate pushdown plus Dask-style PartitionedFrame parallel reductions via upflow. |
-| [Terminal & upnote Display](#terminal) | `src/terminal.up` | 4 | Unicode box-drawing terminal table renderer and upnote structured MIME serializer. |
+| [Terminal & upnote Display](#terminal) | `src/terminal.up` | 8 | Unicode box-drawing terminal table renderer and upnote structured MIME serializer. |
 
 <a id="mod"></a>
 ## Package Entry Point
@@ -1737,7 +1739,7 @@ Returns: Index of minimum value or -1.
 func seriesFloat(name: str, vals: List<float>) -> Series
 ```
 
-Create a non-null float64 Series (zero-overhead omitted validity bitmap).
+Create a float64 Series (zero-overhead omitted validity bitmap when no NaN values exist; IEEE-754 NaN entries are marked null).
 
 Parameters:
 - `name`: Column name.
@@ -1751,7 +1753,7 @@ Returns: Constructed float64 Series.
 func seriesNullableFloat(name: str, vals: List<float>, valid: List<bool>) -> Series
 ```
 
-Create a nullable float64 Series with an explicit validity bitmap.
+Create a nullable float64 Series with an explicit validity bitmap (IEEE-754 NaN entries are also normalized to null).
 
 Parameters:
 - `name`: Column name.
@@ -3917,6 +3919,79 @@ Parameters:
 
 Returns: This DataFrame.
 
+### `DataFrame.toToml`
+
+```up
+func DataFrame.toToml() -> str
+```
+
+Serialize this DataFrame to TOML format (`[[rows]]` array-of-tables).
+
+Returns: TOML string.
+
+### `DataFrame.writeToml`
+
+```up
+func DataFrame.writeToml(path: str) -> DataFrame
+```
+
+Write this DataFrame as a TOML file and return `this` for continued fluent chaining.
+
+Parameters:
+- `path`: Destination .toml path.
+
+Returns: This DataFrame.
+
+### `DataFrame.toYaml`
+
+```up
+func DataFrame.toYaml() -> str
+```
+
+Serialize this DataFrame to YAML format (sequence of row mappings).
+
+Returns: YAML string.
+
+### `DataFrame.writeYaml`
+
+```up
+func DataFrame.writeYaml(path: str) -> DataFrame
+```
+
+Write this DataFrame as a YAML file and return `this` for continued fluent chaining.
+
+Parameters:
+- `path`: Destination .yaml path.
+
+Returns: This DataFrame.
+
+### `DataFrame.toXlsx`
+
+```up
+func DataFrame.toXlsx(sheetName: str) -> Bytes
+```
+
+Encode this DataFrame as a single-sheet `.xlsx` spreadsheet payload.
+
+Parameters:
+- `sheetName`: Output worksheet name (defaults to "Sheet1" when empty).
+
+Returns: Encoded .xlsx Bytes.
+
+### `DataFrame.writeXlsx`
+
+```up
+func DataFrame.writeXlsx(path: str, sheetName: str) -> DataFrame
+```
+
+Write this DataFrame as an `.xlsx` file and return `this` for continued fluent chaining.
+
+Parameters:
+- `path`: Destination .xlsx path.
+- `sheetName`: Output worksheet name (defaults to "Sheet1" when empty).
+
+Returns: This DataFrame.
+
 ### `DataFrame.toTable`
 
 ```up
@@ -5001,9 +5076,35 @@ Parameters:
 Returns: Left-aligned DataFrame enriched with matched right columns.
 
 <a id="codec"></a>
-## CSV, TSV, JSON, JSONL, and .updf I/O
+## CSV & TSV Parallel Codec
 
-RFC 4180 CSV/TSV with type inference, JSON/JSONL codecs, and CRC32-verified zlib .updf binary files.
+Multi-threaded 64-bit SWAR CSV/TSV parser, RFC 4180 multi-line/BOM fallback, projection pushdown, and type inference.
+
+### `dataStripBom`
+
+```up
+func dataStripBom(text: str) -> str
+```
+
+Strip a leading UTF-8 Byte Order Mark (BOM, 0xEF 0xBB 0xBF) from a text string if present.
+
+Parameters:
+- `text`: Input UTF-8 string.
+
+Returns: String without leading UTF-8 BOM.
+
+### `splitDelimitedRecords`
+
+```up
+func splitDelimitedRecords(text: str) -> List<str>
+```
+
+Split RFC 4180 delimited text into logical records while preserving newlines inside double-quoted fields.
+
+Parameters:
+- `text`: Raw delimited text (leading UTF-8 BOM is stripped automatically).
+
+Returns: Non-empty logical CSV/TSV record strings.
 
 ### `dataIsNullToken`
 
@@ -5232,7 +5333,7 @@ Returns: Typed Series (bool, int, float, or str).
 func parseDelimitedLegacy(text: str, sep: str) -> DataFrame
 ```
 
-RFC 4180 fallback parser handling quoted fields, embedded delimiters, and arbitrary null/widening edge cases.
+RFC 4180 fallback parser handling quoted fields, embedded newlines/delimiters, UTF-8 BOM, and arbitrary null/widening edge cases.
 
 Parameters:
 - `text`: Full delimited text payload.
@@ -5380,32 +5481,6 @@ Parameters:
 
 Returns: Parsed DataFrame.
 
-### `parseJson`
-
-```up
-func parseJson(text: str) -> DataFrame
-```
-
-Parse a JSON array of row objects into a typed DataFrame.
-
-Parameters:
-- `text`: JSON text containing an array of JSON objects.
-
-Returns: Parsed DataFrame.
-
-### `readJson`
-
-```up
-func readJson(path: str) -> DataFrame
-```
-
-Read and parse a JSON array file from disk into a typed DataFrame.
-
-Parameters:
-- `path`: Filesystem path to a .json file.
-
-Returns: Parsed DataFrame.
-
 ### `escapeDelimitedField`
 
 ```up
@@ -5484,6 +5559,11 @@ Parameters:
 - `path`: Output .tsv path.
 - `df`: DataFrame to write.
 
+<a id="codec-structured"></a>
+## JSON, JSONL, TOML, YAML & XLSX Codecs
+
+Structured document and spreadsheet codecs with BOM stripping, malformed-line tolerance, and ZIP magic guards.
+
 ### `dataEscapeJson`
 
 ```up
@@ -5496,6 +5576,84 @@ Parameters:
 - `s`: Raw string.
 
 Returns: JSON-escaped inner string (without surrounding quotes).
+
+### `dataJsonScalarCell`
+
+```up
+func dataJsonScalarCell(v: Json) -> str
+```
+
+Convert a single scalar Json value into a string cell suitable for type inference.
+
+Parameters:
+- `v`: Parsed Json value.
+
+Returns: Normalized cell string (empty string for null or unsupported composite values).
+
+### `dfFromJsonObjects`
+
+```up
+func dfFromJsonObjects(rows: List<Json>) -> DataFrame
+```
+
+Materialize a list of JSON row objects into a typed DataFrame with unified column discovery.
+
+Parameters:
+- `rows`: List of Json values (non-object entries are skipped safely).
+
+Returns: Typed DataFrame (or empty DataFrame when no valid object rows exist).
+
+### `dfToJsonNode`
+
+```up
+func dfToJsonNode(df: DataFrame) -> Json
+```
+
+Convert a DataFrame into a Json array of row objects for structured serialization.
+
+Parameters:
+- `df`: Input DataFrame.
+
+Returns: Json array containing one object per row.
+
+### `dfFromStructuredDoc`
+
+```up
+func dfFromStructuredDoc(root: Json) -> DataFrame
+```
+
+Extract tabular rows from a parsed structured document (array of objects, table-keyed object, or single flat object).
+
+Parameters:
+- `root`: Root parsed Json node (from JSON, TOML, or YAML).
+
+Returns: Typed DataFrame.
+
+### `parseJson`
+
+```up
+func parseJson(text: str) -> DataFrame
+```
+
+Parse a JSON array of row objects (or single object) into a typed DataFrame.
+
+Parameters:
+- `text`: JSON text containing an array of JSON objects (UTF-8 BOM is stripped automatically).
+
+Returns: Parsed DataFrame (empty DataFrame on empty or invalid JSON).
+
+### `readJson`
+
+```up
+func readJson(path: str) -> DataFrame
+```
+
+Read and parse a JSON array file from disk into a typed DataFrame.
+
+Parameters:
+- `path`: Filesystem path to a .json file.
+
+Returns: Parsed DataFrame.
 
 ### `dfToJson`
 
@@ -5541,10 +5699,10 @@ Returns: JSONL string.
 func parseJsonl(text: str) -> DataFrame
 ```
 
-Parse a JSONL (newline-delimited JSON objects) payload into a typed DataFrame.
+Parse a JSONL (newline-delimited JSON objects) payload into a typed DataFrame, safely skipping blank or malformed lines.
 
 Parameters:
-- `text`: JSONL text with one JSON object per non-empty line.
+- `text`: JSONL text with one JSON object per line (UTF-8 BOM is stripped automatically).
 
 Returns: Parsed DataFrame.
 
@@ -5572,6 +5730,194 @@ Write a DataFrame to a JSONL file on disk.
 Parameters:
 - `path`: Output .jsonl path.
 - `df`: DataFrame to write.
+
+### `parseToml`
+
+```up
+func parseToml(text: str) -> DataFrame
+```
+
+Parse TOML tabular data (`[[rows]]` array-of-tables, first array-of-tables key, or flat document) into a typed DataFrame.
+
+Parameters:
+- `text`: TOML document string.
+
+Returns: Parsed DataFrame (empty DataFrame on empty or malformed TOML).
+
+### `readToml`
+
+```up
+func readToml(path: str) -> DataFrame
+```
+
+Read and parse a TOML file from disk into a typed DataFrame.
+
+Parameters:
+- `path`: Filesystem path to a .toml file.
+
+Returns: Parsed DataFrame.
+
+### `dfToToml`
+
+```up
+func dfToToml(df: DataFrame) -> str
+```
+
+Serialize a DataFrame into TOML format as a `[[rows]]` array-of-tables document.
+
+Parameters:
+- `df`: Input DataFrame.
+
+Returns: TOML string.
+
+### `writeToml`
+
+```up
+func writeToml(path: str, df: DataFrame) -> nil
+```
+
+Write a DataFrame to a TOML file on disk.
+
+Parameters:
+- `path`: Output .toml file path.
+- `df`: DataFrame to write.
+
+### `parseYaml`
+
+```up
+func parseYaml(text: str) -> DataFrame
+```
+
+Parse YAML tabular data (top-level sequence of mappings, `rows:` sequence, or flat mapping) into a typed DataFrame.
+
+Parameters:
+- `text`: YAML document string.
+
+Returns: Parsed DataFrame (empty DataFrame on empty or malformed YAML).
+
+### `readYaml`
+
+```up
+func readYaml(path: str) -> DataFrame
+```
+
+Read and parse a YAML file from disk into a typed DataFrame.
+
+Parameters:
+- `path`: Filesystem path to a .yaml or .yml file.
+
+Returns: Parsed DataFrame.
+
+### `dfToYaml`
+
+```up
+func dfToYaml(df: DataFrame) -> str
+```
+
+Serialize a DataFrame into YAML format as a sequence of row mappings.
+
+Parameters:
+- `df`: Input DataFrame.
+
+Returns: YAML string.
+
+### `writeYaml`
+
+```up
+func writeYaml(path: str, df: DataFrame) -> nil
+```
+
+Write a DataFrame to a YAML file on disk.
+
+Parameters:
+- `path`: Output .yaml file path.
+- `df`: DataFrame to write.
+
+### `dataHasZipMagic`
+
+```up
+func dataHasZipMagic(data: Bytes) -> bool
+```
+
+Check whether raw bytes start with a valid ZIP/XLSX local file header signature ("PK\x03\x04").
+
+Parameters:
+- `data`: Candidate binary payload.
+
+Returns: True when payload starts with ZIP signature bytes.
+
+### `xlsxSheetNames`
+
+```up
+func xlsxSheetNames(data: Bytes) -> List<str>
+```
+
+List worksheet names in an XLSX binary payload (returns an empty list on invalid or empty bytes).
+
+Parameters:
+- `data`: Raw .xlsx file Bytes.
+
+Returns: Ordered list of worksheet names.
+
+### `parseXlsx`
+
+```up
+func parseXlsx(data: Bytes, sheetName: str) -> DataFrame
+```
+
+Parse a worksheet from XLSX binary bytes into a typed DataFrame (uses first sheet when sheetName is empty).
+
+Parameters:
+- `data`: Raw .xlsx file Bytes.
+- `sheetName`: Target worksheet name ("" selects the first available sheet).
+
+Returns: Parsed DataFrame (empty DataFrame on invalid bytes, missing sheet, or empty sheet).
+
+### `readXlsx`
+
+```up
+func readXlsx(path: str, sheetName: str) -> DataFrame
+```
+
+Read and parse a worksheet from an .xlsx file on disk into a typed DataFrame.
+
+Parameters:
+- `path`: Filesystem path to an .xlsx file.
+- `sheetName`: Target worksheet name ("" selects the first sheet).
+
+Returns: Parsed DataFrame.
+
+### `encodeXlsx`
+
+```up
+func encodeXlsx(df: DataFrame, sheetName: str) -> Bytes
+```
+
+Encode a DataFrame into an XLSX binary workbook containing a single worksheet.
+
+Parameters:
+- `df`: Input DataFrame.
+- `sheetName`: Output worksheet name (defaults to "Sheet1" when empty).
+
+Returns: Encoded .xlsx Bytes payload.
+
+### `writeXlsx`
+
+```up
+func writeXlsx(path: str, df: DataFrame, sheetName: str) -> nil
+```
+
+Write a DataFrame to an .xlsx spreadsheet file on disk.
+
+Parameters:
+- `path`: Destination .xlsx file path.
+- `df`: DataFrame to write.
+- `sheetName`: Worksheet name (defaults to "Sheet1" when empty).
+
+<a id="codec-updf"></a>
+## UPDF Binary Columnar Codec
+
+Parallel row-group striped LZ4 + xxhash64 `.updf` v3/v2 containers with legacy v1 zlib compatibility.
 
 ### `updfDecodeNumericWorker`
 
@@ -6878,20 +7224,73 @@ Returns: PartitionedFrame ready for parallel reductions and map-reduce aggregati
 
 Unicode box-drawing terminal table renderer and upnote structured MIME serializer.
 
+### `dataIsWideCodepoint`
+
+```up
+func dataIsWideCodepoint(cp: int) -> bool
+```
+
+Check whether a Unicode codepoint occupies two terminal cells (Hangul, CJK, Fullwidth, or wide Emoji).
+
+Parameters:
+- `cp`: Unicode scalar codepoint value.
+
+Returns: True when the character renders double-width in monospace terminals.
+
+### `dataIsZeroWidthCodepoint`
+
+```up
+func dataIsZeroWidthCodepoint(cp: int) -> bool
+```
+
+Check whether a Unicode codepoint is zero-width (combining diacritical marks, variation selectors, zero-width joiners, or BOM).
+
+Parameters:
+- `cp`: Unicode scalar codepoint value.
+
+Returns: True when the character occupies zero terminal columns.
+
+### `dataDisplayWidth`
+
+```up
+func dataDisplayWidth(text: str) -> int
+```
+
+Compute the terminal monospace display width of a UTF-8 string (accounting for Hangul/CJK wide glyphs and zero-width marks).
+
+Parameters:
+- `text`: Input UTF-8 string.
+
+Returns: Visual column width in monospace cells.
+
+### `dataSanitizeCell`
+
+```up
+func dataSanitizeCell(text: str, maxWidth: int) -> str
+```
+
+Sanitize a table cell for single-line rendering and optionally truncate at UTF-8 codepoint boundaries to maxWidth visual columns.
+
+Parameters:
+- `text`: Raw cell text.
+- `maxWidth`: Maximum visual column width (<= 0 disables truncation).
+
+Returns: Clean single-line cell text fitting within maxWidth.
+
 ### `dataPadCell`
 
 ```up
 func dataPadCell(text: str, width: int, rightAlign: bool) -> str
 ```
 
-Pad a cell string on the left or right with spaces to reach width.
+Pad a cell string on the left or right with spaces to reach a target monospace visual width.
 
 Parameters:
 - `text`: Cell text.
-- `width`: Target character width.
+- `width`: Target visual column width.
 - `rightAlign`: Align text to the right when true, left when false.
 
-Returns: Space-padded string.
+Returns: Space-padded string aligned by UTF-8 display width.
 
 ### `dataRepeatChar`
 
@@ -6913,11 +7312,11 @@ Returns: Repeated string.
 func renderTerminalTable(df: DataFrame, maxRows: int, ansi: bool) -> str
 ```
 
-Render a DataFrame as a crisp Unicode box-drawing table for terminal output.
+Render a DataFrame as a UTF-8/CJK width-aligned Unicode box-drawing table with numeric right-alignment, head/tail ellipsis for large tables, and a `(rows x cols)` summary.
 
 Parameters:
 - `df`: Input DataFrame.
-- `maxRows`: Maximum data rows to display before inserting a truncation footer (<= 0 shows all).
+- `maxRows`: Maximum data rows to display before inserting a head/tail `...` ellipsis (<= 0 shows all).
 - `ansi`: Enable subtle ANSI styling when true, plain text when false.
 
 Returns: Formatted multi-line terminal table string.

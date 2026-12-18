@@ -3034,19 +3034,36 @@ class Series {
     }
 }
 
-## Create a non-null float64 Series (zero-overhead omitted validity bitmap).
+## Create a float64 Series (zero-overhead omitted validity bitmap when no NaN values exist; IEEE-754 NaN entries are marked null).
 ##
 ## @param name Column name.
 ## @param vals Float64 data values.
 ## @return Constructed float64 Series.
 func seriesFloat(name: str, vals: List<float>) -> Series {
-    s = Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), List<bool>())
-    s.nrows = len(vals)
-    s.allValid = true
-    return s
+    n = len(vals)
+    hasNan = false
+    for i in range(n) {
+        v = vals[i]
+        if v != v {
+            hasNan = true
+            break
+        }
+    }
+    if !hasNan {
+        s = Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), List<bool>())
+        s.nrows = n
+        s.allValid = true
+        return s
+    }
+    valid = listFill(n, true)
+    for i in range(n) {
+        v = vals[i]
+        if v != v { valid[i] = false }
+    }
+    return Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), valid)
 }
 
-## Create a nullable float64 Series with an explicit validity bitmap.
+## Create a nullable float64 Series with an explicit validity bitmap (IEEE-754 NaN entries are also normalized to null).
 ##
 ## @param name Column name.
 ## @param vals Float64 values.
@@ -3054,7 +3071,28 @@ func seriesFloat(name: str, vals: List<float>) -> Series {
 ## @return Nullable float64 Series.
 func seriesNullableFloat(name: str, vals: List<float>, valid: List<bool>) -> Series {
     if len(vals) != len(valid) { throw Error("vals and valid lengths must match") }
-    return Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), valid)
+    n = len(vals)
+    hasNan = false
+    for i in range(n) {
+        if valid[i] {
+            v = vals[i]
+            if v != v {
+                hasNan = true
+                break
+            }
+        }
+    }
+    if !hasNan {
+        return Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), valid)
+    }
+    cleanValid = listFill(n, false)
+    for i in range(n) {
+        if valid[i] {
+            v = vals[i]
+            if v == v { cleanValid[i] = true }
+        }
+    }
+    return Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), cleanValid)
 }
 
 ## Create a non-null int64 Series (zero-overhead omitted validity bitmap).

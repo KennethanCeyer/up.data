@@ -1,0 +1,458 @@
+# up.data: Structured document and spreadsheet codecs (JSON, JSONL, TOML, YAML, and XLSX)
+
+import bytes
+import c
+import file
+import json
+import toml
+import xlsx
+import yaml
+import {
+    DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, Series,
+    dataFormatFloat
+} from series
+import { DataFrame, dfEmpty } from dataframe
+import { buildInferredSeries, dataStripBom } from codec
+
+## Escape a string for safe JSON output.
+##
+## @param s Raw string.
+## @return JSON-escaped inner string (without surrounding quotes).
+func dataEscapeJson(s: str) -> str {
+    return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+}
+
+## Convert a single scalar Json value into a string cell suitable for type inference.
+##
+## @param v Parsed Json value.
+## @return Normalized cell string (empty string for null or unsupported composite values).
+func dataJsonScalarCell(v: Json) -> str {
+    k = v.kind()
+    if k == "string" {
+        return "" + v.asStr()
+    }
+    if k == "bool" {
+        if v.asBool() { return "true" }
+        return "false"
+    }
+    if k == "int" {
+        return str(v.asInt())
+    }
+    if k == "float" || k == "number" {
+        fv = v.asFloat()
+        iv = int(fv)
+        if float(iv) == fv { return str(iv) }
+        return dataFormatFloat(fv, 8)
+    }
+    return ""
+}
+
+## Materialize a list of JSON row objects into a typed DataFrame with unified column discovery.
+##
+## @param rows List of Json values (non-object entries are skipped safely).
+## @return Typed DataFrame (or empty DataFrame when no valid object rows exist).
+func dfFromJsonObjects(rows: List<Json>) -> DataFrame {
+    validRows = List<Json>()
+    colNames = List<str>()
+    seen = Map<str, bool>()
+    for i in range(len(rows)) {
+        obj = rows[i]
+        if obj.kind() != "object" { continue }
+        keys = obj.keys()
+        if len(keys) == 0 { continue }
+        validRows.push(obj)
+        for k in range(len(keys)) {
+            kn = "" + keys[k]
+            if !seen.has(kn) {
+                seen.set(kn, true)
+                colNames.push(kn)
+            }
+        }
+    }
+    nr = len(validRows)
+    if nr == 0 || len(colNames) == 0 { return dfEmpty() }
+    cols = List<Series>()
+    for colIdx in range(len(colNames)) {
+        cn = colNames[colIdx]
+        cells = listFill(nr, "")
+        for r in range(nr) {
+            row = validRows[r]
+            if row.has(cn) {
+                cells[r] = dataJsonScalarCell(row.get(cn))
+            }
+        }
+        cols.push(buildInferredSeries(cn, cells))
+    }
+    return DataFrame(cols)
+}
+
+## Convert a DataFrame into a Json array of row objects for structured serialization.
+##
+## @param df Input DataFrame.
+## @return Json array containing one object per row.
+func dfToJsonNode(df: DataFrame) -> Json {
+    return json.parse(dfToJson(df))
+}
+
+## Extract tabular rows from a parsed structured document (array of objects, table-keyed object, or single flat object).
+##
+## @param root Root parsed Json node (from JSON, TOML, or YAML).
+## @return Typed DataFrame.
+func dfFromStructuredDoc(root: Json) -> DataFrame {
+    rk = root.kind()
+    if rk == "array" {
+        rows = List<Json>()
+        for i in range(root.len()) {
+            rows.push(root.at(i))
+        }
+        return dfFromJsonObjects(rows)
+    }
+    if rk == "object" {
+        keys = root.keys()
+        if len(keys) == 0 { return dfEmpty() }
+        # Prefer explicit "rows" array-of-objects when present, otherwise first array-of-objects key
+        if root.has("rows") && root.get("rows").kind() == "array" {
+            arr = root.get("rows")
+            rows = List<Json>()
+            for i in range(arr.len()) { rows.push(arr.at(i)) }
+            res = dfFromJsonObjects(rows)
+            if res.ncols() > 0 { return res }
+        }
+        for k in range(len(keys)) {
+            kn = "" + keys[k]
+            v = root.get(kn)
+            if v.kind() == "array" && v.len() > 0 && v.at(0).kind() == "object" {
+                rows = List<Json>()
+                for i in range(v.len()) { rows.push(v.at(i)) }
+                return dfFromJsonObjects(rows)
+            }
+        }
+        # Fallback: treat a flat key-value document as a single-row DataFrame
+        return dfFromJsonObjects([root])
+    }
+    return dfEmpty()
+}
+
+## Parse a JSON array of row objects (or single object) into a typed DataFrame.
+##
+## @param text JSON text containing an array of JSON objects (UTF-8 BOM is stripped automatically).
+## @return Parsed DataFrame (empty DataFrame on empty or invalid JSON).
+func parseJson(text: str) -> DataFrame {
+    trimmed = dataStripBom(text).trim()
+    if len(trimmed) == 0 { return dfEmpty() }
+    node = json.parse(trimmed)
+    return dfFromStructuredDoc(node)
+}
+
+## Read and parse a JSON array file from disk into a typed DataFrame.
+##
+## @param path Filesystem path to a .json file.
+## @return Parsed DataFrame.
+func readJson(path: str) -> DataFrame {
+    return parseJson(file.readAll(path))
+}
+
+## Serialize a DataFrame to a JSON array of row objects.
+##
+## @param df Input DataFrame.
+## @return JSON string.
+func dfToJson(df: DataFrame) -> str {
+    sb = StrBuf()
+    sb.append("[")
+    for r in range(df.nrows()) {
+        if r > 0 { sb.append(",") }
+        sb.append("{")
+        for colIdx in range(df.ncols()) {
+            if colIdx > 0 { sb.append(",") }
+            col = df.cols[colIdx]
+            sb.append("\"" + dataEscapeJson(col.name) + "\":")
+            if !col.isValidAt(r) {
+                sb.append("null")
+            } else if col.dtype == DTYPE_INT {
+                sb.append(str(col.ivals[r]))
+            } else if col.dtype == DTYPE_FLOAT {
+                sb.append(dataFormatFloat(col.fvals[r], 8))
+            } else if col.dtype == DTYPE_BOOL {
+                if col.bvals[r] { sb.append("true") } else { sb.append("false") }
+            } else {
+                sb.append("\"" + dataEscapeJson(col.atStr(r)) + "\"")
+            }
+        }
+        sb.append("}")
+    }
+    sb.append("]")
+    return sb.str()
+}
+
+## Write a DataFrame to disk as a JSON array of row objects.
+##
+## @param path Destination .json file path.
+## @param df DataFrame to write.
+func writeJson(path: str, df: DataFrame) {
+    _ = file.writeAll(path, dfToJson(df))
+}
+
+## Serialize a DataFrame to newline-delimited JSON (JSONL / NDJSON).
+##
+## @param df Input DataFrame.
+## @return JSONL string.
+func dfToJsonl(df: DataFrame) -> str {
+    sb = StrBuf()
+    for r in range(df.nrows()) {
+        sb.append("{")
+        for colIdx in range(df.ncols()) {
+            if colIdx > 0 { sb.append(",") }
+            col = df.cols[colIdx]
+            sb.append("\"" + dataEscapeJson(col.name) + "\":")
+            if !col.isValidAt(r) {
+                sb.append("null")
+            } else if col.dtype == DTYPE_INT {
+                sb.append(str(col.ivals[r]))
+            } else if col.dtype == DTYPE_FLOAT {
+                sb.append(dataFormatFloat(col.fvals[r], 8))
+            } else if col.dtype == DTYPE_BOOL {
+                if col.bvals[r] { sb.append("true") } else { sb.append("false") }
+            } else {
+                sb.append("\"" + dataEscapeJson(col.atStr(r)) + "\"")
+            }
+        }
+        sb.append("}\n")
+    }
+    return sb.str()
+}
+
+## Parse a JSONL (newline-delimited JSON objects) payload into a typed DataFrame, safely skipping blank or malformed lines.
+##
+## @param text JSONL text with one JSON object per line (UTF-8 BOM is stripped automatically).
+## @return Parsed DataFrame.
+func parseJsonl(text: str) -> DataFrame {
+    clean = dataStripBom(text)
+    rawLines = clean.split("\n")
+    rows = List<Json>()
+    for i in range(len(rawLines)) {
+        ln = rawLines[i].trim()
+        if len(ln) == 0 { continue }
+        obj = json.parse(ln)
+        if obj.kind() == "object" {
+            rows.push(obj)
+        }
+    }
+    return dfFromJsonObjects(rows)
+}
+
+## Read a JSONL file from disk into a typed DataFrame.
+##
+## @param path Filesystem path to a .jsonl file.
+## @return Parsed DataFrame.
+func readJsonl(path: str) -> DataFrame {
+    return parseJsonl(file.readAll(path))
+}
+
+## Write a DataFrame to a JSONL file on disk.
+##
+## @param path Output .jsonl path.
+## @param df DataFrame to write.
+func writeJsonl(path: str, df: DataFrame) {
+    _ = file.writeAll(path, dfToJsonl(df))
+}
+
+## Parse TOML tabular data (`[[rows]]` array-of-tables, first array-of-tables key, or flat document) into a typed DataFrame.
+##
+## @param text TOML document string.
+## @return Parsed DataFrame (empty DataFrame on empty or malformed TOML).
+func parseToml(text: str) -> DataFrame {
+    trimmed = dataStripBom(text).trim()
+    if len(trimmed) == 0 { return dfEmpty() }
+    doc = toml.parse(trimmed)
+    return dfFromStructuredDoc(doc)
+}
+
+## Read and parse a TOML file from disk into a typed DataFrame.
+##
+## @param path Filesystem path to a .toml file.
+## @return Parsed DataFrame.
+func readToml(path: str) -> DataFrame {
+    return parseToml(file.readAll(path))
+}
+
+## Serialize a DataFrame into TOML format as a `[[rows]]` array-of-tables document.
+##
+## @param df Input DataFrame.
+## @return TOML string.
+func dfToToml(df: DataFrame) -> str {
+    root = json.object()
+    root.set("rows", dfToJsonNode(df))
+    return toml.stringify(root)
+}
+
+## Write a DataFrame to a TOML file on disk.
+##
+## @param path Output .toml file path.
+## @param df DataFrame to write.
+func writeToml(path: str, df: DataFrame) {
+    _ = file.writeAll(path, dfToToml(df))
+}
+
+## Parse YAML tabular data (top-level sequence of mappings, `rows:` sequence, or flat mapping) into a typed DataFrame.
+##
+## @param text YAML document string.
+## @return Parsed DataFrame (empty DataFrame on empty or malformed YAML).
+func parseYaml(text: str) -> DataFrame {
+    trimmed = dataStripBom(text).trim()
+    if len(trimmed) == 0 { return dfEmpty() }
+    doc = yaml.parse(trimmed)
+    return dfFromStructuredDoc(doc)
+}
+
+## Read and parse a YAML file from disk into a typed DataFrame.
+##
+## @param path Filesystem path to a .yaml or .yml file.
+## @return Parsed DataFrame.
+func readYaml(path: str) -> DataFrame {
+    return parseYaml(file.readAll(path))
+}
+
+## Serialize a DataFrame into YAML format as a sequence of row mappings.
+##
+## @param df Input DataFrame.
+## @return YAML string.
+func dfToYaml(df: DataFrame) -> str {
+    return yaml.stringify(dfToJsonNode(df))
+}
+
+## Write a DataFrame to a YAML file on disk.
+##
+## @param path Output .yaml file path.
+## @param df DataFrame to write.
+func writeYaml(path: str, df: DataFrame) {
+    _ = file.writeAll(path, dfToYaml(df))
+}
+
+## Check whether raw bytes start with a valid ZIP/XLSX local file header signature ("PK\x03\x04").
+##
+## @param data Candidate binary payload.
+## @return True when payload starts with ZIP signature bytes.
+func dataHasZipMagic(data: Bytes) -> bool {
+    if data.len() < 4 { return false }
+    p = c.bytesPtr(data)
+    return p.readU8(0) == 80 && p.readU8(1) == 75 && p.readU8(2) == 3 && p.readU8(3) == 4
+}
+
+## List worksheet names in an XLSX binary payload (returns an empty list on invalid or empty bytes).
+##
+## @param data Raw .xlsx file Bytes.
+## @return Ordered list of worksheet names.
+func xlsxSheetNames(data: Bytes) -> List<str> {
+    if !dataHasZipMagic(data) { return List<str>() }
+    return xlsx.sheetNames(data)
+}
+
+## Parse a worksheet from XLSX binary bytes into a typed DataFrame (uses first sheet when sheetName is empty).
+##
+## @param data Raw .xlsx file Bytes.
+## @param sheetName Target worksheet name ("" selects the first available sheet).
+## @return Parsed DataFrame (empty DataFrame on invalid bytes, missing sheet, or empty sheet).
+func parseXlsx(data: Bytes, sheetName: str) -> DataFrame {
+    if !dataHasZipMagic(data) { return dfEmpty() }
+    names = xlsx.sheetNames(data)
+    if len(names) == 0 { return dfEmpty() }
+    target = sheetName
+    if len(target) == 0 {
+        target = names[0]
+    } else {
+        found = false
+        for i in range(len(names)) {
+            if names[i] == target {
+                found = true
+                break
+            }
+        }
+        if !found { return dfEmpty() }
+    }
+    grid = xlsx.readSheet(data, target)
+    if grid.kind() != "array" || grid.len() == 0 { return dfEmpty() }
+    hdrRow = grid.at(0)
+    if hdrRow.kind() != "array" || hdrRow.len() == 0 { return dfEmpty() }
+    nc = hdrRow.len()
+    headers = List<str>()
+    for colIdx in range(nc) {
+        h = dataJsonScalarCell(hdrRow.at(colIdx)).trim()
+        if len(h) == 0 { h = "c" + str(colIdx) }
+        headers.push(h)
+    }
+    nr = grid.len() - 1
+    colCells = List<List<str>>()
+    for colIdx in range(nc) { colCells.push(listFill(nr, "")) }
+    for r in range(nr) {
+        rowNode = grid.at(r + 1)
+        if rowNode.kind() != "array" { continue }
+        rlen = rowNode.len()
+        for colIdx in range(nc) {
+            if colIdx < rlen {
+                colCells[colIdx][r] = dataJsonScalarCell(rowNode.at(colIdx))
+            }
+        }
+    }
+    cols = List<Series>()
+    for colIdx in range(nc) {
+        cols.push(buildInferredSeries(headers[colIdx], colCells[colIdx]))
+    }
+    return DataFrame(cols)
+}
+
+## Read and parse a worksheet from an .xlsx file on disk into a typed DataFrame.
+##
+## @param path Filesystem path to an .xlsx file.
+## @param sheetName Target worksheet name ("" selects the first sheet).
+## @return Parsed DataFrame.
+func readXlsx(path: str, sheetName: str) -> DataFrame {
+    return parseXlsx(file.readBytes(path), sheetName)
+}
+
+## Encode a DataFrame into an XLSX binary workbook containing a single worksheet.
+##
+## @param df Input DataFrame.
+## @param sheetName Output worksheet name (defaults to "Sheet1" when empty).
+## @return Encoded .xlsx Bytes payload.
+func encodeXlsx(df: DataFrame, sheetName: str) -> Bytes {
+    name = sheetName
+    if len(name) == 0 { name = "Sheet1" }
+    sb = StrBuf()
+    sb.append("[[")
+    for cIdx in range(df.ncols()) {
+        if cIdx > 0 { sb.append(",") }
+        sb.append("\"" + dataEscapeJson(df.cols[cIdx].name) + "\"")
+    }
+    sb.append("]")
+    for r in range(df.nrows()) {
+        sb.append(",[")
+        for cIdx in range(df.ncols()) {
+            if cIdx > 0 { sb.append(",") }
+            col = df.cols[cIdx]
+            if !col.isValidAt(r) {
+                sb.append("null")
+            } else if col.dtype == DTYPE_INT {
+                sb.append(str(col.ivals[r]))
+            } else if col.dtype == DTYPE_FLOAT {
+                sb.append(dataFormatFloat(col.fvals[r], 8))
+            } else if col.dtype == DTYPE_BOOL {
+                if col.bvals[r] { sb.append("true") } else { sb.append("false") }
+            } else {
+                sb.append("\"" + dataEscapeJson(col.atStr(r)) + "\"")
+            }
+        }
+        sb.append("]")
+    }
+    sb.append("]")
+    grid = json.parse(sb.str())
+    return xlsx.writeSheet(name, grid)
+}
+
+## Write a DataFrame to an .xlsx spreadsheet file on disk.
+##
+## @param path Destination .xlsx file path.
+## @param df DataFrame to write.
+## @param sheetName Worksheet name (defaults to "Sheet1" when empty).
+func writeXlsx(path: str, df: DataFrame, sheetName: str) {
+    _ = file.writeBytes(path, encodeXlsx(df, sheetName))
+}

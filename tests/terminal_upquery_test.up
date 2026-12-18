@@ -1,0 +1,165 @@
+# Terminal table width/Korean alignment, head/tail ellipsis, describe() formatting, and upquery interop tests
+
+import {
+    dataDisplayWidth, dataPadCell, dataSanitizeCell, dfFromRecords, dfFromRows, dfFromSeries,
+    parseCsv, renderTerminalTable, seriesFloat, seriesInt, seriesNullableFloat, seriesStr
+} from mod
+
+test "terminal display width: ASCII, Korean Hangul, CJK, combining marks, truncation, and border alignment" {
+    # Visual width checks
+    assertEq(dataDisplayWidth("abc"), 3)
+    assertEq(dataDisplayWidth("서울"), 4)
+    assertEq(dataDisplayWidth("매출액(원)"), 10)
+    assertEq(dataDisplayWidth("東京"), 4)
+    assertEq(dataDisplayWidth("A한글B"), 6)
+    assertEq(dataDisplayWidth(""), 0)
+
+    # Cell padding aligns by visual width, not byte length
+    paddedKr = dataPadCell("서울", 8, false)
+    assertEq(dataDisplayWidth(paddedKr), 8)
+    assertEq(paddedKr, "서울    ")
+    paddedNum = dataPadCell("123.5", 8, true)
+    assertEq(dataDisplayWidth(paddedNum), 8)
+    assertEq(paddedNum, "   123.5")
+
+    # Sanitization removes embedded newlines/tabs and truncates long Korean strings at codepoint boundaries
+    assertEq(dataSanitizeCell("line1\nline2\tcol", 40), "line1 line2 col")
+    trunc = dataSanitizeCell("대한민국서울특별시강남구테헤란로", 10)
+    assert(trunc.endsWith("..."))
+    assert(dataDisplayWidth(trunc) <= 10)
+
+    # Mixed Korean + ASCII + right-aligned numbers + null table must have uniform visual width on every line
+    df = dfFromSeries([
+        seriesStr("지역", ["서울", "부산광역시", "Jeju\nIsland"]),
+        seriesInt("매장수", [12, 105, 4]),
+        seriesNullableFloat("매출", [1234.5, 0.0, 89.25], [true, false, true])
+    ])
+    tbl = df.toTable(10, false)
+    assert(tbl.contains("(3 rows x 3 cols)"))
+    assert(tbl.contains("shape: (3, 3)"))
+    assert(tbl.contains("Jeju Island"))
+    lines = tbl.trim().split("\n")
+    # Every box line (all lines except the trailing footer summary) must share the exact same visual width
+    expectedW = dataDisplayWidth(lines[0])
+    assert(expectedW > 20)
+    for i in range(len(lines) - 1) {
+        assertEq(dataDisplayWidth(lines[i]), expectedW)
+    }
+
+    # Numeric right-alignment check: "4" should be right-padded with leading spaces before "│"
+    assert(tbl.contains("   4 │"))
+    # String left-alignment check: "서울" should start right after "│ "
+    assert(tbl.contains("│ 서울 "))
+}
+
+test "terminal table head/tail ellipsis for large frames and describe() rendering" {
+    ids = List<int>()
+    names = List<str>()
+    vals = List<float>()
+    for i in range(30) {
+        ids.push(i + 1)
+        names.push("항목_" + str(i + 1))
+        vals.push(float((i + 1) * 10) + 0.5)
+    }
+    big = dfFromSeries([
+        seriesInt("id", ids),
+        seriesStr("name", names),
+        seriesFloat("val", vals)
+    ])
+
+    # maxRows = 6 on 30 rows -> shows 3 head rows (1..3), "..." ellipsis row, and 3 tail rows (28..30)
+    tbl6 = big.toTable(6, false)
+    assert(tbl6.contains("항목_1"))
+    assert(tbl6.contains("항목_3"))
+    assert(!tbl6.contains("항목_15"))
+    assert(tbl6.contains("..."))
+    assert(tbl6.contains("항목_28"))
+    assert(tbl6.contains("항목_30"))
+    assert(tbl6.contains("showing 6 of 30 rows (30 rows x 3 cols)"))
+
+    # Check visual border alignment across all box lines including the ellipsis and tail rows
+    lines = tbl6.trim().split("\n")
+    w0 = dataDisplayWidth(lines[0])
+    for i in range(len(lines) - 1) {
+        assertEq(dataDisplayWidth(lines[i]), w0)
+    }
+
+    # maxRows = 1 edge case + ANSI rendering
+    tbl1 = renderTerminalTable(big, 1, true)
+    assert(tbl1.contains("항목_1"))
+    assert(tbl1.contains("..."))
+    assert(tbl1.contains("showing 1 of 30 rows (30 rows x 3 cols)"))
+
+    # describe() formatted cleanly with toTable()
+    descTbl = big.describe().toTable(10, false)
+    assert(descTbl.contains("count"))
+    assert(descTbl.contains("mean"))
+    assert(descTbl.contains("75%"))
+    assert(descTbl.contains("(8 rows x 3 cols)"))
+}
+
+test "upquery deep interop: standalone, inline queryRows, nulls/NaN, LazyFrame, and PartitionedFrame" {
+    nan = 0.0 / 0.0
+    df = dfFromSeries([
+        seriesStr("region", ["서울", "부산", "서울", "대구", "부산", "서울"]),
+        seriesInt("quarter", [1, 1, 2, 2, 2, 3]),
+        seriesFloat("revenue", [120.0, nan, 240.0, 95.0, 180.0, 310.0]),
+        seriesFloat("cost", [70.0, 40.0, 110.0, 60.0, 90.0, 150.0])
+    ])
+
+    # 1. Standalone upquery over df.rows() respecting r.isNull() and Korean values
+    selected = from r in df.rows()
+               where !r.isNull("revenue") && r.f("revenue") >= 150.0
+               orderby r.f("revenue") desc
+               select r
+    dfSel = dfFromRows(selected)
+    assertEq(dfSel.nrows(), 3)
+    assertEq(dfSel.col("region").atStr(0), "서울")
+    assert(abs(dfSel.col("revenue").atFloat(0) - 310.0) < 1e-9)
+    assertEq(dfSel.col("region").atStr(2), "부산")
+
+    # 2. Mixed declarative df.query + df.eval + inline .queryRows(upquery) + groupBy().aggMulti()
+    pipeline = df
+        .query("not isnull(revenue) and revenue >= 100")
+        .eval("margin = revenue - cost")
+        .queryRows(rows =>
+            from r in rows
+            where r.f("margin") >= 50.0 && r.s("region") != "대구"
+            orderby r.f("margin") desc
+            select r
+        )
+        .groupBy("region")
+        .aggMulti([
+            ["revenue", "sum", "total_rev"],
+            ["margin", "mean", "avg_margin"]
+        ])
+        .sortDesc("total_rev")
+    assertEq(pipeline.nrows(), 2)
+    assertEq(pipeline.col("region").atStr(0), "서울")
+    assert(abs(pipeline.col("total_rev").atFloat(0) - 670.0) < 1e-9)
+
+    # 3. LazyFrame & PartitionedFrame upquery interop + records roundtrip
+    lzOut = df
+        .lazy()
+        .query("quarter >= 2")
+        .queryRows(rows => from r in rows where !r.isNull("revenue") && r.f("revenue") > 100.0 select r)
+    assertEq(lzOut.nrows(), 3)
+
+    pfOut = df
+        .repartition(2)
+        .queryRows(rows => from r in rows where r.s("region") == "서울" && !r.isNull("revenue") select r)
+    assertEq(pfOut.nrows(), 3)
+    assert(abs(pfOut.sumPar("revenue", 2) - 670.0) < 1e-9)
+
+    # Records roundtrip preserving columns
+    recs = pipeline.toRecords()
+    dfBack = dfFromRecords(recs)
+    assertEq(dfBack.nrows(), 2)
+    assert(dfBack.hasCol("total_rev"))
+
+    # Verify parseCsv + upquery + toTable end-to-end
+    csvDf = parseCsv("city,sales\n서울,500\n부산,300\n제주,200\n")
+    topCities = dfFromRows(from r in csvDf.rows() where r.i("sales") >= 300 orderby r.i("sales") desc select r)
+    assertEq(topCities.nrows(), 2)
+    assert(topCities.toTable(5, false).contains("서울"))
+}

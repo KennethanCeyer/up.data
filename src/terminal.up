@@ -1,20 +1,152 @@
-# up.data: Rich Unicode terminal table rendering and upterm/upnote display serialization
+# up.data: Rich Unicode terminal table rendering (UTF-8/CJK width-aware, head/tail ellipsis) and upnote display serialization
 
 import { DTYPE_FLOAT, DTYPE_INT, dtypeName } from series
 import { DataFrame } from dataframe
-import { dataEscapeJson, dfToJson } from codec
+import { dataEscapeJson, dfToJson } from codec_structured
 
-## Pad a cell string on the left or right with spaces to reach width.
+## Check whether a Unicode codepoint occupies two terminal cells (Hangul, CJK, Fullwidth, or wide Emoji).
+##
+## @param cp Unicode scalar codepoint value.
+## @return True when the character renders double-width in monospace terminals.
+func dataIsWideCodepoint(cp: int) -> bool {
+    if cp < 4352 { return false }
+    # Hangul Jamo (U+1100..U+115F)
+    if cp <= 4447 { return true }
+    # Angle brackets (U+2329..U+232A)
+    if cp == 9001 || cp == 9002 { return true }
+    # CJK Radicals, Ideographs, Kana, Bopomofo, Hangul Compat Jamo, Enclosed CJK (U+2E80..U+A4CF, excl U+303F)
+    if cp >= 11904 && cp <= 42191 && cp != 12351 { return true }
+    # Hangul Jamo Extended-A (U+A960..U+A97F)
+    if cp >= 43360 && cp <= 43391 { return true }
+    # Hangul Syllables (U+AC00..U+D7A3)
+    if cp >= 44032 && cp <= 55203 { return true }
+    # CJK Compatibility Ideographs (U+F900..U+FAFF)
+    if cp >= 63744 && cp <= 64255 { return true }
+    # Vertical & CJK Compatibility Forms (U+FE10..U+FE19, U+FE30..U+FE6F)
+    if (cp >= 65040 && cp <= 65049) || (cp >= 65072 && cp <= 65135) { return true }
+    # Fullwidth Forms (U+FF00..U+FF60, U+FFE0..U+FFE6)
+    if (cp >= 65280 && cp <= 65376) || (cp >= 65504 && cp <= 65510) { return true }
+    # Emoji & Supplementary CJK Ideographs (U+1F300..U+1FAFF, U+20000..U+3FFFD)
+    if (cp >= 127744 && cp <= 129791) || (cp >= 131072 && cp <= 262141) { return true }
+    return false
+}
+
+## Check whether a Unicode codepoint is zero-width (combining diacritical marks, variation selectors, zero-width joiners, or BOM).
+##
+## @param cp Unicode scalar codepoint value.
+## @return True when the character occupies zero terminal columns.
+func dataIsZeroWidthCodepoint(cp: int) -> bool {
+    if cp < 32 || cp == 127 { return true }
+    if cp >= 768 && cp <= 879 { return true }
+    if cp >= 8203 && cp <= 8205 { return true }
+    if (cp >= 65024 && cp <= 65039) || cp == 65279 { return true }
+    return false
+}
+
+## Compute the terminal monospace display width of a UTF-8 string (accounting for Hangul/CJK wide glyphs and zero-width marks).
+##
+## @param text Input UTF-8 string.
+## @return Visual column width in monospace cells.
+func dataDisplayWidth(text: str) -> int {
+    n = len(text)
+    i = 0
+    w = 0
+    while i < n {
+        b0 = text.byteAt(i)
+        if b0 < 128 {
+            if b0 == 9 {
+                w += 2
+            } else if b0 >= 32 && b0 != 127 {
+                w += 1
+            }
+            i += 1
+            continue
+        }
+        cp = 0
+        step = 1
+        if (b0 & 224) == 192 && i + 1 < n {
+            cp = ((b0 & 31) << 6) | (text.byteAt(i + 1) & 63)
+            step = 2
+        } else if (b0 & 240) == 224 && i + 2 < n {
+            cp = ((b0 & 15) << 12) | ((text.byteAt(i + 1) & 63) << 6) | (text.byteAt(i + 2) & 63)
+            step = 3
+        } else if (b0 & 248) == 240 && i + 3 < n {
+            cp = ((b0 & 7) << 18) | ((text.byteAt(i + 1) & 63) << 12) | ((text.byteAt(i + 2) & 63) << 6) | (text.byteAt(i + 3) & 63)
+            step = 4
+        } else {
+            w += 1
+            i += 1
+            continue
+        }
+        if !dataIsZeroWidthCodepoint(cp) {
+            if dataIsWideCodepoint(cp) { w += 2 } else { w += 1 }
+        }
+        i += step
+    }
+    return w
+}
+
+## Sanitize a table cell for single-line rendering and optionally truncate at UTF-8 codepoint boundaries to maxWidth visual columns.
+##
+## @param text Raw cell text.
+## @param maxWidth Maximum visual column width (<= 0 disables truncation).
+## @return Clean single-line cell text fitting within maxWidth.
+func dataSanitizeCell(text: str, maxWidth: int) -> str {
+    clean = text
+    if clean.contains("\r") || clean.contains("\n") || clean.contains("\t") {
+        clean = clean.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    }
+    if maxWidth <= 3 || dataDisplayWidth(clean) <= maxWidth {
+        return clean
+    }
+    limit = maxWidth - 3
+    n = len(clean)
+    i = 0
+    w = 0
+    endByte = 0
+    while i < n {
+        b0 = clean.byteAt(i)
+        step = 1
+        cw = 1
+        if b0 < 128 {
+            if b0 < 32 || b0 == 127 { cw = 0 }
+        } else if (b0 & 224) == 192 && i + 1 < n {
+            cp = ((b0 & 31) << 6) | (clean.byteAt(i + 1) & 63)
+            step = 2
+            if dataIsZeroWidthCodepoint(cp) { cw = 0 }
+        } else if (b0 & 240) == 224 && i + 2 < n {
+            cp = ((b0 & 15) << 12) | ((clean.byteAt(i + 1) & 63) << 6) | (clean.byteAt(i + 2) & 63)
+            step = 3
+            if dataIsZeroWidthCodepoint(cp) { cw = 0 }
+            else if dataIsWideCodepoint(cp) { cw = 2 }
+        } else if (b0 & 248) == 240 && i + 3 < n {
+            cp = ((b0 & 7) << 18) | ((clean.byteAt(i + 1) & 63) << 12) | ((clean.byteAt(i + 2) & 63) << 6) | (clean.byteAt(i + 3) & 63)
+            step = 4
+            if dataIsZeroWidthCodepoint(cp) { cw = 0 }
+            else if dataIsWideCodepoint(cp) { cw = 2 }
+        }
+        if w + cw > limit { break }
+        w += cw
+        i += step
+        endByte = i
+    }
+    if endByte == 0 { return "..." }
+    sb = StrBuf()
+    sb.append(clean.readN(0, endByte))
+    sb.append("...")
+    return sb.str()
+}
+
+## Pad a cell string on the left or right with spaces to reach a target monospace visual width.
 ##
 ## @param text Cell text.
-## @param width Target character width.
+## @param width Target visual column width.
 ## @param rightAlign Align text to the right when true, left when false.
-## @return Space-padded string.
+## @return Space-padded string aligned by UTF-8 display width.
 func dataPadCell(text: str, width: int, rightAlign: bool) -> str {
-    pad = width - len(text)
+    pad = width - dataDisplayWidth(text)
     if pad <= 0 { return text }
-    spaces = ""
-    for i in range(pad) { spaces = spaces + " " }
+    spaces = dataRepeatChar(" ", pad)
     if rightAlign { return spaces + text }
     return text + spaces
 }
@@ -30,34 +162,58 @@ func dataRepeatChar(ch: str, count: int) -> str {
     return sb.str()
 }
 
-## Render a DataFrame as a crisp Unicode box-drawing table for terminal output.
+## Render a DataFrame as a UTF-8/CJK width-aligned Unicode box-drawing table with numeric right-alignment, head/tail ellipsis for large tables, and a `(rows x cols)` summary.
 ##
 ## @param df Input DataFrame.
-## @param maxRows Maximum data rows to display before inserting a truncation footer (<= 0 shows all).
+## @param maxRows Maximum data rows to display before inserting a head/tail `...` ellipsis (<= 0 shows all).
 ## @param ansi Enable subtle ANSI styling when true, plain text when false.
 ## @return Formatted multi-line terminal table string.
 func renderTerminalTable(df: DataFrame, maxRows: int, ansi: bool) -> str {
     nc = df.ncols()
     nr = df.nrows()
     if nc == 0 { return "(empty DataFrame)\n" }
-    showRows = nr
+
     truncated = false
+    headCount = nr
+    tailCount = 0
     if maxRows > 0 && nr > maxRows {
-        showRows = maxRows
         truncated = true
+        if maxRows == 1 {
+            headCount = 1
+            tailCount = 0
+        } else {
+            headCount = (maxRows + 1) / 2
+            tailCount = maxRows - headCount
+        }
     }
 
+    maxCellWidth = 40
     widths = listFill(nc, 0)
     alignRight = listFill(nc, false)
+    headers = listFill(nc, "")
+    dtypes = listFill(nc, "")
+
     for c in range(nc) {
         col = df.cols[c]
+        hn = dataSanitizeCell(col.name, maxCellWidth)
         dt = dtypeName(col.dtype)
-        w = len(col.name)
-        if len(dt) > w { w = len(dt) }
+        headers[c] = hn
+        dtypes[c] = dt
+        w = dataDisplayWidth(hn)
+        dw = dataDisplayWidth(dt)
+        if dw > w { w = dw }
+        if truncated && w < 3 { w = 3 }
         if col.dtype == DTYPE_FLOAT || col.dtype == DTYPE_INT { alignRight[c] = true }
-        for r in range(showRows) {
-            cl = len(col.atStr(r))
+        for r in range(headCount) {
+            cl = dataDisplayWidth(dataSanitizeCell(col.atStr(r), maxCellWidth))
             if cl > w { w = cl }
+        }
+        if tailCount > 0 {
+            tailStart = nr - tailCount
+            for r in range(tailStart, nr) {
+                cl = dataDisplayWidth(dataSanitizeCell(col.atStr(r), maxCellWidth))
+                if cl > w { w = cl }
+            }
         }
         widths[c] = w
     }
@@ -74,7 +230,7 @@ func renderTerminalTable(df: DataFrame, maxRows: int, ansi: bool) -> str {
     # Header names
     sb.append("│")
     for c in range(nc) {
-        cell = dataPadCell(df.cols[c].name, widths[c], alignRight[c])
+        cell = dataPadCell(headers[c], widths[c], alignRight[c])
         if ansi {
             sb.append(" \u001b[1m" + cell + "\u001b[0m │")
         } else {
@@ -86,7 +242,7 @@ func renderTerminalTable(df: DataFrame, maxRows: int, ansi: bool) -> str {
     # Dtype subheader
     sb.append("│")
     for c in range(nc) {
-        cell = dataPadCell(dtypeName(df.cols[c].dtype), widths[c], alignRight[c])
+        cell = dataPadCell(dtypes[c], widths[c], alignRight[c])
         if ansi {
             sb.append(" \u001b[2m" + cell + "\u001b[0m │")
         } else {
@@ -103,12 +259,12 @@ func renderTerminalTable(df: DataFrame, maxRows: int, ansi: bool) -> str {
     }
     sb.append("┤\n")
 
-    # Rows
-    for r in range(showRows) {
+    # Head rows
+    for r in range(headCount) {
         sb.append("│")
         for c in range(nc) {
             col = df.cols[c]
-            val = col.atStr(r)
+            val = dataSanitizeCell(col.atStr(r), maxCellWidth)
             cell = dataPadCell(val, widths[c], alignRight[c])
             if ansi && !col.isValidAt(r) {
                 sb.append(" \u001b[2m" + cell + "\u001b[0m │")
@@ -119,6 +275,37 @@ func renderTerminalTable(df: DataFrame, maxRows: int, ansi: bool) -> str {
         sb.append("\n")
     }
 
+    # Head/tail ellipsis row + tail rows when truncated
+    if truncated {
+        sb.append("│")
+        for c in range(nc) {
+            cell = dataPadCell("...", widths[c], alignRight[c])
+            if ansi {
+                sb.append(" \u001b[2m" + cell + "\u001b[0m │")
+            } else {
+                sb.append(" " + cell + " │")
+            }
+        }
+        sb.append("\n")
+        if tailCount > 0 {
+            tailStart = nr - tailCount
+            for r in range(tailStart, nr) {
+                sb.append("│")
+                for c in range(nc) {
+                    col = df.cols[c]
+                    val = dataSanitizeCell(col.atStr(r), maxCellWidth)
+                    cell = dataPadCell(val, widths[c], alignRight[c])
+                    if ansi && !col.isValidAt(r) {
+                        sb.append(" \u001b[2m" + cell + "\u001b[0m │")
+                    } else {
+                        sb.append(" " + cell + " │")
+                    }
+                }
+                sb.append("\n")
+            }
+        }
+    }
+
     # Bottom border
     sb.append("└")
     for c in range(nc) {
@@ -127,10 +314,11 @@ func renderTerminalTable(df: DataFrame, maxRows: int, ansi: bool) -> str {
     }
     sb.append("┘\n")
 
+    shown = headCount + tailCount
     if truncated {
-        sb.append("showing " + str(showRows) + " of " + str(nr) + " rows x " + str(nc) + " cols\n")
+        sb.append("showing " + str(shown) + " of " + str(nr) + " rows (" + str(nr) + " rows x " + str(nc) + " cols)\n")
     } else {
-        sb.append("shape: (" + str(nr) + ", " + str(nc) + ")\n")
+        sb.append("shape: (" + str(nr) + ", " + str(nc) + ") (" + str(nr) + " rows x " + str(nc) + " cols)\n")
     }
     return sb.str()
 }

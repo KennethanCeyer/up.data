@@ -1,4 +1,4 @@
-# up.data: Unified entry point re-exporting Series, DataFrame, GroupBy, joins, I/O, lazy/partitioned frames, and terminal rendering
+# up.data: Unified entry point re-exporting Series, DataFrame, GroupBy, joins, I/O codecs, lazy/partitioned frames, and terminal rendering
 
 import series
 import dataframe
@@ -6,6 +6,8 @@ import query
 import groupby
 import join
 import codec
+import codec_structured
+import codec_updf
 import lazy
 import terminal
 
