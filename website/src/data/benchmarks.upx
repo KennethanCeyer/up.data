@@ -295,7 +295,7 @@ export const BENCH_SUITES = [
     },
     {
         "id": "rolling_window",
-        "title": "Rolling Window (20-step)",
+        "title": "Rolling Window (20 step)",
         "shortTitle": "Rolling Mean + Sum",
         "unit": "ms",
         "note": "20 row trailing rolling mean plus 20 row trailing rolling sum with min_periods=20 parity.",

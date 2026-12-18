@@ -12,7 +12,7 @@ export const DOC_CHAPTERS = [
         group: "Getting Started",
         title: "Quick Start",
         subtitle: "Install up.data via upkg and run your first DataFrame pipeline",
-        description: "Add `up.data` to any `up` project and run native columnar DataFrame filtering, sorting, and aggregations.",
+        description: "Add `up.data` to any `up` project and run columnar DataFrame filtering, sorting, and aggregations.",
         sections: [
             {
                 id: "install",

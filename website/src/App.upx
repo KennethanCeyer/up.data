@@ -99,7 +99,7 @@ const ECOSYSTEM = [
 ]
 const HIGHLIGHTS = [
     {
-        "title": "Fluent Chaining, df.query & Native upquery",
+        "title": "Fluent Chaining, df.query and upquery",
         "desc": "Pandas/Polars/Dask-grade fluent chaining across DataFrame, Series, GroupBy, LazyFrame, and PartitionedFrame — seamlessly mixable with vectorized df.query/df.eval and native upquery (from r in df.rows() / .queryRows)."
     },
     {
@@ -170,7 +170,7 @@ export func getRouteMeta(route) {
     if p === "/playground" {
         return { path: "/playground", title: "Interactive Playground | up.data", description: "Try up.data interactively in your browser." }
     }
-    return { path: "/", title: "up.data | Columnar DataFrames for up", description: "Native columnar DataFrames, typed Series, GroupBy aggregations, relational hash joins, rolling windows, and CSV/JSON/JSONL/.updf I/O for up." }
+    return { path: "/", title: "up.data | Columnar DataFrames for up", description: "Columnar DataFrames, typed Series, GroupBy aggregations, relational hash joins, rolling windows, and CSV/JSON/JSONL/.updf I/O for up." }
 }
 
 export func App({ initialPath = "/" }) {
@@ -279,7 +279,7 @@ export func App({ initialPath = "/" }) {
                         <section className="hero">
                             <div>
                                 <h1>up.data</h1>
-                                <p>Native columnar DataFrames, typed Series, GroupBy, hash joins, and .updf binary I/O.</p>
+                                <p>Columnar DataFrames, typed Series, GroupBy, hash joins, and .updf binary I/O.</p>
                                 <div className="install-pill"><code>$ up pkg add up.data</code></div>
                                 <div className="btn-row">
                                     <a className="btn-primary" href="/benchmarks" onClick={(e) => { e.preventDefault(); navigate("/benchmarks") }}>GCP n2 Benchmarks</a>
