@@ -34,6 +34,24 @@
 
 * { box-sizing: border-box; }
 
+:root {
+  --bar-primary: #101216;
+  --bar-secondary: #a1a1aa;
+  --bar-track: #f0f0f2;
+}
+
+html[data-theme="dark"],
+[data-theme="dark"] {
+  --bar-primary: #ffffff;
+  --bar-secondary: #52525b;
+  --bar-track: #18181b;
+}
+
+.tnum {
+  font-feature-settings: "tnum";
+  font-variant-numeric: tabular-nums;
+}
+
 html, body {
   margin: 0;
   padding: 0;
@@ -788,9 +806,281 @@ textarea:focus-visible,
   min-width: 165px;
 }
 
-.nb-bar {
+.nb-bar-track {
+  width: 140px;
+  max-width: 100%;
   height: 10px;
-  border-radius: 2px;
+  border-radius: 3px;
+  background: var(--bar-track);
+  overflow: hidden;
+}
+
+.nb-bar {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--bar-primary);
+  transition: width 0.2s ease;
+}
+
+/* Canonical Interactive Flat-Monochrome BenchmarkChart (.eco-chart-*) */
+.eco-chart-root {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.eco-chart-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.eco-tab-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.eco-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 11px;
+  min-height: 36px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.eco-tab-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.eco-tab-btn.is-active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.eco-chart-panel {
+  padding: 22px 24px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.eco-chart-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.eco-chart-title-wrap {
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.eco-chart-heading {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.eco-chart-unit {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+}
+
+.eco-chart-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.eco-chart-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.eco-chart-link:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.eco-chart-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.eco-chart-row {
+  display: grid;
+  grid-template-columns: minmax(126px, 168px) minmax(0, 1fr) minmax(112px, 152px);
+  gap: 14px;
+  align-items: center;
+  padding: 5px 6px;
+  border-radius: var(--radius-sm);
+  transition: background-color 0.15s ease;
+}
+
+.eco-chart-row:hover {
+  background: rgba(var(--pattern-rgb), 0.04);
+}
+
+.eco-chart-lang {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eco-chart-row.is-highlight .eco-chart-lang,
+.eco-chart-row.is-highlight .eco-chart-val {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.eco-chart-track {
+  height: 16px;
+  border-radius: 3px;
+  background: var(--bar-track);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.eco-chart-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--bar-secondary);
+  transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.eco-chart-row.is-highlight .eco-chart-fill {
+  background: var(--bar-primary);
+}
+
+.eco-chart-val {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  text-align: right;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.eco-chart-ratio {
+  margin-left: 7px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+
+.eco-chart-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.eco-chart-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  flex: 1 1 280px;
+}
+
+.eco-chart-provenance-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.eco-chart-provenance-link:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
+.eco-env-box {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* Unified Runnable CodeBlock polish */
+.code-block-compact {
+  margin: 12px 0 14px;
+}
+
+.code-block-compact .code-pre {
+  padding: 12px 14px;
+  font-size: 12px;
+}
+
+.code-action-btn.is-copied {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.code-output-pre {
+  white-space: pre;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .bench-hero-head {
@@ -1159,6 +1449,24 @@ textarea:focus-visible,
 }
 
 @media (max-width: 640px) {
+  .eco-chart-panel {
+    padding: 16px;
+  }
+
+  .eco-chart-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+    padding: 6px 4px;
+  }
+
+  .eco-chart-val {
+    text-align: left;
+  }
+
+  .code-action-label-pg {
+    display: none;
+  }
+
   .site-main {
     padding: 24px 16px 64px;
   }

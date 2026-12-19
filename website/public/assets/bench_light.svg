@@ -1,173 +1,167 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 844" width="920" height="844" role="img" aria-label="up.data vs Pandas, Polars, DuckDB, and Dask GCP n2-standard-8 Benchmarks">
 <rect width="920" height="844" rx="12" fill="#ffffff" stroke="#e4e4e7" stroke-width="1" />
 <text x="28" y="36" fill="#101216" font-family="'Gilroy', -apple-system, BlinkMacSystemFont, sans-serif" font-size="18" font-weight="700">up.data (-O3) vs Pandas, Polars, DuckDB, and Dask (500,000 Rows)</text>
-<text x="28" y="57" fill="#6e6e73" font-family="'Roboto Mono', ui-monospace, monospace" font-size="11">GCP n2-standard-8 (Intel Ice Lake, 8 vCPU, 31.3 GB RAM) | 500,000 rows x 6 cols | Median of 5 isolated runs (lower is better)</text>
-<rect x="28.0" y="70" width="10" height="10" rx="2" fill="#0284c7" />
-<text x="43.0" y="79" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="700">up.data (-O3)</text>
-<rect x="155.6" y="70" width="10" height="10" rx="2" fill="#71717a" />
-<text x="170.6" y="79" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">Pandas</text>
-<rect x="232.8" y="70" width="10" height="10" rx="2" fill="#059669" />
-<text x="247.8" y="79" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">Polars</text>
-<rect x="310.0" y="70" width="10" height="10" rx="2" fill="#d97706" />
-<text x="325.0" y="79" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">DuckDB</text>
-<rect x="387.2" y="70" width="10" height="10" rx="2" fill="#7c3aed" />
-<text x="402.2" y="79" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">Dask</text>
+<text x="28" y="57" fill="#71717a" font-family="'Roboto Mono', ui-monospace, monospace" font-size="11">GCP n2-standard-8 (Intel Ice Lake, 8 vCPU, 31.3 GB RAM) | 500,000 rows x 6 cols | Median of 5 isolated runs (lower is better)</text>
+<rect x="28" y="70" width="10" height="10" rx="2" fill="#101216" />
+<text x="43" y="79" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="700">up.data (-O3)</text>
+<rect x="160" y="70" width="10" height="10" rx="2" fill="#a1a1aa" />
+<text x="175" y="79" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">Peer engines (Polars, DuckDB, Pandas, Dask) — sorted fastest first</text>
 <rect x="28" y="98" width="423" height="168" rx="8" fill="#fafafa" stroke="#e4e4e7" stroke-width="1" />
 <text x="42" y="121" fill="#101216" font-family="'Gilroy', sans-serif" font-size="13" font-weight="700">CSV Parse</text>
 <text x="128" y="146" text-anchor="end" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10" font-weight="700">up.data</text>
-<rect x="136" y="134" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="134" width="55.9" height="16" rx="3" fill="#0284c7" />
+<rect x="136" y="134" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="134" width="55.9" height="16" rx="3" fill="#101216" />
 <text x="373.0" y="146" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10" font-weight="700">23.0 ms</text>
-<text x="128" y="170" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">pandas</text>
-<rect x="136" y="158" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="158" width="57.3" height="16" rx="3" fill="#71717a" />
-<text x="373.0" y="170" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">23.6 ms</text>
-<text x="128" y="194" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">polars</text>
-<rect x="136" y="182" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="182" width="63.5" height="16" rx="3" fill="#059669" />
-<text x="373.0" y="194" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">26.1 ms</text>
-<text x="128" y="218" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">duckdb</text>
-<rect x="136" y="206" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="206" width="229.0" height="16" rx="3" fill="#d97706" />
-<text x="373.0" y="218" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">94.2 ms</text>
-<text x="128" y="242" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">dask</text>
-<rect x="136" y="230" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="230" width="187.3" height="16" rx="3" fill="#7c3aed" />
-<text x="373.0" y="242" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">77.1 ms</text>
+<text x="128" y="170" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">pandas</text>
+<rect x="136" y="158" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="158" width="57.3" height="16" rx="3" fill="#a1a1aa" />
+<text x="373.0" y="170" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">23.6 ms</text>
+<text x="128" y="194" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">polars</text>
+<rect x="136" y="182" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="182" width="63.5" height="16" rx="3" fill="#a1a1aa" />
+<text x="373.0" y="194" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">26.1 ms</text>
+<text x="128" y="218" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">dask</text>
+<rect x="136" y="206" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="206" width="187.3" height="16" rx="3" fill="#a1a1aa" />
+<text x="373.0" y="218" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">77.1 ms</text>
+<text x="128" y="242" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">duckdb</text>
+<rect x="136" y="230" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="230" width="229.0" height="16" rx="3" fill="#a1a1aa" />
+<text x="373.0" y="242" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">94.2 ms</text>
 <rect x="469" y="98" width="423" height="168" rx="8" fill="#fafafa" stroke="#e4e4e7" stroke-width="1" />
 <text x="483" y="121" fill="#101216" font-family="'Gilroy', sans-serif" font-size="13" font-weight="700">Columnar Read (.updf / Parquet)</text>
 <text x="569" y="146" text-anchor="end" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10" font-weight="700">up.data</text>
-<rect x="577" y="134" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="134" width="38.0" height="16" rx="3" fill="#0284c7" />
+<rect x="577" y="134" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="134" width="38.0" height="16" rx="3" fill="#101216" />
 <text x="814.0" y="146" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10" font-weight="700">9.00 ms</text>
-<text x="569" y="170" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">pandas</text>
-<rect x="577" y="158" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="158" width="144.8" height="16" rx="3" fill="#71717a" />
-<text x="814.0" y="170" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">34.3 ms</text>
-<text x="569" y="194" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">polars</text>
-<rect x="577" y="182" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="182" width="53.4" height="16" rx="3" fill="#059669" />
-<text x="814.0" y="194" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">12.6 ms</text>
-<text x="569" y="218" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">duckdb</text>
-<rect x="577" y="206" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="206" width="138.8" height="16" rx="3" fill="#d97706" />
-<text x="814.0" y="218" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">32.9 ms</text>
-<text x="569" y="242" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">dask</text>
-<rect x="577" y="230" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="230" width="229.0" height="16" rx="3" fill="#7c3aed" />
-<text x="814.0" y="242" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">54.2 ms</text>
+<text x="569" y="170" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">polars</text>
+<rect x="577" y="158" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="158" width="53.4" height="16" rx="3" fill="#a1a1aa" />
+<text x="814.0" y="170" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">12.6 ms</text>
+<text x="569" y="194" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">duckdb</text>
+<rect x="577" y="182" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="182" width="138.8" height="16" rx="3" fill="#a1a1aa" />
+<text x="814.0" y="194" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">32.9 ms</text>
+<text x="569" y="218" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">pandas</text>
+<rect x="577" y="206" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="206" width="144.8" height="16" rx="3" fill="#a1a1aa" />
+<text x="814.0" y="218" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">34.3 ms</text>
+<text x="569" y="242" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">dask</text>
+<rect x="577" y="230" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="230" width="229.0" height="16" rx="3" fill="#a1a1aa" />
+<text x="814.0" y="242" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">54.2 ms</text>
 <rect x="28" y="282" width="423" height="168" rx="8" fill="#fafafa" stroke="#e4e4e7" stroke-width="1" />
 <text x="42" y="305" fill="#101216" font-family="'Gilroy', sans-serif" font-size="13" font-weight="700">Filter + GroupBy</text>
-<text x="437" y="305" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="9.5">log10 scale</text>
+<text x="437" y="305" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="9.5">log10 scale</text>
 <text x="128" y="330" text-anchor="end" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10" font-weight="700">up.data</text>
-<rect x="136" y="318" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="318" width="78.2" height="16" rx="3" fill="#0284c7" />
+<rect x="136" y="318" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="318" width="78.2" height="16" rx="3" fill="#101216" />
 <text x="373.0" y="330" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10" font-weight="700">4.00 ms</text>
-<text x="128" y="354" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">pandas</text>
-<rect x="136" y="342" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="342" width="157.7" height="16" rx="3" fill="#71717a" />
-<text x="373.0" y="354" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">24.6 ms</text>
-<text x="128" y="378" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">polars</text>
-<rect x="136" y="366" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="366" width="123.5" height="16" rx="3" fill="#059669" />
-<text x="373.0" y="378" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">11.7 ms</text>
-<text x="128" y="402" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">duckdb</text>
-<rect x="136" y="390" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="390" width="97.0" height="16" rx="3" fill="#d97706" />
-<text x="373.0" y="402" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">6.36 ms</text>
-<text x="128" y="426" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">dask</text>
-<rect x="136" y="414" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="414" width="229.0" height="16" rx="3" fill="#7c3aed" />
-<text x="373.0" y="426" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">110 ms</text>
+<text x="128" y="354" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">duckdb</text>
+<rect x="136" y="342" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="342" width="97.0" height="16" rx="3" fill="#a1a1aa" />
+<text x="373.0" y="354" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">6.36 ms</text>
+<text x="128" y="378" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">polars</text>
+<rect x="136" y="366" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="366" width="123.5" height="16" rx="3" fill="#a1a1aa" />
+<text x="373.0" y="378" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">11.7 ms</text>
+<text x="128" y="402" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">pandas</text>
+<rect x="136" y="390" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="390" width="157.7" height="16" rx="3" fill="#a1a1aa" />
+<text x="373.0" y="402" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">24.6 ms</text>
+<text x="128" y="426" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">dask</text>
+<rect x="136" y="414" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="414" width="229.0" height="16" rx="3" fill="#a1a1aa" />
+<text x="373.0" y="426" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">110 ms</text>
 <rect x="469" y="282" width="423" height="168" rx="8" fill="#fafafa" stroke="#e4e4e7" stroke-width="1" />
 <text x="483" y="305" fill="#101216" font-family="'Gilroy', sans-serif" font-size="13" font-weight="700">Multi-key Sort</text>
 <text x="569" y="330" text-anchor="end" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10" font-weight="700">up.data</text>
-<rect x="577" y="318" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="318" width="21.4" height="16" rx="3" fill="#0284c7" />
+<rect x="577" y="318" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="318" width="21.4" height="16" rx="3" fill="#101216" />
 <text x="814.0" y="330" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10" font-weight="700">13.0 ms</text>
-<text x="569" y="354" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">pandas</text>
-<rect x="577" y="342" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="342" width="110.6" height="16" rx="3" fill="#71717a" />
-<text x="814.0" y="354" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">67.0 ms</text>
-<text x="569" y="378" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">polars</text>
-<rect x="577" y="366" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="366" width="71.9" height="16" rx="3" fill="#059669" />
-<text x="814.0" y="378" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">43.5 ms</text>
-<text x="569" y="402" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">duckdb</text>
-<rect x="577" y="390" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="390" width="90.2" height="16" rx="3" fill="#d97706" />
-<text x="814.0" y="402" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">54.6 ms</text>
-<text x="569" y="426" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">dask</text>
-<rect x="577" y="414" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="414" width="229.0" height="16" rx="3" fill="#7c3aed" />
-<text x="814.0" y="426" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">139 ms</text>
+<text x="569" y="354" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">polars</text>
+<rect x="577" y="342" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="342" width="71.9" height="16" rx="3" fill="#a1a1aa" />
+<text x="814.0" y="354" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">43.5 ms</text>
+<text x="569" y="378" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">duckdb</text>
+<rect x="577" y="366" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="366" width="90.2" height="16" rx="3" fill="#a1a1aa" />
+<text x="814.0" y="378" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">54.6 ms</text>
+<text x="569" y="402" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">pandas</text>
+<rect x="577" y="390" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="390" width="110.6" height="16" rx="3" fill="#a1a1aa" />
+<text x="814.0" y="402" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">67.0 ms</text>
+<text x="569" y="426" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">dask</text>
+<rect x="577" y="414" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="414" width="229.0" height="16" rx="3" fill="#a1a1aa" />
+<text x="814.0" y="426" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">139 ms</text>
 <rect x="28" y="466" width="423" height="168" rx="8" fill="#fafafa" stroke="#e4e4e7" stroke-width="1" />
 <text x="42" y="489" fill="#101216" font-family="'Gilroy', sans-serif" font-size="13" font-weight="700">Hash Inner Join</text>
-<text x="437" y="489" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="9.5">log10 scale</text>
+<text x="437" y="489" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="9.5">log10 scale</text>
 <text x="128" y="514" text-anchor="end" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10" font-weight="700">up.data</text>
-<rect x="136" y="502" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="502" width="56.4" height="16" rx="3" fill="#0284c7" />
+<rect x="136" y="502" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="502" width="56.4" height="16" rx="3" fill="#101216" />
 <text x="373.0" y="514" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10" font-weight="700">2.00 ms</text>
-<text x="128" y="538" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">pandas</text>
-<rect x="136" y="526" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="526" width="160.4" height="16" rx="3" fill="#71717a" />
-<text x="373.0" y="538" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">21.7 ms</text>
-<text x="128" y="562" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">polars</text>
-<rect x="136" y="550" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="550" width="140.4" height="16" rx="3" fill="#059669" />
-<text x="373.0" y="562" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">14.4 ms</text>
-<text x="128" y="586" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">duckdb</text>
-<rect x="136" y="574" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="574" width="178.5" height="16" rx="3" fill="#d97706" />
-<text x="373.0" y="586" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">31.3 ms</text>
-<text x="128" y="610" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">dask</text>
-<rect x="136" y="598" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="136" y="598" width="229.0" height="16" rx="3" fill="#7c3aed" />
-<text x="373.0" y="610" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">85.4 ms</text>
+<text x="128" y="538" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">polars</text>
+<rect x="136" y="526" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="526" width="140.4" height="16" rx="3" fill="#a1a1aa" />
+<text x="373.0" y="538" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">14.4 ms</text>
+<text x="128" y="562" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">pandas</text>
+<rect x="136" y="550" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="550" width="160.4" height="16" rx="3" fill="#a1a1aa" />
+<text x="373.0" y="562" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">21.7 ms</text>
+<text x="128" y="586" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">duckdb</text>
+<rect x="136" y="574" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="574" width="178.5" height="16" rx="3" fill="#a1a1aa" />
+<text x="373.0" y="586" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">31.3 ms</text>
+<text x="128" y="610" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">dask</text>
+<rect x="136" y="598" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="136" y="598" width="229.0" height="16" rx="3" fill="#a1a1aa" />
+<text x="373.0" y="610" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">85.4 ms</text>
 <rect x="469" y="466" width="423" height="168" rx="8" fill="#fafafa" stroke="#e4e4e7" stroke-width="1" />
 <text x="483" y="489" fill="#101216" font-family="'Gilroy', sans-serif" font-size="13" font-weight="700">Rolling Mean + Sum</text>
-<text x="878" y="489" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="9.5">log10 scale</text>
+<text x="878" y="489" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="9.5">log10 scale</text>
 <text x="569" y="514" text-anchor="end" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10" font-weight="700">up.data</text>
-<rect x="577" y="502" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="502" width="52.5" height="16" rx="3" fill="#0284c7" />
+<rect x="577" y="502" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="502" width="52.5" height="16" rx="3" fill="#101216" />
 <text x="814.0" y="514" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10" font-weight="700">2.00 ms</text>
-<text x="569" y="538" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">pandas</text>
-<rect x="577" y="526" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="526" width="126.7" height="16" rx="3" fill="#71717a" />
-<text x="814.0" y="538" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">13.2 ms</text>
-<text x="569" y="562" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">polars</text>
-<rect x="577" y="550" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="550" width="125.8" height="16" rx="3" fill="#059669" />
-<text x="814.0" y="562" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">12.9 ms</text>
-<text x="569" y="586" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">duckdb</text>
-<rect x="577" y="574" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="574" width="193.0" height="16" rx="3" fill="#d97706" />
-<text x="814.0" y="586" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">55.9 ms</text>
-<text x="569" y="610" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">dask</text>
-<rect x="577" y="598" width="229.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="577" y="598" width="229.0" height="16" rx="3" fill="#7c3aed" />
-<text x="814.0" y="610" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">120 ms</text>
+<text x="569" y="538" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">polars</text>
+<rect x="577" y="526" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="526" width="125.8" height="16" rx="3" fill="#a1a1aa" />
+<text x="814.0" y="538" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">12.9 ms</text>
+<text x="569" y="562" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">pandas</text>
+<rect x="577" y="550" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="550" width="126.7" height="16" rx="3" fill="#a1a1aa" />
+<text x="814.0" y="562" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">13.2 ms</text>
+<text x="569" y="586" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">duckdb</text>
+<rect x="577" y="574" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="574" width="193.0" height="16" rx="3" fill="#a1a1aa" />
+<text x="814.0" y="586" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">55.9 ms</text>
+<text x="569" y="610" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">dask</text>
+<rect x="577" y="598" width="229.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="577" y="598" width="229.0" height="16" rx="3" fill="#a1a1aa" />
+<text x="814.0" y="610" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10" font-weight="400">120 ms</text>
 <rect x="28" y="650" width="864" height="160" rx="8" fill="#fafafa" stroke="#e4e4e7" stroke-width="1" />
 <text x="42" y="673" fill="#101216" font-family="'Gilroy', sans-serif" font-size="13" font-weight="700">Isolated Process Peak RSS Memory (MiB, lower is better)</text>
 <text x="142" y="697" text-anchor="end" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="700">up.data (-O3)</text>
-<rect x="152" y="685" width="640.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="152" y="685" width="118.3" height="16" rx="3" fill="#0284c7" />
+<rect x="152" y="685" width="640.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="152" y="685" width="118.3" height="16" rx="3" fill="#101216" />
 <text x="802.0" y="697" fill="#101216" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="700">78.3 MiB</text>
-<text x="142" y="720" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">Pandas</text>
-<rect x="152" y="708" width="640.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="152" y="708" width="540.1" height="16" rx="3" fill="#71717a" />
-<text x="802.0" y="720" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">357.3 MiB</text>
-<text x="142" y="743" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">Polars</text>
-<rect x="152" y="731" width="640.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="152" y="731" width="390.6" height="16" rx="3" fill="#059669" />
-<text x="802.0" y="743" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">258.4 MiB</text>
-<text x="142" y="766" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">DuckDB</text>
-<rect x="152" y="754" width="640.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="152" y="754" width="368.8" height="16" rx="3" fill="#d97706" />
-<text x="802.0" y="766" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">244.0 MiB</text>
-<text x="142" y="789" text-anchor="end" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">Dask</text>
-<rect x="152" y="777" width="640.0" height="16" rx="3" fill="#f1f1f4" />
-<rect x="152" y="777" width="640.0" height="16" rx="3" fill="#7c3aed" />
-<text x="802.0" y="789" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">423.4 MiB</text>
-<text x="28" y="832" fill="#6e6e73" font-family="'Roboto Mono', monospace" font-size="10">Verified CI Run #50092514955 | 2026-12-17T15:49:20Z | Output parity verified across all 5 engines (zero Python stdlib)</text>
+<text x="142" y="720" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">DuckDB</text>
+<rect x="152" y="708" width="640.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="152" y="708" width="368.8" height="16" rx="3" fill="#a1a1aa" />
+<text x="802.0" y="720" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">244.0 MiB</text>
+<text x="142" y="743" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">Polars</text>
+<rect x="152" y="731" width="640.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="152" y="731" width="390.6" height="16" rx="3" fill="#a1a1aa" />
+<text x="802.0" y="743" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">258.4 MiB</text>
+<text x="142" y="766" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">Pandas</text>
+<rect x="152" y="754" width="640.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="152" y="754" width="540.1" height="16" rx="3" fill="#a1a1aa" />
+<text x="802.0" y="766" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">357.3 MiB</text>
+<text x="142" y="789" text-anchor="end" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">Dask</text>
+<rect x="152" y="777" width="640.0" height="16" rx="3" fill="#f0f0f2" />
+<rect x="152" y="777" width="640.0" height="16" rx="3" fill="#a1a1aa" />
+<text x="802.0" y="789" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">423.4 MiB</text>
+<text x="28" y="832" fill="#71717a" font-family="'Roboto Mono', monospace" font-size="10">Verified CI Run #50092514955 | 2026-12-17T15:49:20Z | Output parity verified across all 5 engines (zero Python stdlib)</text>
 </svg>

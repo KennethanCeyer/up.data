@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { highlightCode } from 'wrapup'
+import { executeDocCodeBlock } from '../utils/liveDataEngine.upx'
 
 func copyFallbackTextarea(text) {
     if typeof document === "undefined" { return false }
@@ -26,40 +27,197 @@ func copyTextToClipboard(text) {
     return Promise.resolve(copyFallbackTextarea(text))
 }
 
-export func CopyCodeBlock({ code, lang = "up", label = "Code snippet", compact = false }) {
-    const [copied, setCopied] = useState(false)
+export func CodeBlock({
+    code,
+    title,
+    label,
+    lang = "up",
+    runnable,
+    output,
+    onExecute,
+    onRun,
+    compact = false,
+    className = ""
+}) {
+    const source = String(code == null ? "" : code)
+    const resolvedLang = lang || "up"
+    const resolvedTitle = title || label || resolvedLang
+    const isShell = resolvedLang === "bash" || resolvedLang === "sh" || resolvedLang === "shell"
+    const canRun = runnable !== undefined ? Boolean(runnable) : resolvedLang === "up"
+    const hasVerifiedOutput = typeof output === "string" && output.trim().length > 0
 
-    const onCopy = () => {
-        copyTextToClipboard(code).then((ok) => {
+    const [copied, setCopied] = useState(false)
+    const [running, setRunning] = useState(false)
+    const [runResult, setRunResult] = useState(null)
+    const runSeqRef = useRef(0)
+
+    const highlighted = useMemo(() => highlightCode(source, resolvedLang), [source, resolvedLang])
+
+    useEffect(() => {
+        runSeqRef.current = runSeqRef.current + 1
+        setRunning(false)
+        setRunResult(null)
+    }, [source, output])
+
+    const handleCopy = () => {
+        copyTextToClipboard(source).then((ok) => {
             if ok {
                 setCopied(true)
-                setTimeout(() => { setCopied(false) }, 1800)
+                setTimeout(() => { setCopied(false) }, 1600)
             }
         })
     }
 
+    const handleRun = async () => {
+        if running || !canRun { return }
+        const seq = runSeqRef.current + 1
+        runSeqRef.current = seq
+        setRunning(true)
+        try {
+            const res = onExecute
+                ? await onExecute(source)
+                : await executeDocCodeBlock(source, output)
+            if runSeqRef.current !== seq { return }
+            setRunResult(res)
+        } catch (err) {
+            if runSeqRef.current !== seq { return }
+            setRunResult({
+                ok: false,
+                output: "",
+                error: String(err && err.message ? err.message : err),
+                engine: "up.data runner",
+                elapsedMs: 0
+            })
+        }
+        setRunning(false)
+    }
+
+    const blockCls = [
+        "code-block",
+        compact ? "code-block-compact" : "",
+        className
+    ].filter(Boolean).join(" ")
+
     return (
-        <div className={compact ? "code-shell code-shell-compact" : "code-shell"}>
-            <div className="code-shell-head">
-                <span className="code-shell-label">{label}</span>
-                <button
-                    type="button"
-                    className={copied ? "copy-btn copy-btn-copied" : "copy-btn"}
-                    onClick={onCopy}
-                    aria-label={copied ? `${label} copied` : `Copy ${label}`}
-                >
-                    <i className={copied ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
-                    <span>{copied ? "Copied" : "Copy"}</span>
-                </button>
+        <div className={blockCls}>
+            <div className="code-header">
+                <span className="code-title">
+                    <i className={isShell ? "ri-terminal-line" : "ri-file-code-line"} aria-hidden="true" />
+                    <span>{resolvedTitle}</span>
+                </span>
+                <div className="code-actions">
+                    {canRun ? (
+                        <button
+                            type="button"
+                            className="code-action-btn code-run-btn"
+                            onClick={handleRun}
+                            disabled={running}
+                            aria-busy={running}
+                            aria-label={running ? `Running ${resolvedTitle}` : `Run ${resolvedTitle}`}
+                        >
+                            <i className={running ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />
+                            <span>{running ? "Running..." : "Run"}</span>
+                        </button>
+                    ) : null}
+                    {canRun && onRun ? (
+                        <button
+                            type="button"
+                            className="code-action-btn code-pg-btn"
+                            onClick={() => onRun(source)}
+                            aria-label={`Open ${resolvedTitle} in Playground`}
+                        >
+                            <i className="ri-external-link-line" aria-hidden="true" />
+                            <span className="code-action-label-pg">Playground</span>
+                        </button>
+                    ) : null}
+                    <button
+                        type="button"
+                        className={copied ? "code-action-btn is-copied" : "code-action-btn"}
+                        onClick={handleCopy}
+                        aria-label={copied ? `${resolvedTitle} copied` : `Copy ${resolvedTitle}`}
+                    >
+                        <i className={copied ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
+                        <span>{copied ? "Copied" : "Copy"}</span>
+                    </button>
+                </div>
             </div>
-            <pre className={compact ? "code-card nb-code-preview" : "code-card"} tabIndex={0} aria-label={label}>
-                <code>{highlightCode(code, lang)}</code>
+            <pre className="code-pre" tabIndex={0} aria-label={resolvedTitle}>
+                <code>{highlighted}</code>
             </pre>
             <span className="sr-only" role="status" aria-live="polite">
-                {copied ? `${label} copied to clipboard.` : ""}
+                {copied ? `${resolvedTitle} copied to clipboard.` : ""}
             </span>
+
+            {runResult != null ? (
+                <div className="code-output code-output-live" role="region" aria-label="Execution output" aria-live="polite">
+                    <div className="code-output-bar">
+                        <div className="code-output-meta">
+                            <i className={runResult.ok ? "ri-terminal-line" : "ri-error-warning-line"} aria-hidden="true" />
+                            <span>{runResult.ok ? "Output" : "Error"}</span>
+                            <span className="code-output-time tnum">
+                                {(runResult.engine || "up.data 0.4.2") + " | " + String(runResult.elapsedMs || 0) + " ms"}
+                            </span>
+                        </div>
+                        <div className="code-actions">
+                            {onRun ? (
+                                <button
+                                    type="button"
+                                    className="code-action-btn"
+                                    onClick={() => onRun(source)}
+                                    aria-label={`Open ${resolvedTitle} in Playground`}
+                                >
+                                    <i className="ri-external-link-line" aria-hidden="true" />
+                                    <span>Playground</span>
+                                </button>
+                            ) : null}
+                            <button
+                                type="button"
+                                className="code-action-btn"
+                                onClick={() => setRunResult(null)}
+                                aria-label={hasVerifiedOutput ? "Reset to verified output" : "Clear output"}
+                            >
+                                <i className="ri-close-line" aria-hidden="true" />
+                                <span>{hasVerifiedOutput ? "Reset" : "Clear"}</span>
+                            </button>
+                        </div>
+                    </div>
+                    <pre className="code-output-pre" tabIndex={0} aria-label="Execution stdout">
+                        {runResult.output}
+                        {!runResult.ok ? <div className="pg-error">{runResult.output ? "\n" : ""}Error: {runResult.error}</div> : null}
+                    </pre>
+                </div>
+            ) : hasVerifiedOutput ? (
+                <div className="code-output code-output-verified" role="region" aria-label="Verified compiler output">
+                    <div className="code-output-bar">
+                        <div className="code-output-meta">
+                            <i className="ri-check-double-line" aria-hidden="true" />
+                            <span>Output</span>
+                            <span className="code-output-time tnum">verified with up 0.4.2</span>
+                        </div>
+                        {canRun ? (
+                            <div className="code-actions">
+                                <button
+                                    type="button"
+                                    className="code-action-btn"
+                                    onClick={handleRun}
+                                    disabled={running}
+                                    aria-label={`Re-run ${resolvedTitle}`}
+                                >
+                                    <i className="ri-play-line" aria-hidden="true" />
+                                    <span>Run</span>
+                                </button>
+                            </div>
+                        ) : null}
+                    </div>
+                    <pre className="code-output-pre" tabIndex={0} aria-label="Verified up.data stdout">{output}</pre>
+                </div>
+            ) : null}
         </div>
     )
+}
+
+export func CopyCodeBlock(props) {
+    return <CodeBlock {...props} />
 }
 
 export func InstallCopyPill({ command = "up pkg add up.data" }) {

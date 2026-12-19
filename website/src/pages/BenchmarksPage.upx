@@ -1,5 +1,7 @@
 import { BENCH_ENV, BENCH_META, BENCH_SUITES, BENCH_VERSIONS } from '../data/benchmarks.upx'
-import { CopyCodeBlock } from '../components/CopyCodeBlock.upx'
+import { BENCHMARK_WORKLOAD_SNIPPET } from '../data/site_snippets.upx'
+import { BenchmarkChart } from '../components/BenchmarkChart.upx'
+import { CodeBlock } from '../components/CopyCodeBlock.upx'
 
 func fmtMetric(val, unit) {
     if val == null { return "N/A" }
@@ -26,15 +28,14 @@ const FEATURE_MATRIX = [
     { area: "Relational Joins", updata: "7 parallel flat-hash joins + dfJoinAsof", pandas: "merge, merge_asof", polars: "join, join_asof", duckdb: "JOIN, ASOF JOIN", dask: "Partitioned merge" },
     { area: "Rolling Windows", updata: "Parallel O(n) rolling, monotonic deque min/max, expanding, pctRank", pandas: "rolling, ewm, expanding", polars: "rolling_*, ewm_*", duckdb: "SQL window frames", dask: "map_overlap rolling" },
     { area: "Lazy & Parallel", updata: "LazyFrame (predicate & projection pushdown) + PartitionedFrame", pandas: "Eager single process", polars: "LazyFrame multi-thread", duckdb: "Vectorized multi-thread", dask: "Delayed task graph" },
-    { area: "Storage Codecs", updata: "Parallel SWAR CSV/TSV, JSON/JSONL, TOML, YAML, XLSX, striped LZ4 .updf", pandas: "CSV, Parquet, Excel, JSON", polars: "CSV, Parquet, IPC, JSON", duckdb: "CSV, Parquet, DuckDB, JSON", dask: "CSV, Parquet, JSON" }
+    { area: "Storage Codecs", updata: "Parallel SWAR CSV/TSV, JSON/JSONL, TOML, YAML, XLSX, striped LZ4 .updf, Parquet, Arrow IPC", pandas: "CSV, Parquet, Excel, JSON", polars: "CSV, Parquet, IPC, JSON", duckdb: "CSV, Parquet, DuckDB, JSON", dask: "CSV, Parquet, JSON" }
 ]
 
-export func BenchmarksPage({ theme }) {
-    const suffix = theme === "light" ? "light" : "dark"
+export func BenchmarksPage({ onOpenPlayground }) {
     const rowsLabel = Number(BENCH_META.rows || 500000).toLocaleString("en-US")
     const dimLabel = Number(BENCH_META.dimRows || 5000).toLocaleString("en-US")
 
-    const totalSuite = BENCH_SUITES.find((s) => s.id === "total_wall")
+    const totalSuite = BENCH_SUITES.find((s) => s.id === "cold_total")
     const rssSuite = BENCH_SUITES.find((s) => s.id === "peak_rss")
     const totalUp = totalSuite ? totalSuite.rows.find((r) => r.key === "up.data")?.value : null
     const rssUp = rssSuite ? rssSuite.rows.find((r) => r.key === "up.data")?.value : null
@@ -70,39 +71,33 @@ export func BenchmarksPage({ theme }) {
                 <div className="bench-kpi-grid" role="list" aria-label="Headline benchmark summary metrics">
                     <div className="bench-kpi-card" role="listitem">
                         <div className="bench-kpi-label">Rank vs Peers</div>
-                        <div className="bench-kpi-val">8 / 8 #1</div>
+                        <div className="bench-kpi-val tnum">8 / 8 #1</div>
                         <div className="bench-kpi-sub">All latency & memory suites</div>
                     </div>
                     <div className="bench-kpi-card" role="listitem">
                         <div className="bench-kpi-label">Cold End-to-End</div>
-                        <div className="bench-kpi-val">{fmtMetric(totalUp, "ms")}</div>
+                        <div className="bench-kpi-val tnum">{fmtMetric(totalUp, "ms")}</div>
                         <div className="bench-kpi-sub">4.8x faster than Polars</div>
                     </div>
                     <div className="bench-kpi-card" role="listitem">
                         <div className="bench-kpi-label">Peak Process RSS</div>
-                        <div className="bench-kpi-val">{fmtMetric(rssUp, "MiB")}</div>
+                        <div className="bench-kpi-val tnum">{fmtMetric(rssUp, "MiB")}</div>
                         <div className="bench-kpi-sub">3.1x lower than DuckDB</div>
                     </div>
                     <div className="bench-kpi-card" role="listitem">
                         <div className="bench-kpi-label">Dataset Scale</div>
-                        <div className="bench-kpi-val">{rowsLabel}</div>
+                        <div className="bench-kpi-val tnum">{rowsLabel}</div>
                         <div className="bench-kpi-sub">Rows + {dimLabel} dim join</div>
                     </div>
                 </div>
             </section>
 
             <section className="sec">
-                <h2>Verified Latency & Peak RSS Chart</h2>
+                <h2>Interactive Latency & Peak RSS Explorer</h2>
                 <p className="sec-sub">
-                    Generated directly from <code>benchmarks/results.json</code> captured on isolated ephemeral GCP <code>{BENCH_ENV.machineType || "n2-standard-8"}</code> hardware with OS page caches dropped prior to execution.
+                    Generated directly from <code>benchmarks/results.json</code> captured on isolated ephemeral GCP <code>{BENCH_ENV.machineType || "n2-standard-8"}</code> hardware with OS page caches dropped prior to execution. Select a workload tab or peer scope below.
                 </p>
-                <div className="card" style={{ padding: "14px" }}>
-                    <img
-                        className="chart-img"
-                        src={`/assets/bench_${suffix}.svg`}
-                        alt="up.data vs Pandas, Polars, DuckDB, and Dask GCP n2-standard-8 Benchmark Results"
-                    />
-                </div>
+                <BenchmarkChart compact={false} />
             </section>
 
             <section className="sec">
@@ -142,11 +137,11 @@ export func BenchmarksPage({ theme }) {
                                                 {s.note}
                                             </div>
                                         </td>
-                                        <td className="bench-win-cell">{fmtMetric(byKey["up.data"]?.value, s.unit)}</td>
-                                        <td className="bench-num-cell">{fmtMetric(byKey["pandas"]?.value, s.unit)}</td>
-                                        <td className="bench-num-cell">{fmtMetric(byKey["polars"]?.value, s.unit)}</td>
-                                        <td className="bench-num-cell">{fmtMetric(byKey["duckdb"]?.value, s.unit)}</td>
-                                        <td className="bench-num-cell">{fmtMetric(byKey["dask"]?.value, s.unit)}</td>
+                                        <td className="bench-win-cell tnum">{fmtMetric(byKey["up.data"]?.value, s.unit)}</td>
+                                        <td className="bench-num-cell tnum">{fmtMetric(byKey["pandas"]?.value, s.unit)}</td>
+                                        <td className="bench-num-cell tnum">{fmtMetric(byKey["polars"]?.value, s.unit)}</td>
+                                        <td className="bench-num-cell tnum">{fmtMetric(byKey["duckdb"]?.value, s.unit)}</td>
+                                        <td className="bench-num-cell tnum">{fmtMetric(byKey["dask"]?.value, s.unit)}</td>
                                     </tr>
                                 )
                             })}
@@ -221,13 +216,29 @@ export func BenchmarksPage({ theme }) {
                 <div className="table-scroll-hint" aria-hidden="true">Swipe or use arrow keys to compare all peers</div>
             </section>
 
+            <section className="sec">
+                <h2>Runnable Workload Pipeline Sample</h2>
+                <p className="sec-sub">
+                    A self-contained version of the benchmarked Filter + GroupBy + Hash Join + Rolling Window pipeline compiled and verified with <code>up 0.4.2</code>.
+                </p>
+                <CodeBlock
+                    code={BENCHMARK_WORKLOAD_SNIPPET.code}
+                    output={BENCHMARK_WORKLOAD_SNIPPET.output}
+                    lang="up"
+                    title={BENCHMARK_WORKLOAD_SNIPPET.title}
+                    runnable={true}
+                    onRun={onOpenPlayground ? (src) => onOpenPlayground(src, BENCHMARK_WORKLOAD_SNIPPET.presetId) : undefined}
+                />
+            </section>
+
             <section className="sec" style={{ borderBottom: "none" }}>
                 <h2>Reproduce on Ephemeral GCP n2-standard-8</h2>
                 <p className="sec-sub">Run the exact workflow or local harness to regenerate all verified artifacts.</p>
-                <CopyCodeBlock
+                <CodeBlock
                     code={REPRO_CMD}
                     lang="bash"
-                    label="GCP n2-standard-8 reproduction command"
+                    title="GCP n2-standard-8 reproduction command"
+                    runnable={false}
                 />
             </section>
         </div>

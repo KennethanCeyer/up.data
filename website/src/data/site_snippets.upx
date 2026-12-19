@@ -1,0 +1,176 @@
+// Verified runnable `.up` snippets rendered on Home, Benchmarks, Reference, and InteractiveWorkspace.
+// All outputs are verified against the real `up` compiler & runtime via `npm run verify:docs`.
+
+export const HERO_SNIPPET = {
+    id: "home_hero",
+    title: "quickstart.up",
+    presetId: "quick-start",
+    code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """region,quarter,revenue,cost,units
+west,Q1,120.5,72.0,12
+east,Q1,98.0,64.0,10
+west,Q2,164.0,91.0,16
+east,Q2,142.5,82.0,14
+north,Q1,84.0,58.0,9
+north,Q2,115.0,70.0,11
+"""
+    summary = parseCsv(csv)
+        .query("revenue > 100 and region in ('west', 'east')")
+        .eval("margin = revenue - cost")
+        .queryRows(rows => from r in rows where r.f("margin") > 40.0 orderby r.f("revenue") desc select r)
+        .groupBy("region")
+        .aggMulti([["revenue", "sum", "total"], ["margin", "mean", "avg_margin"]])
+        .sortDesc("total")
+    print(summary.toTable(10, false))
+}`,
+    output: `┌────────┬───────┬────────────┐
+│ region │ total │ avg_margin │
+│ str    │   f64 │        f64 │
+├────────┼───────┼────────────┤
+│ west   │ 284.5 │      60.75 │
+│ east   │ 142.5 │       60.5 │
+└────────┴───────┴────────────┘
+shape: (2, 3) (2 rows x 3 cols)`
+}
+
+export const BENCHMARK_WORKLOAD_SNIPPET = {
+    id: "benchmarks_workload",
+    title: "bench_pipeline_sample.up",
+    presetId: "groupby",
+    code: `import { dataFormatFloat, dfFromSeries, seriesFloat, seriesInt, seriesStr } from up.data
+
+func main() {
+    fact = dfFromSeries([
+        seriesInt("store_id", [1, 2, 1, 3, 2, 1]),
+        seriesStr("region", ["west", "east", "west", "north", "east", "west"]),
+        seriesFloat("revenue", [310.0, 260.0, 420.0, 180.0, 340.0, 290.0])
+    ])
+    stores = dfFromSeries([
+        seriesInt("store_id", [1, 2, 3]),
+        seriesStr("tier", ["flagship", "metro", "outlet"])
+    ])
+    grouped = fact
+        .filterGt("revenue", 250.0)
+        .groupBy("region")
+        .agg("revenue", ["count", "sum", "mean"])
+        .sortDesc("sum")
+    joined = fact.join(stores, "store_id", "inner")
+    ma3 = fact.col("revenue").rollingMean(3)
+    print(grouped.toTable(10, false))
+    print("joined_rows:", joined.nrows(), "ma3_last:", dataFormatFloat(ma3.atFloat(5), 2))
+}`,
+    output: `┌────────┬───────┬──────┬──────┐
+│ region │ count │  sum │ mean │
+│ str    │   i64 │  f64 │  f64 │
+├────────┼───────┼──────┼──────┤
+│ west   │     3 │ 1020 │  340 │
+│ east   │     2 │  600 │  300 │
+└────────┴───────┴──────┴──────┘
+shape: (2, 4) (2 rows x 4 cols)
+
+joined_rows: 6 ma3_last: 270`
+}
+
+export const WORKSPACE_DEFAULT_SNIPPET = {
+    id: "workspace_default",
+    title: "workspace_filter.up",
+    presetId: "quick-start",
+    code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """region,quarter,revenue,units
+west,Q1,120.5,12
+east,Q1,98.0,10
+west,Q2,164.0,16
+east,Q2,142.5,14
+north,Q1,84.0,9
+north,Q2,115.0,11
+"""
+    df = parseCsv(csv)
+    out = df.query("revenue >= 90.0").sortDesc("revenue")
+    print(out.toTable(10, false))
+}`,
+    output: `┌────────┬─────────┬─────────┬───────┐
+│ region │ quarter │ revenue │ units │
+│ str    │ str     │     f64 │   i64 │
+├────────┼─────────┼─────────┼───────┤
+│ west   │ Q2      │     164 │    16 │
+│ east   │ Q2      │   142.5 │    14 │
+│ west   │ Q1      │   120.5 │    12 │
+│ north  │ Q2      │     115 │    11 │
+│ east   │ Q1      │      98 │    10 │
+└────────┴─────────┴─────────┴───────┘
+shape: (5, 4) (5 rows x 4 cols)`
+}
+
+export const REFERENCE_EXAMPLES = [
+    {
+        id: "ref_query_groupby",
+        title: "df_query_groupby.up",
+        presetId: "groupby",
+        summary: "Declarative df.query + df.eval + multi-metric GroupBy.aggMulti",
+        code: `import { parseCsv } from up.data
+
+func main() {
+    df = parseCsv("""dept,revenue,cost
+core,320.0,140.0
+core,280.0,120.0
+cloud,450.0,210.0
+cloud,190.0,95.0
+""")
+    out = df
+        .query("revenue >= 200")
+        .eval("profit = revenue - cost")
+        .groupBy("dept")
+        .aggMulti([["revenue", "sum", "rev_sum"], ["profit", "mean", "avg_profit"]])
+        .sortDesc("rev_sum")
+    print(out.toTable(10, false))
+}`,
+        output: `┌───────┬─────────┬────────────┐
+│ dept  │ rev_sum │ avg_profit │
+│ str   │     f64 │        f64 │
+├───────┼─────────┼────────────┤
+│ core  │     600 │        170 │
+│ cloud │     450 │        240 │
+└───────┴─────────┴────────────┘
+shape: (2, 3) (2 rows x 3 cols)`
+    },
+    {
+        id: "ref_window_over",
+        title: "window_over_rank.up",
+        presetId: "rolling-windows",
+        summary: "Partitioned WindowSpec over() with rank and lag",
+        code: `import { dfFromSeries, seriesFloat, seriesStr } from up.data
+
+func main() {
+    df = dfFromSeries([
+        seriesStr("team", ["alpha", "alpha", "beta", "beta"]),
+        seriesFloat("score", [88.0, 94.0, 79.0, 91.0])
+    ])
+    ranked = df
+        .over(["team"], ["score"], [false])
+        .rank("team_rank")
+        .sortByMulti(["team", "team_rank"], [true, true])
+    print(ranked.toTable(10, false))
+}`,
+        output: `┌───────┬───────┬───────────┐
+│ team  │ score │ team_rank │
+│ str   │   f64 │       i64 │
+├───────┼───────┼───────────┤
+│ alpha │    94 │         1 │
+│ alpha │    88 │         2 │
+│ beta  │    91 │         1 │
+│ beta  │    79 │         2 │
+└───────┴───────┴───────────┘
+shape: (4, 3) (4 rows x 3 cols)`
+    }
+]
+
+export const ALL_SITE_SNIPPETS = [
+    HERO_SNIPPET,
+    BENCHMARK_WORKLOAD_SNIPPET,
+    WORKSPACE_DEFAULT_SNIPPET,
+    ...REFERENCE_EXAMPLES
+]

@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 /**
- * Generate verified Dark & Light benchmark SVG charts, benchmarks/README.md,
- * and website/src/data/benchmarks.upx directly from benchmarks/results.json
- * (zero hardcoded or synthetic numbers).
+ * Generate verified monochrome Dark & Light benchmark SVG charts,
+ * benchmarks/README.md, and website/src/data/benchmarks.upx directly from
+ * benchmarks/results.json (zero hardcoded or synthetic numbers).
+ *
+ * Strictly obeys the canonical `up` flat monochrome design palette:
+ *   Light: primary #101216, secondary #a1a1aa, track #f0f0f2
+ *   Dark:  primary #ffffff, secondary #52525b, track #18181b
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -11,6 +15,7 @@ const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "
 const resultsPath = path.join(repoRoot, "benchmarks", "results.json");
 const readmePath = path.join(repoRoot, "benchmarks", "README.md");
 const webDataPath = path.join(repoRoot, "website", "src", "data", "benchmarks.upx");
+const SOURCE_URL = "https://github.com/KennethanCeyer/up.data/blob/main/benchmarks/bench_updata.up";
 
 function esc(s) {
   return String(s)
@@ -34,17 +39,26 @@ function fmtMb(v) {
 }
 
 const ENGINES = [
-  { key: "up.data", label: "up.data (-O3)", highlight: true, dark: "#38bdf8", light: "#0284c7" },
-  { key: "pandas", label: "Pandas", highlight: false, dark: "#a1a1aa", light: "#71717a" },
-  { key: "polars", label: "Polars", highlight: false, dark: "#34d399", light: "#059669" },
-  { key: "duckdb", label: "DuckDB", highlight: false, dark: "#fbbf24", light: "#d97706" },
-  { key: "dask", label: "Dask", highlight: false, dark: "#c084fc", light: "#7c3aed" }
+  { key: "up.data", label: "up.data (-O3)", highlight: true, group: "up" },
+  { key: "polars", label: "Polars", highlight: false, group: "native" },
+  { key: "duckdb", label: "DuckDB", highlight: false, group: "native" },
+  { key: "pandas", label: "Pandas", highlight: false, group: "python" },
+  { key: "dask", label: "Dask", highlight: false, group: "python" }
+];
+
+const TABLE_ENGINES = [
+  { key: "up.data", label: "up.data (-O3)" },
+  { key: "pandas", label: "Pandas" },
+  { key: "polars", label: "Polars" },
+  { key: "duckdb", label: "DuckDB" },
+  { key: "dask", label: "Dask" }
 ];
 
 const WORKLOADS = [
   {
     id: "csv_parse",
     field: "csv_parse_ms",
+    label: "CSV Parse",
     title: "CSV Parse + Type Inference",
     shortTitle: "CSV Parse",
     unit: "ms",
@@ -53,6 +67,7 @@ const WORKLOADS = [
   {
     id: "columnar_read",
     field: "columnar_read_ms",
+    label: "Columnar Read",
     title: "Binary / Columnar Read",
     shortTitle: "Columnar Read (.updf / Parquet)",
     unit: "ms",
@@ -61,6 +76,7 @@ const WORKLOADS = [
   {
     id: "filter_groupby",
     field: "filter_groupby_ms",
+    label: "Filter + GroupBy",
     title: "Filter + GroupBy (6 Aggs)",
     shortTitle: "Filter + GroupBy",
     unit: "ms",
@@ -69,6 +85,7 @@ const WORKLOADS = [
   {
     id: "multikey_sort",
     field: "multikey_sort_ms",
+    label: "Multi-key Sort",
     title: "Multi-key Sort (2 Cols)",
     shortTitle: "Multi-key Sort",
     unit: "ms",
@@ -77,6 +94,7 @@ const WORKLOADS = [
   {
     id: "hash_join",
     field: "hash_join_ms",
+    label: "Hash Join",
     title: "Hash Inner Join",
     shortTitle: "Hash Inner Join",
     unit: "ms",
@@ -85,6 +103,7 @@ const WORKLOADS = [
   {
     id: "rolling_window",
     field: "rolling_window_ms",
+    label: "Rolling Window",
     title: "Rolling Window (20-step)",
     shortTitle: "Rolling Mean + Sum",
     unit: "ms",
@@ -95,11 +114,13 @@ const WORKLOADS = [
 function buildSvg(data, theme) {
   const isDark = theme === "dark";
   const bg = isDark ? "#000000" : "#ffffff";
-  const card = isDark ? "#0c0c0e" : "#fafafa";
-  const border = isDark ? "#26262a" : "#e4e4e7";
+  const card = isDark ? "#111111" : "#fafafa";
+  const border = isDark ? "#262626" : "#e4e4e7";
   const fg = isDark ? "#ffffff" : "#101216";
-  const muted = isDark ? "#8e8e93" : "#6e6e73";
-  const track = isDark ? "#18181c" : "#f1f1f4";
+  const muted = isDark ? "#a1a1aa" : "#71717a";
+  const barPrimary = isDark ? "#ffffff" : "#101216";
+  const barSecondary = isDark ? "#52525b" : "#a1a1aa";
+  const track = isDark ? "#18181b" : "#f0f0f2";
 
   const env = data.environment || {};
   const ds = data.dataset || {};
@@ -135,16 +156,15 @@ function buildSvg(data, theme) {
     `<text x="${padX}" y="57" fill="${muted}" font-family="'Roboto Mono', ui-monospace, monospace" font-size="11">${esc(subtitle)}</text>`
   );
 
-  // Legend row
-  let lx = padX;
-  for (const eng of ENGINES) {
-    const col = isDark ? eng.dark : eng.light;
-    out.push(`<rect x="${lx.toFixed(1)}" y="70" width="10" height="10" rx="2" fill="${col}" />`);
-    out.push(
-      `<text x="${(lx + 15).toFixed(1)}" y="79" fill="${eng.highlight ? fg : muted}" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="${eng.highlight ? "700" : "400"}">${esc(eng.label)}</text>`
-    );
-    lx += eng.label.length * 7.2 + 34;
-  }
+  // Flat monochrome legend row
+  out.push(`<rect x="${padX}" y="70" width="10" height="10" rx="2" fill="${barPrimary}" />`);
+  out.push(
+    `<text x="${padX + 15}" y="79" fill="${fg}" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="700">up.data (-O3)</text>`
+  );
+  out.push(`<rect x="${padX + 132}" y="70" width="10" height="10" rx="2" fill="${barSecondary}" />`);
+  out.push(
+    `<text x="${padX + 147}" y="79" fill="${muted}" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="400">Peer engines (Polars, DuckDB, Pandas, Dask) — sorted fastest first</text>`
+  );
 
   const enginesData = data.engines || {};
 
@@ -158,7 +178,8 @@ function buildSvg(data, theme) {
     const vals = ENGINES.map((e) => ({
       eng: e,
       val: Number(enginesData[e.key]?.[w.field] ?? 0)
-    }));
+    })).sort((a, b) => a.val - b.val);
+
     const maxV = Math.max(1, ...vals.map((x) => x.val));
     const minPos = Math.min(...vals.map((x) => Math.max(0.1, x.val)));
     const useLog = maxV / minPos > 20;
@@ -186,7 +207,7 @@ function buildSvg(data, theme) {
       const by = barStartY + bi * (barH + barGap);
       const frac = useLog ? Math.log10(1 + Math.max(0, item.val)) / maxLog : item.val / maxV;
       const bw = Math.max(4, frac * maxBarW);
-      const fill = isDark ? item.eng.dark : item.eng.light;
+      const fill = item.eng.highlight ? barPrimary : barSecondary;
       out.push(
         `<text x="${barX - 8}" y="${by + 12}" text-anchor="end" fill="${item.eng.highlight ? fg : muted}" font-family="'Roboto Mono', monospace" font-size="10" font-weight="${item.eng.highlight ? "700" : "400"}">${esc(item.eng.key)}</text>`
       );
@@ -198,7 +219,7 @@ function buildSvg(data, theme) {
     });
   });
 
-  // Full-width Peak RSS panel
+  // Full-width Peak RSS panel (sorted lowest memory first)
   const fullW = width - padX * 2;
   out.push(`<rect x="${padX}" y="${rssY}" width="${fullW}" height="${rssH}" rx="8" fill="${card}" stroke="${border}" stroke-width="1" />`);
   out.push(
@@ -207,7 +228,8 @@ function buildSvg(data, theme) {
   const rssVals = ENGINES.map((e) => ({
     eng: e,
     val: Number(enginesData[e.key]?.peak_rss_mb ?? 0)
-  }));
+  })).sort((a, b) => a.val - b.val);
+
   const maxRss = Math.max(10, ...rssVals.map((x) => x.val));
   const rLabelW = 110;
   const rValW = 86;
@@ -216,7 +238,7 @@ function buildSvg(data, theme) {
   rssVals.forEach((item, bi) => {
     const by = rssY + 35 + bi * 23;
     const bw = Math.max(4, (item.val / maxRss) * rMaxBarW);
-    const fill = isDark ? item.eng.dark : item.eng.light;
+    const fill = item.eng.highlight ? barPrimary : barSecondary;
     out.push(
       `<text x="${rBarX - 10}" y="${by + 12}" text-anchor="end" fill="${item.eng.highlight ? fg : muted}" font-family="'Roboto Mono', monospace" font-size="10.5" font-weight="${item.eng.highlight ? "700" : "400"}">${esc(item.eng.label)}</text>`
     );
@@ -246,14 +268,14 @@ function buildReadme(data) {
   const dimStr = (ds.dim_rows || 5000).toLocaleString("en-US");
 
   const tableRows = WORKLOADS.map((w) => {
-    const cells = ENGINES.map((eng) => fmtMs(e[eng.key]?.[w.field]));
+    const cells = TABLE_ENGINES.map((eng) => fmtMs(e[eng.key]?.[w.field]));
     return `| ${w.title} | ${cells.join(" | ")} |`;
   });
   tableRows.push(
-    `| Cold End-to-End Wall Time | ${ENGINES.map((eng) => fmtMs(e[eng.key]?.cold_total_ms)).join(" | ")} |`
+    `| Cold End-to-End Wall Time | ${TABLE_ENGINES.map((eng) => fmtMs(e[eng.key]?.cold_total_ms)).join(" | ")} |`
   );
   tableRows.push(
-    `| Peak Process RSS | ${ENGINES.map((eng) => fmtMb(e[eng.key]?.peak_rss_mb)).join(" | ")} |`
+    `| Peak Process RSS | ${TABLE_ENGINES.map((eng) => fmtMb(e[eng.key]?.peak_rss_mb)).join(" | ")} |`
   );
 
   const runLine = env.runUrl
@@ -314,14 +336,17 @@ function buildWebsiteData(data) {
 
   const suites = WORKLOADS.map((w) => ({
     id: w.id,
+    label: w.label,
     title: w.title,
     shortTitle: w.shortTitle,
     unit: w.unit,
     note: w.note,
     lowerIsBetter: true,
+    sourceUrl: SOURCE_URL,
     rows: ENGINES.map((eng) => ({
       key: eng.key,
       label: eng.label,
+      group: eng.group,
       highlight: eng.highlight,
       value: Number(e[eng.key]?.[w.field] ?? 0),
       min: Number(e[eng.key]?.[`${w.field}_min`] ?? 0),
@@ -330,15 +355,38 @@ function buildWebsiteData(data) {
   }));
 
   suites.push({
+    id: "cold_total",
+    label: "Cold Total",
+    title: "Cold End-to-End Wall Time",
+    shortTitle: "Cold End-to-End",
+    unit: "ms",
+    note: "Full cold-start child process wall time across all 6 tabular workloads including binary/runtime startup.",
+    lowerIsBetter: true,
+    sourceUrl: SOURCE_URL,
+    rows: ENGINES.map((eng) => ({
+      key: eng.key,
+      label: eng.label,
+      group: eng.group,
+      highlight: eng.highlight,
+      value: Number(e[eng.key]?.cold_total_ms ?? 0),
+      min: Number(e[eng.key]?.cold_total_ms ?? 0),
+      max: Number(e[eng.key]?.cold_total_ms ?? 0)
+    }))
+  });
+
+  suites.push({
     id: "peak_rss",
+    label: "Peak RSS",
     title: "Isolated Process Peak RSS",
     shortTitle: "Peak RSS Memory",
     unit: "MiB",
     note: "Maximum resident set size measured per isolated child process via POSIX rusage.",
     lowerIsBetter: true,
+    sourceUrl: SOURCE_URL,
     rows: ENGINES.map((eng) => ({
       key: eng.key,
       label: eng.label,
+      group: eng.group,
       highlight: eng.highlight,
       value: Number(e[eng.key]?.peak_rss_mb ?? 0),
       min: Number(e[eng.key]?.peak_rss_mb ?? 0),
@@ -349,6 +397,7 @@ function buildWebsiteData(data) {
   const meta = {
     package: "up.data",
     headline: `GCP ${env.machineType || "n2-standard-8"} DataFrame Benchmarks`,
+    sourceUrl: SOURCE_URL,
     rows: ds.rows || 500000,
     dimRows: ds.dim_rows || 5000,
     columns: ds.columns || 6,
@@ -395,7 +444,7 @@ function main() {
   fs.writeFileSync(readmePath, buildReadme(data), "utf8");
   fs.mkdirSync(path.dirname(webDataPath), { recursive: true });
   fs.writeFileSync(webDataPath, buildWebsiteData(data), "utf8");
-  console.log("[gen-charts] updated Dark/Light SVG charts, benchmarks/README.md, and website/src/data/benchmarks.upx");
+  console.log("[gen-charts] updated monochrome Dark/Light SVG charts, benchmarks/README.md, and website/src/data/benchmarks.upx");
 }
 
 main();

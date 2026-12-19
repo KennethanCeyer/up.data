@@ -7,6 +7,9 @@ on:
       - "website/**"
       - "src/**"
       - "docs/**"
+      - "benchmarks/**"
+      - "examples/**"
+      - "README.md"
       - "scripts/**"
       - ".github/workflows/deploy-web.yml"
   workflow_dispatch:
@@ -31,6 +34,14 @@ jobs:
       - name: Install dependencies
         working-directory: website
         run: npm install --no-audit --no-fund
+      - name: Install up v0.4.2 toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.4.2/install.sh | UP_VERSION=v0.4.2 sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          up version --verbose
       - name: Install uptrans compiler
         run: |
           mkdir -p "$HOME/.local/bin"
@@ -38,10 +49,11 @@ jobs:
           chmod +x "$HOME/.local/bin/uptrans"
           echo "UPTRANS_BIN=$HOME/.local/bin/uptrans" >> "$GITHUB_ENV"
           echo "UPX_BIN=$HOME/.local/bin/uptrans" >> "$GITHUB_ENV"
-      - name: Build static SSR site
+      - name: Build static SSR site & verify 100% of runnable snippets
         working-directory: website
         run: |
           npm run build
+          npm run verify:docs
           test -f dist/index.html
           cp dist/index.html dist/404.html
       - name: Upload GitHub Pages artifact

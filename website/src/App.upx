@@ -16,8 +16,10 @@ import {
 import { DOC_CHAPTERS, DOC_GROUPS, findDocChapter, resolveDocSlug } from './data/docs.upx'
 import { REFERENCE_ITEMS, REFERENCE_MODULES, REFERENCE_STATS } from './data/reference.upx'
 import { BENCH_ENV, BENCH_META } from './data/benchmarks.upx'
+import { HERO_SNIPPET, REFERENCE_EXAMPLES } from './data/site_snippets.upx'
 import { BrandMark } from './components/BrandMark.upx'
-import { CopyCodeBlock, InstallCopyPill } from './components/CopyCodeBlock.upx'
+import { BenchmarkChart } from './components/BenchmarkChart.upx'
+import { CodeBlock, InstallCopyPill } from './components/CopyCodeBlock.upx'
 import { DocsPageView } from './components/DocsPageView.upx'
 import { DocsLiveRunner } from './components/DocsLiveRunner.upx'
 import { InteractiveWorkspace } from './components/InteractiveWorkspace.upx'
@@ -41,7 +43,6 @@ const HIGHLIGHTS = [
         "desc": "Multi-threaded 64-bit SWAR CSV/TSV with RFC 4180 fallback, JSON/JSONL/TOML/YAML/XLSX codecs, xxhash64-verified striped LZ4 .updf v3, and Polars/DuckDB-interoperable Apache Parquet & Arrow IPC."
     }
 ]
-const HERO_CODE = "import { readCsv } from up.data\n\nfunc main() {\n    summary = readCsv(\"sales.csv\")\n        .query(\"revenue > 100 and region in ('west', 'east')\")\n        .eval(\"margin = revenue - cost\")\n        .queryRows(rows => from r in rows where r.f(\"margin\") > 40.0 orderby r.f(\"revenue\") desc select r)\n        .groupBy(\"region\")\n        .aggMulti([[\"revenue\", \"sum\", \"total\"], [\"margin\", \"mean\", \"avg_margin\"]])\n        .sortDesc(\"total\")\n    print(summary.toTable(10, true))\n}"
 const COMPARISON_ROWS = [
     {
         "feature": "Runtime",
@@ -247,7 +248,6 @@ export func App({ initialPath = "/" }) {
         })
     }, [query, activeModule])
 
-    const suffix = theme === "light" ? "light" : "dark"
     const isDocsRoute = route === "/docs" || route.startsWith("/docs/")
     const rawSlug = route === "/docs" ? "quick-start" : (route.startsWith("/docs/") ? route.slice(6) : "quick-start")
     const docSlug = resolveDocSlug(rawSlug)
@@ -292,11 +292,30 @@ export func App({ initialPath = "/" }) {
                         editUrl="https://github.com/KennethanCeyer/up.data/edit/main/website/src/data/docs.upx"
                     />
                 ) : route === "/benchmarks" ? (
-                    <BenchmarksPage theme={theme} />
+                    <BenchmarksPage onOpenPlayground={onOpenPlayground} />
                 ) : route === "/reference" ? (
                     <section className="sec" style={{ borderBottom: "none" }} aria-label="API Reference">
                         <h1>API Reference</h1>
                         <p className="sec-sub">{REFERENCE_STATS.totalSymbols} exported symbols across {REFERENCE_STATS.moduleCount} modules (100% docstring coverage).</p>
+
+                        <div className="ref-examples-wrap" aria-label="Runnable API Examples">
+                            <h2 style={{ fontSize: "18px", margin: "0 0 12px" }}>Runnable API Quick Examples</h2>
+                            <div className="grid-2" style={{ marginBottom: "28px" }}>
+                                {REFERENCE_EXAMPLES.map((ex) => (
+                                    <div key={ex.id} style={{ minWidth: 0 }}>
+                                        <CodeBlock
+                                            code={ex.code}
+                                            output={ex.output}
+                                            lang="up"
+                                            title={ex.title}
+                                            runnable={true}
+                                            onRun={(src) => onOpenPlayground(src, ex.presetId)}
+                                        />
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+
                         <div className="ref-toolbar">
                             <div className="ref-search-row">
                                 <input
@@ -361,13 +380,19 @@ export func App({ initialPath = "/" }) {
                         <p className="sec-sub">Live reactive DataFrame controls, inline query pipeline runner, and terminal table preview rendered in .upx.</p>
                         {playgroundSnippet ? (
                             <div style={{ marginBottom: "18px" }}>
-                                <CopyCodeBlock code={playgroundSnippet} lang="up" label="Loaded from documentation" compact={true} />
+                                <CodeBlock
+                                    code={playgroundSnippet}
+                                    lang="up"
+                                    title="Loaded from documentation"
+                                    runnable={true}
+                                    compact={true}
+                                />
                             </div>
                         ) : null}
                         <div style={{ marginBottom: "22px" }}>
                             <DocsLiveRunner presetId={playgroundPreset} />
                         </div>
-                        <InteractiveWorkspace theme={theme} />
+                        <InteractiveWorkspace onOpenPlayground={onOpenPlayground} />
                     </section>
                 ) : (
                     <div>
@@ -383,10 +408,13 @@ export func App({ initialPath = "/" }) {
                                     <a className="btn-ghost" href="/reference" onClick={(e) => { e.preventDefault(); navigate("/reference") }}>API Reference ({REFERENCE_STATS.totalSymbols})</a>
                                 </div>
                             </div>
-                            <CopyCodeBlock
-                                code={HERO_CODE}
+                            <CodeBlock
+                                code={HERO_SNIPPET.code}
+                                output={HERO_SNIPPET.output}
                                 lang="up"
-                                label="quickstart.up"
+                                title={HERO_SNIPPET.title}
+                                runnable={true}
+                                onRun={(src) => onOpenPlayground(src, HERO_SNIPPET.presetId)}
                             />
                         </section>
 
@@ -408,12 +436,8 @@ export func App({ initialPath = "/" }) {
                             <p className="sec-sub">
                                 Verified head-to-head results on {Number(BENCH_META.rows || 500000).toLocaleString("en-US")} rows comparing up.data (-O3) against Pandas, Polars, DuckDB, and Dask on isolated Google Cloud {BENCH_ENV.machineType || "n2-standard-8"} hardware ({BENCH_ENV.cpuPlatform || "Intel Ice Lake"}, {BENCH_ENV.vcpus || 8} vCPU).
                             </p>
-                            <div className="card" style={{ padding: "14px", marginBottom: "18px" }}>
-                                <img
-                                    className="chart-img"
-                                    src={`/assets/bench_${suffix}.svg`}
-                                    alt="up.data vs Pandas, Polars, DuckDB, and Dask GCP n2-standard-8 Benchmarks"
-                                />
+                            <div style={{ marginBottom: "18px" }}>
+                                <BenchmarkChart compact={true} />
                             </div>
                             <div style={{ marginBottom: "22px" }}>
                                 <a className="btn-ghost" href="/benchmarks" onClick={(e) => { e.preventDefault(); navigate("/benchmarks") }}>
@@ -456,7 +480,7 @@ export func App({ initialPath = "/" }) {
                         <section className="sec" style={{ borderBottom: "none" }}>
                             <h2>Try It Live</h2>
                             <p className="sec-sub">Adjust controls below to preview reactive outputs right in the page.</p>
-                            <InteractiveWorkspace theme={theme} />
+                            <InteractiveWorkspace onOpenPlayground={onOpenPlayground} />
                         </section>
                     </div>
                 )}

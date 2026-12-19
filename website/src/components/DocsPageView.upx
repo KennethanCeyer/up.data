@@ -1,34 +1,16 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
-    CodeBlock,
     Callout,
     HeadingAnchor,
     renderInline,
     scrollToCurrentHash,
     scrollToElementById
 } from 'wrapup'
+import { CodeBlock } from './CopyCodeBlock.upx'
 import { DocsLiveRunner } from './DocsLiveRunner.upx'
 import { executeDocCodeBlock } from '../utils/liveDataEngine.upx'
 
 const DOCS_FOCUSABLE_SELECTOR = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])"
-
-func VerifiedOutputBlock({ output, title = "Verified up.data output" }) {
-    if !output || String(output).trim().length === 0 { return null }
-    return (
-        <div className="doc-output-shell" role="region" aria-label={title}>
-            <div className="doc-output-head">
-                <span>
-                    <i className="ri-terminal-box-line" aria-hidden="true" />
-                    <span>{title}</span>
-                </span>
-                <span className="doc-output-badge">up 0.4.2 stdout</span>
-            </div>
-            <pre className="doc-output-pre" tabIndex={0} aria-label={title}>
-                <code>{output}</code>
-            </pre>
-        </div>
-    )
-}
 
 export func DocsPageView({
     chapters,
@@ -205,11 +187,10 @@ export func DocsPageView({
                     lang={lang}
                     code={item.code}
                     runnable={runnable}
+                    output={item.output || ""}
                     onExecute={runnable ? (src) => executeDocCodeBlock(src, item.output) : undefined}
-                    actionLabel={isUp && onOpenPlayground ? "Playground" : undefined}
-                    onAction={isUp && onOpenPlayground ? (src) => onOpenPlayground(src, chapter.liveRunner || chapter.slug) : undefined}
+                    onRun={isUp && onOpenPlayground ? (src) => onOpenPlayground(src, chapter.liveRunner || chapter.slug) : undefined}
                 />
-                {item.output ? <VerifiedOutputBlock output={item.output} title={item.outputTitle || "Verified up.data output"} /> : null}
             </div>
         )
     }

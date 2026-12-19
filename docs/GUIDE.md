@@ -16,19 +16,22 @@ This guide introduces `up.data` for engineers and data scientists moving tabular
 `up.data` infers column types automatically when reading CSV, TSV, JSON, or JSONL files. Missing tokens (`""`, `null`, `NA`, `NaN`, `None`) set the row validity bit to `false` rather than forcing numeric columns into strings.
 
 ```up
-import { parseCsvOptions, readCsv, readUpdf, renderTerminalTable, writeUpdf } from up.data
+import file
+import { parseCsv, parseCsvOptions, readUpdf, renderTerminalTable, writeUpdf } from up.data
 
 func main() {
-    df = readCsv("sales.csv")
+    df = parseCsv("region,revenue\nwest,120.5\neast,98.0\n")
     print(df.info())
 
     # Custom delimiters and comment headers
     custom = parseCsvOptions("# export\nwest;120.5\neast;98.0\n", ";", false, 1)
+    print(custom.nrows())
 
-    # Save as compact zlib-compressed binary with CRC32 verification
-    writeUpdf("sales.updf", df)
-    reloaded = readUpdf("sales.updf")
-    print(renderTerminalTable(reloaded, 10, true))
+    # Save as compact striped LZ4 binary with xxhash64 verification
+    updfPath = file.tempDir() + "/up_data_guide_sales.updf"
+    writeUpdf(updfPath, df)
+    reloaded = readUpdf(updfPath)
+    print(renderTerminalTable(reloaded, 10, false))
 }
 ```
 
@@ -127,10 +130,16 @@ func main() {
 Chain `df.lazy()` (or `scanCsv(path)`) for deferred predicate/projection pushdown, or `df.repartition(n)` for Dask-style `PartitionedFrame` parallel pipelines (`mapPartitions`, `query`, `filter`, `assignExpr`, `groupByAggPar`, `head`, `sumPar`, `meanPar`, `minPar`, `maxPar`). Both integrate directly with native `upquery` via `.rows()` and `.queryRows(...)`:
 
 ```up
-import { dataFormatFloat, readCsv } from up.data
+import { dataFormatFloat, parseCsv } from up.data
 
 func main() {
-    df = readCsv("transactions.csv")
+    df = parseCsv("""region,revenue,cost
+west,320.0,140.0
+east,280.0,110.0
+west,410.0,190.0
+north,150.0,80.0
+east,360.0,150.0
+""")
 
     plan = df.lazy()
         .query("revenue > 250")
@@ -140,6 +149,7 @@ func main() {
 
     print(plan.explain())
     top20 = plan.collect()
+    print(top20.toTable(10, false))
 
     shards = df.repartition(4)
         .query("revenue > 100")

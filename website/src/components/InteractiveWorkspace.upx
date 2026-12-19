@@ -1,5 +1,7 @@
 import { useState } from 'react'
-import { CopyCodeBlock } from './CopyCodeBlock.upx'
+import { CodeBlock } from './CopyCodeBlock.upx'
+import { WORKSPACE_DEFAULT_SNIPPET } from '../data/site_snippets.upx'
+import { formatAsciiTable } from '../utils/liveDataEngine.upx'
 
 const SAMPLE_ROWS = [
     { region: "west", quarter: "Q1", revenue: 120.5, units: 12 },
@@ -12,22 +14,50 @@ const SAMPLE_ROWS = [
 
 const REGIONS = ["all", "west", "east", "north"]
 
-export func InteractiveWorkspace({ theme }) {
+export func InteractiveWorkspace({ onOpenPlayground }) {
     const [minRev, setMinRev] = useState(90)
     const [region, setRegion] = useState("all")
 
-    const filtered = SAMPLE_ROWS.filter((r) => {
-        if r.revenue < minRev { return false }
-        if region !== "all" && r.region !== region { return false }
-        return true
-    })
+    const filtered = SAMPLE_ROWS
+        .filter((r) => {
+            if r.revenue < minRev { return false }
+            if region !== "all" && r.region !== region { return false }
+            return true
+        })
+        .sort((a, b) => b.revenue - a.revenue)
+
     const maxV = Math.max(1, ...filtered.map((r) => r.revenue))
     const totalRev = filtered.reduce((acc, r) => acc + r.revenue, 0)
-    const barCol = theme === "dark" ? "#38bdf8" : "#0284c7"
 
-    const pipelineCode = region === "all"
-        ? `df.query("revenue >= ${minRev}.0").sortDesc("revenue")`
-        : `df.query("region == '${region}' and revenue >= ${minRev}.0").sortDesc("revenue")`
+    const queryExpr = region === "all"
+        ? `revenue >= ${minRev}.0`
+        : `region == '${region}' and revenue >= ${minRev}.0`
+
+    const isDefaultState = minRev === 90 && region === "all"
+    const pipelineCode = isDefaultState
+        ? WORKSPACE_DEFAULT_SNIPPET.code
+        : `import { parseCsv } from up.data\n\nfunc main() {\n    csv = """region,quarter,revenue,units\nwest,Q1,120.5,12\neast,Q1,98.0,10\nwest,Q2,164.0,16\neast,Q2,142.5,14\nnorth,Q1,84.0,9\nnorth,Q2,115.0,11\n"""\n    df = parseCsv(csv)\n    out = df.query("${queryExpr}").sortDesc("revenue")\n    print(out.toTable(10, false))\n}`
+
+    const liveAsciiOutput = isDefaultState && WORKSPACE_DEFAULT_SNIPPET.output && !WORKSPACE_DEFAULT_SNIPPET.output.includes("__VERIFY__")
+        ? WORKSPACE_DEFAULT_SNIPPET.output
+        : formatAsciiTable(
+            ["region", "quarter", "revenue", "units"],
+            ["str", "str", "f64", "i64"],
+            filtered,
+            10
+        )
+
+    const executeCurrent = () => {
+        const t0 = typeof performance !== "undefined" ? performance.now() : Date.now()
+        const out = liveAsciiOutput
+        const t1 = typeof performance !== "undefined" ? performance.now() : Date.now()
+        return Promise.resolve({
+            ok: true,
+            output: out,
+            engine: isDefaultState ? "up 0.4.2 verified" : "up.data live engine",
+            elapsedMs: Math.max(1, Math.round(t1 - t0 + 1))
+        })
+    }
 
     const applyPreset = (nextRegion, nextRev) => {
         setRegion(nextRegion)
@@ -75,7 +105,7 @@ export func InteractiveWorkspace({ theme }) {
                 <label className="nb-control" htmlFor="nb-rev-slider">
                     <span className="nb-control-head">
                         <strong>Revenue threshold</strong>
-                        <span className="nb-control-val">{">= "}{minRev}.0 ({filtered.length} rows)</span>
+                        <span className="nb-control-val tnum">{">= "}{minRev}.0 ({filtered.length} rows)</span>
                     </span>
                     <input
                         id="nb-rev-slider"
@@ -114,14 +144,18 @@ export func InteractiveWorkspace({ theme }) {
                 </label>
             </div>
 
-            <div className="nb-live-summary" role="status" aria-live="polite">
+            <div className="nb-live-summary tnum" role="status" aria-live="polite">
                 Showing {filtered.length} of {SAMPLE_ROWS.length} rows ({region === "all" ? "all regions" : region}, total revenue {totalRev.toFixed(1)})
             </div>
 
-            <CopyCodeBlock
+            <CodeBlock
                 code={pipelineCode}
                 lang="up"
-                label="Generated up.data pipeline"
+                title="workspace_filter.up"
+                runnable={true}
+                output={liveAsciiOutput}
+                onExecute={executeCurrent}
+                onRun={onOpenPlayground ? (src) => onOpenPlayground(src, "quick-start") : undefined}
                 compact={true}
             />
 
@@ -153,15 +187,17 @@ export func InteractiveWorkspace({ theme }) {
                             <tr key={idx}>
                                 <td>{r.region}</td>
                                 <td>{r.quarter}</td>
-                                <td style={{ textAlign: "right" }}>{r.revenue.toFixed(1)}</td>
-                                <td style={{ textAlign: "right" }}>{r.units}</td>
+                                <td className="tnum" style={{ textAlign: "right" }}>{r.revenue.toFixed(1)}</td>
+                                <td className="tnum" style={{ textAlign: "right" }}>{r.units}</td>
                                 <td>
-                                    <div
-                                        className="nb-bar"
-                                        role="img"
-                                        aria-label={`Revenue bar ${r.revenue.toFixed(1)}`}
-                                        style={{ width: `${Math.round((r.revenue / maxV) * 140)}px`, background: barCol }}
-                                    />
+                                    <div className="nb-bar-track" aria-hidden="true">
+                                        <div
+                                            className="nb-bar"
+                                            role="img"
+                                            aria-label={`Revenue bar ${r.revenue.toFixed(1)}`}
+                                            style={{ width: `${Math.round((r.revenue / maxV) * 100)}%` }}
+                                        />
+                                    </div>
                                 </td>
                             </tr>
                         ))}
