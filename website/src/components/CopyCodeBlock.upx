@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { highlightCode } from 'wrapup'
 import { executeDocCodeBlock } from '../utils/liveDataEngine.upx'
+import { trackCodeRun } from '../lib/analytics.upx'
 
 func copyFallbackTextarea(text) {
     if typeof document === "undefined" { return false }
@@ -73,23 +74,39 @@ export func CodeBlock({
         const seq = runSeqRef.current + 1
         runSeqRef.current = seq
         setRunning(true)
+        let finalRes = null
         try {
             const res = onExecute
                 ? await onExecute(source)
                 : await executeDocCodeBlock(source, output)
             if runSeqRef.current !== seq { return }
+            finalRes = res
             setRunResult(res)
         } catch (err) {
             if runSeqRef.current !== seq { return }
-            setRunResult({
+            finalRes = {
                 ok: false,
                 output: "",
                 error: String(err && err.message ? err.message : err),
                 engine: "up.data runner",
                 elapsedMs: 0
-            })
+            }
+            setRunResult(finalRes)
         }
         setRunning(false)
+        if finalRes != null {
+            trackCodeRun({
+                site: "up.data",
+                surface: "code_block",
+                preset: resolvedTitle || "snippet",
+                modified: false,
+                code: source,
+                ok: finalRes.ok,
+                engine: finalRes.engine,
+                elapsedMs: finalRes.elapsedMs,
+                error: finalRes.error
+            })
+        }
     }
 
     const blockCls = [
@@ -114,6 +131,9 @@ export func CodeBlock({
                             disabled={running}
                             aria-busy={running}
                             aria-label={running ? `Running ${resolvedTitle}` : `Run ${resolvedTitle}`}
+                            data-ga-event="code_run"
+                            data-ga-site="up.data"
+                            data-ga-surface="code_block"
                         >
                             <i className={running ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />
                             <span>{running ? "Running..." : "Run"}</span>

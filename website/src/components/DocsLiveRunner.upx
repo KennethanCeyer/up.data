@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LIVE_RUNNER_CONFIGS, executeLivePipeline } from '../utils/liveDataEngine.upx'
+import { trackCodeRun } from '../lib/analytics.upx'
 
 export func DocsLiveRunner({ presetId, onOpenPlayground }) {
     const config = LIVE_RUNNER_CONFIGS[presetId] || LIVE_RUNNER_CONFIGS["quick-start"]
@@ -20,10 +21,42 @@ export func DocsLiveRunner({ presetId, onOpenPlayground }) {
         setRunCount(0)
     }, [presetId])
 
-    const runQuery = (sourceCode) => {
-        const nextRes = executeLivePipeline(config.mode, sourceCode)
-        setResult(nextRes)
-        setRunCount((c) => c + 1)
+    const runQuery = (sourceCode, presetIdxOverride) => {
+        const idx = typeof presetIdxOverride === "number" ? presetIdxOverride : activePresetIdx
+        const presetObj = config.presets[idx] || config.presets[0]
+        const isModified = presetObj ? (sourceCode !== presetObj.code) : true
+        try {
+            const nextRes = executeLivePipeline(config.mode, sourceCode)
+            setResult(nextRes)
+            setRunCount((c) => c + 1)
+            const hasErr = Boolean(nextRes && (nextRes.ok === false || (typeof nextRes.error === "string" && nextRes.error.trim() !== "")))
+            trackCodeRun({
+                site: "up.data",
+                surface: "docs_runner",
+                preset: (presetId || config.mode || "live") + "_" + String(idx),
+                modified: isModified,
+                code: sourceCode,
+                ok: !hasErr,
+                engine: "up_data_" + (config.mode || "live"),
+                elapsedMs: nextRes ? nextRes.elapsedMs : 0,
+                error: hasErr ? String(nextRes.error || "Pipeline execution error") : ""
+            })
+        } catch (err) {
+            const errMsg = err && err.message ? err.message : String(err)
+            setResult({ columns: ["error"], dtypes: ["str"], rows: [{ error: errMsg }], ascii: "Error: " + errMsg, elapsedMs: 0, ok: false, error: errMsg })
+            setRunCount((c) => c + 1)
+            trackCodeRun({
+                site: "up.data",
+                surface: "docs_runner",
+                preset: (presetId || config.mode || "live") + "_" + String(idx),
+                modified: isModified,
+                code: sourceCode,
+                ok: false,
+                engine: "up_data_" + (config.mode || "live"),
+                elapsedMs: 0,
+                error: errMsg
+            })
+        }
     }
 
     const selectPreset = (idx) => {
@@ -31,7 +64,7 @@ export func DocsLiveRunner({ presetId, onOpenPlayground }) {
         if !p { return }
         setActivePresetIdx(idx)
         setCode(p.code)
-        runQuery(p.code)
+        runQuery(p.code, idx)
     }
 
     const onEditorKeyDown = (e) => {
@@ -107,6 +140,9 @@ export func DocsLiveRunner({ presetId, onOpenPlayground }) {
                         type="button"
                         className="btn-primary live-run-btn"
                         onClick={() => runQuery(code)}
+                        data-ga-event="code_run"
+                        data-ga-site="up.data"
+                        data-ga-surface="docs_runner"
                     >
                         <i className="ri-play-fill" aria-hidden="true" />
                         <span>Run Live</span>

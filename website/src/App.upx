@@ -24,6 +24,7 @@ import { DocsPageView } from './components/DocsPageView.upx'
 import { DocsLiveRunner } from './components/DocsLiveRunner.upx'
 import { InteractiveWorkspace } from './components/InteractiveWorkspace.upx'
 import { BenchmarksPage } from './pages/BenchmarksPage.upx'
+import { trackPageView } from './lib/analytics.upx'
 
 const HIGHLIGHTS = [
     {
@@ -125,6 +126,13 @@ export func App({ initialPath = "/" }) {
         window.addEventListener("popstate", onPop)
         return () => window.removeEventListener("popstate", onPop)
     }, [])
+
+    useEffect(() => {
+        if typeof document === "undefined" { return }
+        const meta = getRouteMeta(route)
+        document.title = meta.title
+        trackPageView(route, meta)
+    }, [route])
 
     const navigate = (to, hash = "") => {
         const p = normalizePath(to)
