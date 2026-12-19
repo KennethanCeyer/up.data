@@ -1,0 +1,754 @@
+// I/O, Output & Migration chapters (15-19): CSV & TSV I/O, JSON & JSONL I/O,
+// Native .updf Binary Format & Parquet/Arrow, Terminal Table Rendering, and Pandas & Polars Migration Guide.
+
+export const IO_MIGRATION_CHAPTERS = [
+    {
+        slug: "csv-tsv-io",
+        group: "I/O, Output & Migration",
+        title: "CSV & TSV I/O",
+        subtitle: "64-bit SWAR parallel CSV/TSV parser, RFC 4180 fallback, projection, and streaming",
+        description: "Ingest and export CSV and TSV datasets at 23 ms per 500K rows with automatic type inference, UTF-8 BOM & multi-line RFC 4180 quoting support, column projection, and bounded-memory streaming.",
+        liveRunner: "csv-tsv-io",
+        related: ["json-jsonl-io", "updf-binary", "lazy-planner", "null-imputation"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Dual-Path SWAR Fast Path + Strict RFC 4180 Fallback",
+                body: "`up.data` separates CSV ingestion into two coordinated engines sharing one unified type-inference core: a **64-bit SWAR parallel fast path** (`src/codec/csv_swar.up`) that scans 8 bytes per CPU register across worker threads (`23.0 ms` for 500K rows on GCP `n2-standard-8`, beating Pandas, Polars, DuckDB, and Dask), and a **strict RFC 4180 fallback parser** (`src/codec/csv_rfc4180.up`) automatically engaged when quotes, escaped `\"\"`, or embedded newlines appear.",
+                paragraphs: [
+                    "Leading UTF-8 BOM headers (`0xEF 0xBB 0xBF` emitted by Excel) are stripped automatically, and invalid UTF-8 sequences are sanitized safely."
+                ]
+            },
+            {
+                id: "csv-tsv-roundtrip",
+                heading: "Parsing, Automatic Type Inference & Round-Trip Writing",
+                body: "`parseCsv` / `readCsv` and `dfParseTsv` / `readTsv` automatically infer `i64`, `f64`, `bool`, and dictionary-encoded `str` columns, while fluent `.writeCsv(path)` / `.writeTsv(path)` return `this` for chaining.",
+                codeTitle: "csv_tsv_roundtrip.up",
+                codeLang: "up",
+                code: `import { dfParseTsv, lazyJoinNames, parseCsv } from up.data
+
+func main() {
+    csv = """id,region,revenue,active
+1,west,120.5,true
+2,east,98.0,false
+3,west,164.0,true
+"""
+    df = parseCsv(csv)
+    print("Inferred dtypes:", lazyJoinNames(df.dtypes()))
+    print(df.toTable(10, false))
+
+    tsvText = df.toTsv()
+    reloaded = dfParseTsv(tsvText)
+    print("TSV round-trip:", reloaded.nrows(), "rows x", reloaded.ncols(), "cols")
+}`,
+                output: `Inferred dtypes: i64, str, f64, bool
+┌─────┬────────┬─────────┬────────┐
+│  id │ region │ revenue │ active │
+│ i64 │ str    │     f64 │ bool   │
+├─────┼────────┼─────────┼────────┤
+│   1 │ west   │   120.5 │ true   │
+│   2 │ east   │      98 │ false  │
+│   3 │ west   │     164 │ true   │
+└─────┴────────┴─────────┴────────┘
+shape: (3, 4) (3 rows x 4 cols)
+
+TSV round-trip: 3 rows x 4 cols`
+            },
+            {
+                id: "rfc4180-edge-cases",
+                heading: "RFC 4180 Quoted Commas, Embedded Newlines & Mixed-Type Diagnostics",
+                body: "Quoted fields containing commas, escaped double quotes (`\"\"`), and multi-line descriptions parse losslessly. Use `inferColumnDiagnostic(cells)` when auditing dirty raw columns.",
+                codeTitle: "rfc4180_and_bom.up",
+                codeLang: "up",
+                code: `import { inferColumnDiagnostic, parseCsv } from up.data
+
+func main() {
+    tricky = "item,note,price\\n\\"Widget, Pro\\",\\"Line 1\\nLine 2\\",49.99\\n\\"Cable \\"\\"XL\\"\\"\\",\\"Clean\\",12.50\\n"
+    df = parseCsv(tricky)
+    print("Parsed rows:", df.nrows(), "cols:", df.ncols())
+    print(df.toTable(10, false))
+
+    diag = inferColumnDiagnostic(["10", "25", "N/A", "42"])
+    print("Diagnostic:", diag)
+}`,
+                output: `Parsed rows: 2 cols: 3
+┌─────────────┬───────────────┬───────┐
+│ item        │ note          │ price │
+│ str         │ str           │   f64 │
+├─────────────┼───────────────┼───────┤
+│ Widget, Pro │ Line 1 Line 2 │ 49.99 │
+│ Cable "XL"  │ Clean         │  12.5 │
+└─────────────┴───────────────┴───────┘
+shape: (2, 3) (2 rows x 3 cols)
+
+Diagnostic: str (promoted: mixed types)`
+            },
+            {
+                id: "projected-chunked",
+                heading: "Projected Reads & Bounded-Memory Chunked Streaming",
+                body: "Skip decoding unneeded columns with `readCsvProjected(path, cols)` or process multi-gigabyte CSV logs in bounded RAM with `readCsvChunked(path, chunkRows, onChunk)`.",
+                codeTitle: "projected_and_chunked.up",
+                codeLang: "up",
+                code: `import file
+import path
+import { dataFormatFloat, parseCsv, readCsvChunked, readCsvProjected } from up.data
+
+func main() {
+    tmp = path.join(file.tempDir(), "updata_doc_csv_stream.csv")
+    seed = parseCsv("""id,region,quarter,revenue,cost,note
+1,west,Q1,120.5,72.0,a
+2,east,Q1,98.0,64.0,b
+3,west,Q2,164.0,91.0,c
+4,north,Q2,115.0,70.0,d
+""")
+    _ = seed.writeCsv(tmp)
+
+    # Decode only 2 of 6 columns
+    narrow = readCsvProjected(tmp, ["region", "revenue"])
+    print("Projected CSV:")
+    print(narrow.toTable(10, false))
+
+    # Stream 2 rows at a time with constant memory
+    totalRows = readCsvChunked(tmp, 2, chunk => {
+        print("Chunk rows:", chunk.nrows(), "sum:", dataFormatFloat(chunk.col("revenue").sum(), 1))
+    })
+    print("Total streamed rows:", totalRows)
+    _ = file.remove(tmp)
+}`,
+                output: `Projected CSV:
+┌────────┬─────────┐
+│ region │ revenue │
+│ str    │     f64 │
+├────────┼─────────┤
+│ west   │   120.5 │
+│ east   │      98 │
+│ west   │     164 │
+│ north  │     115 │
+└────────┴─────────┘
+shape: (4, 2) (4 rows x 2 cols)
+
+Chunk rows: 2 sum: 218.5
+Chunk rows: 2 sum: 279
+Total streamed rows: 4`
+            },
+            {
+                id: "csv-api-table",
+                heading: "CSV & TSV Codec API Summary",
+                table: {
+                    caption: "CSV and TSV reading, streaming, and writing functions in up.data",
+                    headers: ["Function / Method", "Purpose", "When to Use"],
+                    rows: [
+                        ["parseCsv(text) / readCsv(path)", "Full parallel SWAR + RFC 4180 CSV parser", "Standard in-memory or disk CSV ingestion"],
+                        ["readCsvProjected(path, cols)", "Parse only selected columns", "Wide CSVs where only a subset of columns is needed"],
+                        ["readCsvChunked(path, rows, cb)", "Stream file in fixed row batches", "Files larger than available RAM"],
+                        ["scanCsv(path)", "LazyFrame with predicate + projection pushdown", "Declarative pipelines reading filtered slices from disk"],
+                        ["dfParseTsv / readTsv / writeTsv", "Tab-separated parsing and serialization", "Bioinformatics, logs, and spreadsheet exports"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "CSV I/O Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Mixed numeric and string tokens safely promote to str",
+                    body: "If an integer column contains a sentinel like `\"TBD\"` or `\"err\"`, `up.data` promotes the column to `str` instead of crashing. Always inspect `df.dtypes()` or `inferColumnDiagnostic(...)` on untrusted CSV feeds."
+                },
+                bullets: [
+                    "For repeated reloads of the same dataset across runs, convert CSV once to `.updf` (`df.writeUpdf(...)`) to reload **2.6x faster** with exact typed schemas.",
+                    "Null tokens (`\"\"`, `\"null\"`, `\"NA\"`, `\"NaN\"`, `\"None\"`) automatically populate the validity bitmap without forcing numeric columns to strings."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "json-jsonl-io",
+        group: "I/O, Output & Migration",
+        title: "JSON, JSONL & Structured Formats",
+        subtitle: "JSON arrays, resilient streaming JSONL, plus TOML, YAML, and XLSX workbooks",
+        description: "Parse and export row-oriented JSON arrays, newline-delimited JSONL logs with malformed-line resilience and chunked streaming, plus TOML, YAML, and Excel `.xlsx` workbooks.",
+        liveRunner: "json-jsonl-io",
+        related: ["csv-tsv-io", "updf-binary", "null-imputation", "terminal-rendering"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Schema Union & Fault-Tolerant Log Ingestion",
+                body: "Semi-structured API responses and log streams frequently evolve over time — row 1 may omit `discount` while row 2 adds it, or a crashed worker may emit a truncated JSON line. `up.data` unions keys across objects automatically (padding absent cells with null bits) and skips malformed or non-object JSONL lines cleanly without panicking.",
+                paragraphs: [
+                    "In addition to JSON and JSONL, `src/codec/structured.up` provides native TOML, YAML, and Excel `.xlsx` (with `PK\\x03\\x04` ZIP magic validation and multi-sheet inspection) codecs."
+                ]
+            },
+            {
+                id: "json-and-jsonl",
+                heading: "JSON Arrays & Malformed-Line Resilient JSONL",
+                body: "Parse API JSON arrays via `parseJson` / `readJson` and streaming logs via `parseJsonl` / `readJsonl`. Corrupted lines or non-object values inside JSONL streams are ignored safely.",
+                codeTitle: "json_and_jsonl.up",
+                codeLang: "up",
+                code: `import { parseJson, parseJsonl } from up.data
+
+func main() {
+    arr = """[
+        {"user": "ada", "region": "eu", "spend": 145.5},
+        {"user": "lin", "region": "apac", "spend": 210.0}
+    ]"""
+    dfJson = parseJson(arr)
+    print("From JSON array:")
+    print(dfJson.toTable(10, false))
+
+    dirtyLog = """{"user":"ada","spend":145.5}
+{broken json line that must not crash
+[1, 2, 3]
+{"user":"lin","spend":210.0,"vip":true}
+{"user":"kai","spend":89.0}
+"""
+    dfLog = parseJsonl(dirtyLog)
+    print("Resilient JSONL parse (invalid lines skipped safely):")
+    print(dfLog.toTable(10, false))
+}`,
+                output: `From JSON array:
+┌──────┬────────┬───────┐
+│ user │ region │ spend │
+│ str  │ str    │   f64 │
+├──────┼────────┼───────┤
+│ ada  │ eu     │ 145.5 │
+│ lin  │ apac   │   210 │
+└──────┴────────┴───────┘
+shape: (2, 3) (2 rows x 3 cols)
+
+Resilient JSONL parse (invalid lines skipped safely):
+┌──────┬───────┬──────┐
+│ user │ spend │ vip  │
+│ str  │   f64 │ bool │
+├──────┼───────┼──────┤
+│ ada  │ 145.5 │ null │
+│ lin  │   210 │ true │
+│ kai  │    89 │ null │
+└──────┴───────┴──────┘
+shape: (3, 3) (3 rows x 3 cols)`
+            },
+            {
+                id: "chunked-jsonl",
+                heading: "Bounded-Memory JSONL Streaming (readJsonlChunked)",
+                body: "Process large `.jsonl` audit logs in fixed-size chunks with `readJsonlChunked(path, chunkRows, cb)`.",
+                codeTitle: "chunked_jsonl.up",
+                codeLang: "up",
+                code: `import file
+import path
+import { dataFormatFloat, parseCsv, readJsonlChunked } from up.data
+
+func main() {
+    tmp = path.join(file.tempDir(), "updata_doc_events.jsonl")
+    seed = parseCsv("""svc,ms
+api,12.5
+db,44.0
+api,18.5
+cache,2.0
+""")
+    _ = seed.writeJsonl(tmp)
+
+    n = readJsonlChunked(tmp, 2, batch => {
+        print("Batch rows:", batch.nrows(), "avg ms:", dataFormatFloat(batch.col("ms").mean(), 2))
+    })
+    print("Total JSONL rows streamed:", n)
+    _ = file.remove(tmp)
+}`,
+                output: `Batch rows: 2 avg ms: 28.25
+Batch rows: 2 avg ms: 10.25
+Total JSONL rows streamed: 4`
+            },
+            {
+                id: "toml-yaml-xlsx",
+                heading: "TOML, YAML & Excel (.xlsx) Interoperability",
+                body: "Round-trip configuration tables in TOML/YAML or exchange spreadsheets directly in native `.xlsx` format with `encodeXlsx`, `parseXlsx`, and `xlsxSheetNames`.",
+                codeTitle: "toml_yaml_xlsx.up",
+                codeLang: "up",
+                code: `import { dfToToml, dfToYaml, encodeXlsx, lazyJoinNames, parseCsv, parseToml, parseXlsx, parseYaml, xlsxSheetNames } from up.data
+
+func main() {
+    df = parseCsv("env,replicas,cpu\\nprod,6,4.0\\nstaging,2,1.5\\n")
+
+    fromToml = parseToml(dfToToml(df))
+    fromYaml = parseYaml(dfToYaml(df))
+    xlsxBytes = encodeXlsx(df, "Cluster")
+    sheets = xlsxSheetNames(xlsxBytes)
+    fromXlsx = parseXlsx(xlsxBytes, "Cluster")
+
+    print("TOML rows:", fromToml.nrows(), "YAML rows:", fromYaml.nrows())
+    print("XLSX sheets:", lazyJoinNames(sheets))
+    print(fromXlsx.toTable(10, false))
+}`,
+                output: `TOML rows: 2 YAML rows: 2
+XLSX sheets: Cluster
+┌─────────┬──────────┬─────┐
+│ env     │ replicas │ cpu │
+│ str     │      i64 │ f64 │
+├─────────┼──────────┼─────┤
+│ prod    │        6 │   4 │
+│ staging │        2 │ 1.5 │
+└─────────┴──────────┴─────┘
+shape: (2, 3) (2 rows x 3 cols)`
+            },
+            {
+                id: "structured-table",
+                heading: "Structured Codec Comparison",
+                table: {
+                    caption: "Structured text and workbook codecs in up.data",
+                    headers: ["Format", "Read / Write", "Streaming?", "Best Use Case"],
+                    rows: [
+                        ["JSON", "parseJson / readJson / toJson / writeJson", "No (whole doc)", "REST API payloads and small structured exports"],
+                        ["JSONL", "parseJsonl / readJsonl / readJsonlChunked / writeJsonl", "Yes (chunked)", "Event logs, LLM datasets, fault-tolerant pipelines"],
+                        ["TOML", "parseToml / readToml / toToml / writeToml", "No", "Human-edited structured configuration tables"],
+                        ["YAML", "parseYaml / readYaml / toYaml / writeYaml", "No", "DevOps manifests and declarative fixtures"],
+                        ["XLSX", "parseXlsx / readXlsx / encodeXlsx / writeXlsx", "Sheet-level", "Business spreadsheet deliverables"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Structured I/O Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Prefer JSONL over single huge JSON arrays for logs",
+                    body: "A single 1 GB `[...]` JSON array must be parsed in full before row 0 is available. Writing newline-delimited `.jsonl` lets `readJsonlChunked` stream gigabytes in constant memory."
+                },
+                bullets: [
+                    "Corrupt or empty bytes passed to `parseXlsx` are rejected safely via ZIP header verification (`PK\\x03\\x04`) and return an empty `DataFrame` rather than panicking.",
+                    "Sparse JSON keys (appearing only on a subset of objects) automatically become nullable columns — check `df.nullCounts()` after parsing heterogeneous payloads."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "updf-binary",
+        group: "I/O, Output & Migration",
+        title: "Native .updf Binary Format & Parquet/Arrow",
+        subtitle: "UPDF v3 striped LZ4 + xxhash64 containers plus Apache Parquet & Arrow IPC interop",
+        description: "Persist DataFrames losslessly in native `.updf` v3 (9.0 ms read / 2.19 MiB on 500K rows), or exchange data with Polars, DuckDB, and PyArrow using native Apache Parquet and Arrow IPC codecs.",
+        liveRunner: "updf-binary",
+        related: ["csv-tsv-io", "json-jsonl-io", "lazy-planner", "architecture"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "UPDF v3 Striped Columnar Architecture",
+                body: "Text formats like CSV throw away schema types, null bitmaps, and dictionary tables — forcing every reload to re-parse millions of ASCII characters. Native **UPDF v3 (`.updf`)** stores columns in parallel row-group stripes compressed with **LZ4** and integrity-checked per stripe with **xxhash64**.",
+                paragraphs: [
+                    "On GCP `n2-standard-8` (500K rows x 6 cols), `.updf` v3 compresses to **2.19 MiB** (28% smaller than Snappy Parquet's `3.04 MiB`) and decodes in parallel in **9.00 ms** — faster than Polars Parquet (`12.6 ms`), DuckDB (`32.9 ms`), and Pandas (`34.3 ms`).",
+                    "Whenever you need zero-friction interoperability with Python, Polars, DuckDB, Spark, or PyArrow, `up.data` also ships pure-`up` **Apache Parquet** (`UNCOMPRESSED`, `SNAPPY`, `GZIP`, `ZSTD` + Thrift Compact + RLE/Plain) and **Apache Arrow IPC** (`.arrow`/`.feather` v2 FlatBuffers) readers and writers — all supporting column projection pushdown."
+                ]
+            },
+            {
+                id: "updf-roundtrip",
+                heading: "Lossless .updf Persistence & Projected Column Reload",
+                body: "Write typed DataFrames with `df.writeUpdf(path)` (or `encodeUpdf(df)` in memory) and reload either the entire frame (`readUpdf`) or only selected columns (`readUpdfProjected`) while preserving exact dtypes and null bitmaps.",
+                codeTitle: "updf_roundtrip.up",
+                codeLang: "up",
+                code: `import file
+import path
+import { dfFromSeries, lazyJoinNames, readUpdf, readUpdfProjected, seriesFloat, seriesInt, seriesNullableStr } from up.data
+
+func main() {
+    tmp = path.join(file.tempDir(), "updata_doc_sample.updf")
+    df = dfFromSeries([
+        seriesInt("id", [1, 2, 3, 4]),
+        seriesNullableStr("region", ["west", "east", "", "north"], [true, true, false, true]),
+        seriesFloat("revenue", [120.5, 98.0, 164.0, 115.0])
+    ])
+
+    df.writeUpdf(tmp)
+    full = readUpdf(tmp)
+    print("Full .updf reload (dtypes & null bitmap preserved):")
+    print("dtypes:", lazyJoinNames(full.dtypes()), "| region nulls:", full.col("region").nullCount())
+    print(full.toTable(10, false))
+
+    projected = readUpdfProjected(tmp, ["id", "revenue"])
+    print("Projected .updf reload (skipped region column):")
+    print(projected.toTable(10, false))
+    _ = file.remove(tmp)
+}`,
+                output: `Full .updf reload (dtypes & null bitmap preserved):
+dtypes: i64, str, f64 | region nulls: 1
+┌─────┬────────┬─────────┐
+│  id │ region │ revenue │
+│ i64 │ str    │     f64 │
+├─────┼────────┼─────────┤
+│   1 │ west   │   120.5 │
+│   2 │ east   │      98 │
+│   3 │ null   │     164 │
+│   4 │ north  │     115 │
+└─────┴────────┴─────────┘
+shape: (4, 3) (4 rows x 3 cols)
+
+Projected .updf reload (skipped region column):
+┌─────┬─────────┐
+│  id │ revenue │
+│ i64 │     f64 │
+├─────┼─────────┤
+│   1 │   120.5 │
+│   2 │      98 │
+│   3 │     164 │
+│   4 │     115 │
+└─────┴─────────┘
+shape: (4, 2) (4 rows x 2 cols)`
+            },
+            {
+                id: "parquet-arrow-interop",
+                heading: "Apache Parquet & Arrow IPC Cross-Ecosystem Interop",
+                body: "Write Snappy/Zstd/Gzip/Uncompressed `.parquet` files or `.arrow` IPC files that Polars, DuckDB, and PyArrow read natively — and read their files back with column pruning via `readParquetProjected` and `readArrowIpcProjected`.",
+                codeTitle: "parquet_arrow_interop.up",
+                codeLang: "up",
+                code: `import file
+import path
+import {
+    dfFromSeries, lazyJoinNames, readArrowIpcProjected, readParquet, readParquetProjected,
+    seriesDateFromIso, seriesFloat, seriesStr
+} from up.data
+
+func main() {
+    pqPath = path.join(file.tempDir(), "updata_doc_interop.parquet")
+    arPath = path.join(file.tempDir(), "updata_doc_interop.arrow")
+
+    df = dfFromSeries([
+        seriesDateFromIso("dt", ["2026-01-01", "2026-01-02", "2026-01-03"]),
+        seriesStr("region", ["west", "east", "apac"]),
+        seriesFloat("revenue", [120.5, 98.0, 210.0])
+    ])
+
+    df.writeParquet(pqPath, "snappy")
+    pqFull = readParquet(pqPath)
+    pqPruned = readParquetProjected(pqPath, ["region", "revenue"])
+    print("Parquet round-trip rows:", pqFull.nrows(), "| pruned cols:", lazyJoinNames(pqPruned.columns()))
+    print(pqPruned.toTable(10, false))
+
+    df.writeArrowIpc(arPath)
+    arPruned = readArrowIpcProjected(arPath, ["dt", "revenue"])
+    print("Arrow IPC pruned reload:")
+    print(arPruned.toTable(10, false))
+
+    _ = file.remove(pqPath)
+    _ = file.remove(arPath)
+}`,
+                output: `Parquet round-trip rows: 3 | pruned cols: region, revenue
+┌────────┬─────────┐
+│ region │ revenue │
+│ str    │     f64 │
+├────────┼─────────┤
+│ west   │   120.5 │
+│ east   │      98 │
+│ apac   │     210 │
+└────────┴─────────┘
+shape: (3, 2) (3 rows x 2 cols)
+
+Arrow IPC pruned reload:
+┌────────────┬─────────┐
+│ dt         │ revenue │
+│ date       │     f64 │
+├────────────┼─────────┤
+│ 2026-01-01 │   120.5 │
+│ 2026-01-02 │      98 │
+│ 2026-01-03 │     210 │
+└────────────┴─────────┘
+shape: (3, 2) (3 rows x 2 cols)`
+            },
+            {
+                id: "format-comparison",
+                heading: "Columnar Format Benchmark & Trade-Offs (500K Rows, GCP n2-standard-8)",
+                table: {
+                    caption: "Performance and capability comparison of .updf, Parquet, Arrow IPC, and CSV",
+                    headers: ["Format", "500K Read Latency", "Disk Size", "Column Pruning", "Best For"],
+                    rows: [
+                        [".updf (v3)", "9.00 ms (#1)", "2.19 MiB", "Yes (readUpdfProjected)", "Fastest native up.data cache, checkpoints, and ETL stages"],
+                        [".parquet", "12.6 ms (Polars) / native", "3.04 MiB (Snappy)", "Yes (readParquetProjected)", "Data lakes, Polars / DuckDB / Spark / PyArrow exchange"],
+                        [".arrow (IPC)", "Near-mmap speed", "Uncompressed IPC", "Yes (readArrowIpcProjected)", "Cross-language IPC & Feather v2 interchange"],
+                        [".csv (SWAR)", "23.0 ms (#1)", "22.4 MiB", "Yes (readCsvProjected)", "Human-readable interchange & legacy feeds"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Binary Format Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Use .updf for internal caching and Parquet/Arrow for external tools",
+                    body: "Keep intermediate pipeline artifacts in `.updf` for maximum read speed and minimum disk footprint, and emit `.parquet` or `.arrow` at boundaries consumed by Python, DuckDB, or BI tools."
+                },
+                bullets: [
+                    "Pair `scanUpdf(path)` / `scanParquet(path)` / `scanArrowIpc(path)` with `.select([...])` so `LazyFrame` automatically calls the projected reader and skips reading unused column chunks.",
+                    "UPDF v3 validates `xxhash64` checksums per stripe — corrupted storage blocks are detected cleanly instead of producing silent garbage."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "terminal-rendering",
+        group: "I/O, Output & Migration",
+        title: "Terminal Table Rendering",
+        subtitle: "UTF-8/CJK display width alignment, numeric right-align, ellipsis, Markdown & HTML",
+        description: "Render publication-grade tables in terminals, CI logs, Markdown reports, HTML pages, and `upnote` notebooks with true East-Asian CJK/Korean display-width calculation and automatic head/tail truncation.",
+        liveRunner: "terminal-rendering",
+        related: ["quick-start", "normalization-binning", "reshaping", "json-jsonl-io"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "True Unicode Display-Width Box Alignment",
+                body: "Naive table printers measure string length in UTF-8 bytes or codepoints, which breaks box borders whenever Korean (`한글`), Japanese (`東京`), Chinese (`中文`), or emoji characters appear (each full-width glyph occupies **2 terminal columns**, while combining marks occupy **0**).",
+                paragraphs: [
+                    "`src/terminal.up` decodes UTF-8 codepoints to compute true terminal cell width (`dataDisplayWidth`), right-aligns `i64`/`f64` columns for effortless visual scanning, left-aligns text, sanitizes embedded newlines, and automatically truncates large tables with top rows + `...` + bottom rows + a `shape: (R, C)` footer."
+                ]
+            },
+            {
+                id: "unicode-cjk-table",
+                heading: "UTF-8 / Korean / CJK Alignment & Numeric Right-Align",
+                body: "Call `df.toTable(maxRows, color)` (or `df.show(maxRows)` to print directly). Set `color = false` for deterministic plain-text logs and `color = true` for interactive ANSI terminals.",
+                codeTitle: "unicode_cjk_table.up",
+                codeLang: "up",
+                code: `import { dfFromSeries, seriesFloat, seriesInt, seriesStr } from up.data
+
+func main() {
+    df = dfFromSeries([
+        seriesStr("city", ["Seoul (서울)", "Tokyo (東京)", "San Francisco", "Busan (부산)"]),
+        seriesStr("team", ["엔진팀", "데이터팀", "Core", "플랫폼"]),
+        seriesInt("headcount", [14, 9, 22, 6]),
+        seriesFloat("revenue_m", [148.5, 132.0, 245.5, 96.0])
+    ])
+
+    print(df.toTable(10, false))
+}`,
+                output: `┌───────────────┬──────────┬───────────┬───────────┐
+│ city          │ team     │ headcount │ revenue_m │
+│ str           │ str      │       i64 │       f64 │
+├───────────────┼──────────┼───────────┼───────────┤
+│ Seoul (서울)  │ 엔진팀   │        14 │     148.5 │
+│ Tokyo (東京)  │ 데이터팀 │         9 │       132 │
+│ San Francisco │ Core     │        22 │     245.5 │
+│ Busan (부산)  │ 플랫폼   │         6 │        96 │
+└───────────────┴──────────┴───────────┴───────────┘
+shape: (4, 4) (4 rows x 4 cols)`
+            },
+            {
+                id: "head-tail-ellipsis",
+                heading: "Large-Table Head/Tail Ellipsis & Markdown/HTML/upnote Export",
+                body: "When `nrows > maxRows`, `toTable` displays the top and bottom slices separated by `...` so you can inspect both ends without flooding your terminal. Export the exact same frame to Markdown (`toMarkdown`), HTML (`toHtml`), or `upnote` JSON (`toUpnoteTableJson`).",
+                codeTitle: "ellipsis_and_exports.up",
+                codeLang: "up",
+                code: `import { dfFromSeries, seriesFloat, seriesInt, seriesStr } from up.data
+
+func main() {
+    df = dfFromSeries([
+        seriesInt("id", [1, 2, 3, 4, 5, 6, 7, 8]),
+        seriesStr("region", ["west", "east", "north", "south", "west", "east", "north", "south"]),
+        seriesFloat("score", [81.0, 84.5, 79.0, 91.2, 88.4, 93.1, 77.8, 95.0])
+    ])
+
+    print("Truncated view (maxRows = 4):")
+    print(df.toTable(4, false))
+
+    print("Markdown export (top 3):")
+    print(df.head(3).toMarkdown())
+}`,
+                output: `Truncated view (maxRows = 4):
+┌─────┬────────┬───────┐
+│  id │ region │ score │
+│ i64 │ str    │   f64 │
+├─────┼────────┼───────┤
+│   1 │ west   │    81 │
+│   2 │ east   │  84.5 │
+│ ... │ ...    │   ... │
+│   7 │ north  │  77.8 │
+│   8 │ south  │    95 │
+└─────┴────────┴───────┘
+showing 4 of 8 rows (8 rows x 3 cols)
+
+Markdown export (top 3):
+| id | region | score |
+| ---: | --- | ---: |
+| 1 | west | 81 |
+| 2 | east | 84.5 |
+| 3 | north | 79 |`
+            },
+            {
+                id: "display-table",
+                heading: "Display & Export Methods Reference",
+                table: {
+                    caption: "Terminal and notebook display methods on DataFrame",
+                    headers: ["Method", "Output Format", "Best For"],
+                    rows: [
+                        ["df.toTable(maxRows, color)", "Unicode box table string", "CLI tools, scripts, and golden-output tests"],
+                        ["df.show(maxRows)", "Prints colored table to stdout", "Interactive debugging and quick inspection"],
+                        ["renderTerminalTable(df, max, color)", "Free-function equivalent of toTable", "Functional pipeline style"],
+                        ["df.toMarkdown()", "GitHub-flavored Markdown pipe table", "PR comments, READMEs, and automated reports"],
+                        ["df.toHtml()", "Semantic HTML table markup", "Static dashboards and email digests"],
+                        ["df.toUpnoteTableJson()", "Structured JSON table payload", "Rich table rendering inside upnote notebooks"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Rendering Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Disable ANSI colors when capturing stdout in CI or files",
+                    body: "Pass `color = false` (`df.toTable(20, false)`) whenever piping output to files, Markdown logs, or unit test assertions so ANSI escape codes do not pollute text diffs."
+                },
+                bullets: [
+                    "Very long text cells are safely truncated at UTF-8 codepoint boundaries — multi-byte Hangul/CJK characters are never sliced mid-byte."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "migration-guide",
+        group: "I/O, Output & Migration",
+        title: "Pandas & Polars Migration Guide",
+        subtitle: "Complete idiom translation matrix, behavioral differences, and checklist",
+        description: "Migrate existing Pandas or Polars analytics scripts into compiled `up.data` with an idiom-by-idiom translation matrix, verified edge-case differences, and performance guidelines.",
+        liveRunner: "migration-guide",
+        related: ["quick-start", "selecting-filtering", "lazy-planner", "relational-joins"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "What Feels Familiar — And What Improves",
+                body: "`up.data` combines **Polars' immutable fluent chaining & lazy query optimizer** with **Pandas' ergonomic `query`/`eval`/`describe`/`pivotTable` APIs** and **`up`'s native `upquery`**, compiled directly to LLVM 18 machine code.",
+                paragraphs: [
+                    "Because there is no Python interpreter startup (`~300 ms`) and no Cython/PyArrow bridge overhead, cold end-to-end scripts finish in **64.6 ms** vs **311 ms** (Polars) and **556 ms** (Pandas), using **78.3 MiB** peak RAM."
+                ]
+            },
+            {
+                id: "pandas-migration",
+                heading: "Classic Pandas ETL Rewritten in up.data",
+                body: "A typical Pandas chain (`read_csv` -> boolean mask -> `assign` -> `groupby().agg()` -> `sort_values` -> `head`) translates 1-to-1 into clean, strongly typed `up.data` chaining.",
+                codeTitle: "pandas_to_updata.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    # Pandas equivalent:
+    # df.query("revenue >= 100")
+    #   .assign(margin=lambda d: d["revenue"] - d["cost"])
+    #   .groupby("region", as_index=False)
+    #   .agg(orders=("revenue", "count"), total_rev=("revenue", "sum"), avg_margin=("margin", "mean"))
+    #   .sort_values("total_rev", ascending=False)
+    df = parseCsv("""region,quarter,revenue,cost
+west,Q1,120.5,72.0
+east,Q1,98.0,64.0
+west,Q2,164.0,91.0
+east,Q2,142.5,82.0
+north,Q2,115.0,70.0
+""")
+
+    report = df
+        .query("revenue >= 100")
+        .eval("margin = revenue - cost")
+        .groupBy("region")
+        .aggMulti([
+            ["revenue", "count", "orders"],
+            ["revenue", "sum", "total_rev"],
+            ["margin", "mean", "avg_margin"]
+        ])
+        .sortDesc("total_rev")
+
+    print(report.toTable(10, false))
+}`,
+                output: `┌────────┬────────┬───────────┬────────────┐
+│ region │ orders │ total_rev │ avg_margin │
+│ str    │    i64 │       f64 │        f64 │
+├────────┼────────┼───────────┼────────────┤
+│ west   │      2 │     284.5 │      60.75 │
+│ east   │      1 │     142.5 │       60.5 │
+│ north  │      1 │       115 │         45 │
+└────────┴────────┴───────────┴────────────┘
+shape: (3, 4) (3 rows x 4 cols)`
+            },
+            {
+                id: "polars-migration",
+                heading: "Polars Lazy + Window Pipeline Rewritten in up.data",
+                body: "Polars users will immediately recognize `scanFrame`/`scanCsv`, `.explainOpt(true)`, `.collect()`, and SQL/Polars-style `.over([partitionBy], [orderBy], [asc])` windows.",
+                codeTitle: "polars_to_updata.up",
+                codeLang: "up",
+                code: `import { parseCsv, scanFrame } from up.data
+
+func main() {
+    df = parseCsv("""region,quarter,revenue
+west,Q1,120.0
+west,Q2,160.0
+east,Q1,95.0
+east,Q2,140.0
+north,Q1,80.0
+""")
+
+    # 1. Lazy plan with filter + projection pushdown
+    plan = scanFrame(df)
+        .filterGe("revenue", 90.0)
+        .select(["region", "quarter", "revenue"])
+
+    print(plan.explain())
+
+    # 2. Materialize & attach partitioned over() window analytics
+    enriched = plan
+        .collect()
+        .over(["region"], ["quarter"], [true]).cumSum("revenue", "ytd_rev")
+        .over(["region"], ["quarter"], [true]).lag("revenue", 1, "prev_rev")
+
+    print(enriched.toTable(10, false))
+}`,
+                output: `OPTIMIZED PLAN
+SCAN DataFrame (5 rows x 3 cols)
+  -> PROJECTION_PUSHDOWN [region, quarter, revenue]
+  -> FILTER revenue >= 90
+  -> PROJECT [region, quarter, revenue]
+
+┌────────┬─────────┬─────────┬─────────┬──────────┐
+│ region │ quarter │ revenue │ ytd_rev │ prev_rev │
+│ str    │ str     │     f64 │     f64 │      f64 │
+├────────┼─────────┼─────────┼─────────┼──────────┤
+│ west   │ Q1      │     120 │     120 │     null │
+│ west   │ Q2      │     160 │     280 │      120 │
+│ east   │ Q1      │      95 │      95 │     null │
+│ east   │ Q2      │     140 │     235 │       95 │
+└────────┴─────────┴─────────┴─────────┴──────────┘
+shape: (4, 5) (4 rows x 5 cols)`
+            },
+            {
+                id: "translation-matrix",
+                heading: "Idiom-by-Idiom Translation Matrix",
+                table: {
+                    caption: "Side-by-side translation of common Pandas and Polars idioms to up.data",
+                    headers: ["Task", "Pandas", "Polars", "up.data"],
+                    rows: [
+                        ["Read CSV", "pd.read_csv(p)", "pl.read_csv(p)", "readCsv(p) / scanCsv(p)"],
+                        ["Read Parquet", "pd.read_parquet(p)", "pl.read_parquet(p)", "readParquet(p) / scanParquet(p)"],
+                        ["Read Native Bin", "pd.read_feather(p)", "pl.read_ipc(p)", "readUpdf(p) / readArrowIpc(p)"],
+                        ["Filter Rows", "df.query(\"x > 10\")", "df.filter(pl.col('x') > 10)", "df.query(\"x > 10\") / df.filterGt(\"x\", 10.0)"],
+                        ["Computed Cols", "df.eval(\"m = r - c\")", "df.with_columns((pl.col('r')-pl.col('c')).alias('m'))", "df.eval(\"m = r - c\") / df.assignExpr(\"m\", \"r - c\")"],
+                        ["Select / Drop", "df[['a','b']] / df.drop(...)", "df.select(['a','b']) / df.drop(...)", "df.select([\"a\",\"b\"]) / df.exclude([...])"],
+                        ["Multi-key Sort", "df.sort_values(['a','b'], ascending=[True,False])", "df.sort(['a','b'], descending=[False,True])", "df.sortByMulti([\"a\",\"b\"], [true,false])"],
+                        ["Deduplicate", "df.drop_duplicates(['k'])", "df.unique(subset=['k'])", "df.dropDuplicates([\"k\"]) / df.distinct()"],
+                        ["GroupBy Multi", "df.groupby('g').agg(...)", "df.group_by('g').agg(...)", "df.groupBy(\"g\").aggMulti([...])"],
+                        ["Window over()", "df.groupby('g')['x'].cumsum()", "pl.col('x').cum_sum().over('g')", "df.over([\"g\"],[\"t\"],[true]).cumSum(\"x\",\"cs\")"],
+                        ["Rolling Mean", "df['x'].rolling(20).mean()", "pl.col('x').rolling_mean(20)", "df.rollingMeanCol(\"x\", 20, \"ma20\")"],
+                        ["EWMA", "df['x'].ewm(alpha=0.3).mean()", "pl.col('x').ewm_mean(alpha=0.3)", "df.ewmMeanCol(\"x\", 0.3, \"ewm\")"],
+                        ["Imputation", "df['x'].ffill() / interpolate()", "pl.col('x').forward_fill()", "df.ffill(\"x\") / df.interpolate(\"x\") / df.fillNull(\"x\", \"mean\")"],
+                        ["Hash Join", "pd.merge(l, r, on='k', how='left')", "l.join(r, on='k', how='left')", "l.join(r, \"k\", \"left\") / l.joinMulti(...)"],
+                        ["As-Of Join", "pd.merge_asof(l, r, on='ts', by='s')", "l.join_asof(r, on='ts', by='s')", "l.joinAsofBy(r, \"ts\", [\"s\"], \"backward\", tol)"],
+                        ["Pivot / Melt", "df.pivot_table(...) / df.melt(...)", "df.pivot(...) / df.unpivot(...)", "df.pivotTable(...) / df.unpivot(...)"],
+                        ["Lazy Explain", "N/A (eager only)", "lf.explain()", "lf.explain() / lf.explainOpt(false)"],
+                        ["Parallel Shards", "dask.dataframe.from_pandas(df, 4)", "Automatic multi-threading", "df.repartition(4).groupByAggPar(...)"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Key Behavioral Differences & Migration Checklist",
+                callout: {
+                    tone: "warning",
+                    title: "Three behavioral differences from Pandas to check during migration",
+                    body: "(1) **No `inplace=True`**: every `up.data` method returns a new immutable `DataFrame`. (2) **SQL `NULL != NULL` joins**: null keys never match each other, matching Polars and SQL rather than Pandas `merge`. (3) **No row index**: rows are positionally indexed `0..nrows-1` — keep IDs and timestamps as explicit columns."
+                },
+                bullets: [
+                    "Replace Pandas `df.apply(func, axis=1)` with `df.eval(...)` for math or `df.queryRows(rows => from r in rows ...)` for custom native `up` logic.",
+                    "Replace `pd.read_csv` + `filter` + `select` chains on large files with `scanCsv(path).filterGt(...).select([...]).collect()` to unlock scan-level pushdown.",
+                    "Always benchmark or deploy with `-O3` (`up build -O3`)."
+                ]
+            }
+        ]
+    }
+]

@@ -2,21 +2,24 @@ import { useEffect, useState, useMemo, useRef } from 'react'
 import {
     SiteHeader,
     SiteFooter,
-    DocsLayout,
+    SearchModal,
     HeadingAnchor,
     ScrollToTop,
     highlightCode,
+    buildDocsSearchIndex,
     normalizePath,
     scrollToCurrentHash,
     resolveInitialTheme,
     applyTheme,
     toggleThemeValue
 } from 'wrapup'
-import { DOC_CHAPTERS, DOC_GROUPS, findDocChapter } from './data/docs.upx'
+import { DOC_CHAPTERS, DOC_GROUPS, findDocChapter, resolveDocSlug } from './data/docs.upx'
 import { REFERENCE_ITEMS, REFERENCE_MODULES, REFERENCE_STATS } from './data/reference.upx'
 import { BENCH_ENV, BENCH_META } from './data/benchmarks.upx'
 import { BrandMark } from './components/BrandMark.upx'
 import { CopyCodeBlock, InstallCopyPill } from './components/CopyCodeBlock.upx'
+import { DocsPageView } from './components/DocsPageView.upx'
+import { DocsLiveRunner } from './components/DocsLiveRunner.upx'
 import { InteractiveWorkspace } from './components/InteractiveWorkspace.upx'
 import { BenchmarksPage } from './pages/BenchmarksPage.upx'
 
@@ -27,15 +30,15 @@ const HIGHLIGHTS = [
     },
     {
         "title": "Parallel GroupBy, Radix Sort & Flat Joins",
-        "desc": "Multi-threaded GroupBy.agg/aggMulti/transformMean, parallel bucket + IEEE-754 radix multi-key sort, pivotTable, crosstab, explode, flat-table hash joins, and as-of joins."
+        "desc": "Multi-threaded GroupBy.agg/aggMulti/transformMean, parallel bucket + IEEE-754 radix multi-key sort, pivotTable, crosstab, explode, 7 flat-table hash joins, and as-of joins with tolerance & by-groups."
     },
     {
         "title": "Lazy Pushdown & Dask-Style Partitions",
-        "desc": "Deferred LazyFrame optimizer with predicate & projection pushdown plus Dask-style PartitionedFrame (mapPartitions, query, groupByAggPar, head) over upflow."
+        "desc": "Deferred LazyFrame optimizer with Predicate Pushdown, Projection Pushdown, CSE, and .explainOpt(), plus Dask-style PartitionedFrame (mapPartitions, groupByAggPar, sortByPar) over upflow."
     },
     {
-        "title": "Modular SWAR CSV, Structured Codecs & .updf",
-        "desc": "Multi-threaded 64-bit SWAR CSV/TSV with UTF-8 BOM & RFC 4180 multi-line support, JSON/JSONL/TOML/YAML/XLSX codecs, and xxhash64-verified striped LZ4 columnar .updf containers."
+        "title": "SWAR CSV, .updf v3, Parquet & Arrow IPC",
+        "desc": "Multi-threaded 64-bit SWAR CSV/TSV with RFC 4180 fallback, JSON/JSONL/TOML/YAML/XLSX codecs, xxhash64-verified striped LZ4 .updf v3, and Polars/DuckDB-interoperable Apache Parquet & Arrow IPC."
     }
 ]
 const HERO_CODE = "import { readCsv } from up.data\n\nfunc main() {\n    summary = readCsv(\"sales.csv\")\n        .query(\"revenue > 100 and region in ('west', 'east')\")\n        .eval(\"margin = revenue - cost\")\n        .queryRows(rows => from r in rows where r.f(\"margin\") > 40.0 orderby r.f(\"revenue\") desc select r)\n        .groupBy(\"region\")\n        .aggMulti([[\"revenue\", \"sum\", \"total\"], [\"margin\", \"mean\", \"avg_margin\"]])\n        .sortDesc(\"total\")\n    print(summary.toTable(10, true))\n}"
@@ -49,31 +52,38 @@ const COMPARISON_ROWS = [
     },
     {
         "feature": "Lazy Query Planning",
-        "updata": "LazyFrame with explain and pushdown",
+        "updata": "LazyFrame with Predicate/Projection Pushdown & CSE",
         "pandas": "Eager execution",
         "polars": "LazyFrame optimizer",
         "dask": "Delayed task graph"
     },
     {
         "feature": "Parallel Execution",
-        "updata": "PartitionedFrame over upflow threads",
+        "updata": "PartitionedFrame over upflow OS threads",
         "pandas": "Single process",
         "polars": "Multi-threaded",
         "dask": "Multi-partition workers"
     },
     {
         "feature": "Joins",
-        "updata": "7 hash joins plus as-of join",
+        "updata": "7 hash joins (multi-key) plus as-of join (by, tolerance)",
         "pandas": "merge and merge_asof",
         "polars": "join and join_asof",
         "dask": "Partitioned merge"
     },
     {
-        "feature": "Window and Imputation",
-        "updata": "O(n) rolling, EWMA, ffill, bfill, interpolate",
+        "feature": "Window & Imputation",
+        "updata": "O(n) rolling, EWMA, over(), ffill, bfill, interpolate",
         "pandas": "rolling, ewm, ffill, interpolate",
-        "polars": "rolling, ewm, interpolate",
+        "polars": "rolling, ewm, over(), interpolate",
         "dask": "rolling and fillna"
+    },
+    {
+        "feature": "Columnar I/O",
+        "updata": ".updf v3 (9ms), Parquet, Arrow IPC, SWAR CSV (23ms)",
+        "pandas": "Parquet, Feather, CSV",
+        "polars": "Parquet, Arrow IPC, CSV",
+        "dask": "Parquet, CSV"
     }
 ]
 
@@ -93,7 +103,7 @@ export func getRouteMeta(route) {
     if p === "/playground" {
         return { path: "/playground", title: "Interactive Playground | up.data", description: "Try up.data interactively in your browser." }
     }
-    return { path: "/", title: "up.data | Columnar DataFrames for up", description: "Columnar DataFrames, typed Series, GroupBy aggregations, relational hash joins, rolling windows, and CSV/JSON/JSONL/.updf I/O for up." }
+    return { path: "/", title: "up.data | Columnar DataFrames for up", description: "Columnar DataFrames, typed Series, GroupBy aggregations, relational hash joins, rolling windows, and CSV/JSON/JSONL/.updf/Parquet/Arrow I/O for up." }
 }
 
 export func App({ initialPath = "/" }) {
@@ -101,6 +111,9 @@ export func App({ initialPath = "/" }) {
     const [theme, setTheme] = useState("dark")
     const [query, setQuery] = useState("")
     const [activeModule, setActiveModule] = useState("all")
+    const [searchOpen, setSearchOpen] = useState(false)
+    const [playgroundPreset, setPlaygroundPreset] = useState("quick-start")
+    const [playgroundSnippet, setPlaygroundSnippet] = useState("")
     const searchRef = useRef(null)
 
     useEffect(() => {
@@ -112,13 +125,25 @@ export func App({ initialPath = "/" }) {
         return () => window.removeEventListener("popstate", onPop)
     }, [])
 
-    const navigate = (to) => {
+    const navigate = (to, hash = "") => {
         const p = normalizePath(to)
-        if typeof window !== "undefined" && window.location.pathname !== p {
-            window.history.pushState({}, "", p)
-            window.scrollTo(0, 0)
+        if typeof window !== "undefined" {
+            const fullUrl = hash ? (p + (hash.startsWith("#") ? hash : "#" + hash)) : p
+            if window.location.pathname !== p || (hash && window.location.hash !== (hash.startsWith("#") ? hash : "#" + hash)) {
+                window.history.pushState({}, "", fullUrl)
+                if !hash { window.scrollTo(0, 0) }
+            }
         }
         setRoute(p)
+        if hash {
+            setTimeout(() => { scrollToCurrentHash(88) }, 60)
+        }
+    }
+
+    const onOpenPlayground = (sourceCode, presetId = "quick-start") => {
+        setPlaygroundPreset(presetId || "quick-start")
+        setPlaygroundSnippet(sourceCode || "")
+        navigate("/playground")
     }
 
     const onToggleTheme = () => {
@@ -136,6 +161,11 @@ export func App({ initialPath = "/" }) {
 
     useEffect(() => {
         const onKeyDown = (e) => {
+            if (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" {
+                e.preventDefault()
+                setSearchOpen((prev) => !prev)
+                return
+            }
             const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : ""
             const isEditable = tag === "input" || tag === "textarea" || tag === "select" || (e.target && e.target.isContentEditable)
             if e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !isEditable {
@@ -162,6 +192,34 @@ export func App({ initialPath = "/" }) {
         { label: "Playground", href: "/playground" },
         { label: "Reference", href: "/reference" }
     ]
+
+    const searchIndex = useMemo(() => {
+        const docEntries = buildDocsSearchIndex({
+            chapters: DOC_CHAPTERS,
+            docsBasePath: "/docs",
+            pages: [
+                { id: "page-home", title: "Home", crumb: "Page", excerpt: "Columnar DataFrames, typed Series, GroupBy, hash joins, and .updf/Parquet/Arrow I/O.", path: "/" },
+                { id: "page-benchmarks", title: "GCP n2-standard-8 Benchmarks", crumb: "Page", excerpt: "Verified 8/8 sweep against Pandas, Polars, DuckDB, and Dask on 500,000 rows.", path: "/benchmarks" },
+                { id: "page-playground", title: "Interactive Playground", crumb: "Page", excerpt: "Run live up.data queries and explore tabular outputs in your browser.", path: "/playground" },
+                { id: "page-reference", title: "API Reference", crumb: "Page", excerpt: "Complete 100% docstring API reference across all up.data modules.", path: "/reference" }
+            ]
+        })
+        const refEntries = REFERENCE_ITEMS.slice(0, 160).map((sym) => ({
+            id: "ref-" + sym.id,
+            kind: "symbol",
+            title: sym.name,
+            crumb: "API Reference / " + sym.module,
+            _titleLow: String(sym.name || "").toLowerCase(),
+            _crumbLow: ("api reference / " + String(sym.module || "")).toLowerCase(),
+            excerpt: sym.summary,
+            fullText: sym.name + " " + sym.signature + " " + sym.summary,
+            searchText: (sym.name + " " + sym.module + " " + sym.signature + " " + sym.summary).toLowerCase(),
+            path: "/reference",
+            hash: sym.id,
+            icon: "ri-code-s-slash-line"
+        }))
+        return [...docEntries, ...refEntries]
+    }, [])
 
     const moduleFilterIds = useMemo(() => ["all", ...REFERENCE_MODULES.map((m) => m.id)], [])
 
@@ -191,7 +249,8 @@ export func App({ initialPath = "/" }) {
 
     const suffix = theme === "light" ? "light" : "dark"
     const isDocsRoute = route === "/docs" || route.startsWith("/docs/")
-    const docSlug = route === "/docs" ? "quick-start" : (route.startsWith("/docs/") ? route.slice(6) : "quick-start")
+    const rawSlug = route === "/docs" ? "quick-start" : (route.startsWith("/docs/") ? route.slice(6) : "quick-start")
+    const docSlug = resolveDocSlug(rawSlug)
 
     return (
         <div>
@@ -206,17 +265,30 @@ export func App({ initialPath = "/" }) {
                 navigate={navigate}
                 theme={theme}
                 toggleTheme={onToggleTheme}
+                onOpenSearch={() => setSearchOpen(true)}
+                searchLabel="Search docs"
+                showSkipLink={false}
                 repoUrl="https://github.com/KennethanCeyer/up.data"
                 repoTitle="GitHub: KennethanCeyer/up.data"
             />
-            <main id="main-content" className="site-main" tabIndex={-1} aria-label="Main content">
+            <SearchModal
+                open={searchOpen}
+                onClose={() => setSearchOpen(false)}
+                items={searchIndex}
+                navigate={navigate}
+                placeholder="Search 19 doc guides, sections, and API symbols..."
+                emptyHint="Try searching for join, rolling, lazy, parquet, or null."
+                ariaLabel="Search up.data documentation"
+            />
+            <main id="main-content" className={isDocsRoute ? "site-main site-main-docs" : "site-main"} tabIndex={-1} aria-label="Main content">
                 {isDocsRoute ? (
-                    <DocsLayout
+                    <DocsPageView
                         chapters={DOC_CHAPTERS}
                         groups={DOC_GROUPS}
                         activeSlug={docSlug}
                         navigate={navigate}
                         theme={theme}
+                        onOpenPlayground={onOpenPlayground}
                         editUrl="https://github.com/KennethanCeyer/up.data/edit/main/website/src/data/docs.upx"
                     />
                 ) : route === "/benchmarks" ? (
@@ -286,7 +358,15 @@ export func App({ initialPath = "/" }) {
                 ) : route === "/playground" ? (
                     <section className="sec" style={{ borderBottom: "none" }} aria-label="Interactive Playground">
                         <h1>Interactive Playground</h1>
-                        <p className="sec-sub">Live reactive controls, tabular filtering, and vector plotting rendered in .upx.</p>
+                        <p className="sec-sub">Live reactive DataFrame controls, inline query pipeline runner, and terminal table preview rendered in .upx.</p>
+                        {playgroundSnippet ? (
+                            <div style={{ marginBottom: "18px" }}>
+                                <CopyCodeBlock code={playgroundSnippet} lang="up" label="Loaded from documentation" compact={true} />
+                            </div>
+                        ) : null}
+                        <div style={{ marginBottom: "22px" }}>
+                            <DocsLiveRunner presetId={playgroundPreset} />
+                        </div>
                         <InteractiveWorkspace theme={theme} />
                     </section>
                 ) : (
@@ -294,13 +374,13 @@ export func App({ initialPath = "/" }) {
                         <section className="hero" aria-label="Introduction">
                             <div>
                                 <h1>up.data</h1>
-                                <p>Columnar DataFrames, typed Series, GroupBy, hash joins, and .updf binary I/O.</p>
+                                <p>Columnar DataFrames, typed Series, GroupBy, hash joins, and .updf/Parquet/Arrow binary I/O.</p>
                                 <InstallCopyPill command="up pkg add up.data" />
                                 <div className="btn-row">
-                                    <a className="btn-primary" href="/benchmarks" onClick={(e) => { e.preventDefault(); navigate("/benchmarks") }}>GCP n2 Benchmarks</a>
+                                    <a className="btn-primary" href="/docs/quick-start" onClick={(e) => { e.preventDefault(); navigate("/docs/quick-start") }}>Read Docs ({DOC_CHAPTERS.length} Guides)</a>
+                                    <a className="btn-ghost" href="/benchmarks" onClick={(e) => { e.preventDefault(); navigate("/benchmarks") }}>GCP n2 Benchmarks</a>
                                     <a className="btn-ghost" href="/playground" onClick={(e) => { e.preventDefault(); navigate("/playground") }}>Interactive Playground</a>
                                     <a className="btn-ghost" href="/reference" onClick={(e) => { e.preventDefault(); navigate("/reference") }}>API Reference ({REFERENCE_STATS.totalSymbols})</a>
-                                    <a className="btn-ghost" href="https://github.com/KennethanCeyer/up.data" target="_blank" rel="noreferrer" aria-label="View up.data repository on GitHub">GitHub</a>
                                 </div>
                             </div>
                             <CopyCodeBlock

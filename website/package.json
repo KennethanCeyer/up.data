@@ -7,7 +7,9 @@
   "scripts": {
     "gen-docs": "node ../scripts/gen-docs.mjs",
     "verify:entities": "node scripts/verify-entities.mjs",
-    "build": "node ../scripts/gen-docs.mjs && node scripts/build.mjs && node scripts/verify-entities.mjs"
+    "verify:docs": "node scripts/verify-doc-snippets.mjs",
+    "verify:docs-structure": "node scripts/verify-doc-snippets.mjs --structure-only",
+    "build": "node ../scripts/gen-docs.mjs && node scripts/build.mjs && node scripts/verify-entities.mjs && node scripts/verify-doc-snippets.mjs --structure-only"
   },
   "dependencies": {
     "react": "^19.0.0",

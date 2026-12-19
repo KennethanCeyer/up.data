@@ -1,0 +1,650 @@
+// Joins & Execution Engine chapters (11-14): Relational Hash Joins, Time-Series As-Of Joins,
+// LazyFrame Query Planner & .explain(), and PartitionedFrame Parallel Execution (upflow).
+
+export const JOINS_ENGINE_CHAPTERS = [
+    {
+        slug: "relational-joins",
+        group: "Joins & Execution Engine",
+        title: "Relational Hash Joins",
+        subtitle: "All 7 joins (inner, left, right, outer, semi, anti, cross) and multi-key joins",
+        description: "Combine DataFrames at native speed using flat open-addressing and dense-array hash joins supporting single/multi keys, 1:N & M:N matches, and strict SQL `NULL != NULL` semantics.",
+        liveRunner: "relational-joins",
+        related: ["asof-joins", "groupby", "null-imputation", "lazy-planner"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Dense Flat-Table Hash Joins & SQL Null Semantics",
+                body: "`up.data` builds a compact hash index (or a direct dense lookup array for bounded integer keys) on the **right-hand** DataFrame and probes the **left-hand** DataFrame in parallel across cores, completing a 500K x 5K hash inner join in **2.00 ms** on GCP `n2-standard-8` (7.2x faster than Polars, 10.9x faster than Pandas, 15.7x faster than DuckDB).",
+                paragraphs: [
+                    "All 7 relational join modes follow strict SQL / Polars semantics: `NULL` join keys never match `NULL` join keys (`NULL != NULL`), key dtypes are preserved without string coercion, and duplicate keys produce exact 1:N and M:N Cartesian matches."
+                ]
+            },
+            {
+                id: "inner-left-outer",
+                heading: "Inner, Left, Right & Full Outer Joins",
+                body: "Call `left.join(right, \"key\", how)` when both frames share the same key column name, or `left.joinOn(right, \"left_key\", \"right_key\", how)` when key column names differ.",
+                codeTitle: "inner_left_outer.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    orders = parseCsv("""order_id,cust_id,amount
+101,1,240.0
+102,2,150.0
+103,2,95.0
+104,4,310.0
+""")
+    customers = parseCsv("""cust_id,tier
+1,enterprise
+2,pro
+3,starter
+""")
+
+    print("INNER join:")
+    print(orders.join(customers, "cust_id", "inner").toTable(10, false))
+
+    print("LEFT join (unmatched order 104 gets null tier):")
+    print(orders.join(customers, "cust_id", "left").toTable(10, false))
+
+    print("FULL OUTER join (preserves unmatched customer 3 too):")
+    print(orders.join(customers, "cust_id", "outer").toTable(10, false))
+}`,
+                output: `INNER join:
+┌──────────┬─────────┬────────┬────────────┐
+│ order_id │ cust_id │ amount │ tier       │
+│      i64 │     i64 │    f64 │ str        │
+├──────────┼─────────┼────────┼────────────┤
+│      101 │       1 │    240 │ enterprise │
+│      102 │       2 │    150 │ pro        │
+│      103 │       2 │     95 │ pro        │
+└──────────┴─────────┴────────┴────────────┘
+shape: (3, 4) (3 rows x 4 cols)
+
+LEFT join (unmatched order 104 gets null tier):
+┌──────────┬─────────┬────────┬────────────┐
+│ order_id │ cust_id │ amount │ tier       │
+│      i64 │     i64 │    f64 │ str        │
+├──────────┼─────────┼────────┼────────────┤
+│      101 │       1 │    240 │ enterprise │
+│      102 │       2 │    150 │ pro        │
+│      103 │       2 │     95 │ pro        │
+│      104 │       4 │    310 │ null       │
+└──────────┴─────────┴────────┴────────────┘
+shape: (4, 4) (4 rows x 4 cols)
+
+FULL OUTER join (preserves unmatched customer 3 too):
+┌──────────┬─────────┬────────┬────────────┐
+│ order_id │ cust_id │ amount │ tier       │
+│      i64 │     i64 │    f64 │ str        │
+├──────────┼─────────┼────────┼────────────┤
+│      101 │       1 │    240 │ enterprise │
+│      102 │       2 │    150 │ pro        │
+│      103 │       2 │     95 │ pro        │
+│      104 │       4 │    310 │ null       │
+│     null │       3 │   null │ starter    │
+└──────────┴─────────┴────────┴────────────┘
+shape: (5, 4) (5 rows x 4 cols)`
+            },
+            {
+                id: "semi-anti-cross",
+                heading: "Filtering Joins (semi, anti) & Cross Join",
+                body: "Use `\"semi\"` to keep left rows that have at least one match on the right (without duplicating rows or adding right columns), `\"anti\"` to find orphan/unmatched left rows, and `\"cross\"` for all Cartesian pairs.",
+                codeTitle: "semi_anti_cross.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    orders = parseCsv("""order_id,cust_id,amount
+101,1,240.0
+102,2,150.0
+104,4,310.0
+""")
+    customers = parseCsv("""cust_id,tier
+1,enterprise
+2,pro
+3,starter
+""")
+
+    print("SEMI join (orders with known customer):")
+    print(orders.join(customers, "cust_id", "semi").toTable(10, false))
+
+    print("ANTI join (orphan orders with unknown customer):")
+    print(orders.join(customers, "cust_id", "anti").toTable(10, false))
+
+    sizes = parseCsv("size\\nS\\nM\\n")
+    colors = parseCsv("color\\nblack\\nwhite\\n")
+    print("CROSS join (all SKU combinations):")
+    print(sizes.join(colors, "", "cross").toTable(10, false))
+}`,
+                output: `SEMI join (orders with known customer):
+┌──────────┬─────────┬────────┐
+│ order_id │ cust_id │ amount │
+│      i64 │     i64 │    f64 │
+├──────────┼─────────┼────────┤
+│      101 │       1 │    240 │
+│      102 │       2 │    150 │
+└──────────┴─────────┴────────┘
+shape: (2, 3) (2 rows x 3 cols)
+
+ANTI join (orphan orders with unknown customer):
+┌──────────┬─────────┬────────┐
+│ order_id │ cust_id │ amount │
+│      i64 │     i64 │    f64 │
+├──────────┼─────────┼────────┤
+│      104 │       4 │    310 │
+└──────────┴─────────┴────────┘
+shape: (1, 3) (1 rows x 3 cols)
+
+CROSS join (all SKU combinations):
+┌──────┬───────┐
+│ size │ color │
+│ str  │ str   │
+├──────┼───────┤
+│ S    │ black │
+│ S    │ white │
+│ M    │ black │
+│ M    │ white │
+└──────┴───────┘
+shape: (4, 2) (4 rows x 2 cols)`
+            },
+            {
+                id: "multikey-join",
+                heading: "Composite Multi-Key Joins (joinMulti)",
+                body: "Match on multiple columns simultaneously with `df.joinMulti(right, [\"region\", \"quarter\"], \"left\")` (or `joinOnMulti` when key column names differ).",
+                codeTitle: "multikey_join.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    actuals = parseCsv("""region,quarter,revenue
+west,Q1,120.5
+west,Q2,164.0
+east,Q1,98.0
+north,Q2,115.0
+""")
+    targets = parseCsv("""region,quarter,target
+west,Q1,110.0
+west,Q2,150.0
+east,Q1,105.0
+""")
+
+    vsTarget = actuals
+        .joinMulti(targets, ["region", "quarter"], "left")
+        .eval("delta = revenue - target")
+
+    print(vsTarget.toTable(10, false))
+}`,
+                output: `┌────────┬─────────┬─────────┬────────┬───────┐
+│ region │ quarter │ revenue │ target │ delta │
+│ str    │ str     │     f64 │    f64 │   f64 │
+├────────┼─────────┼─────────┼────────┼───────┤
+│ west   │ Q1      │   120.5 │    110 │  10.5 │
+│ west   │ Q2      │     164 │    150 │    14 │
+│ east   │ Q1      │      98 │    105 │    -7 │
+│ north  │ Q2      │     115 │   null │  null │
+└────────┴─────────┴─────────┴────────┴───────┘
+shape: (4, 5) (4 rows x 5 cols)`
+            },
+            {
+                id: "join-matrix",
+                heading: "All 7 Relational Join Modes Reference",
+                table: {
+                    caption: "Behavior summary of all 7 relational join modes in up.data",
+                    headers: ["Mode", "Output Rows", "Right Cols Added?", "Typical Use Case"],
+                    rows: [
+                        ["inner", "Only matched (left, right) pairs", "Yes", "Enriching facts with mandatory dimension records"],
+                        ["left", "All left rows + matched right (null if unmatched)", "Yes", "Enriching events without dropping unmatched rows"],
+                        ["right", "All right rows + matched left (null if unmatched)", "Yes", "Checking dimension coverage against facts"],
+                        ["outer", "Union of left and right rows (null padded)", "Yes", "Full reconciliation between two datasets"],
+                        ["semi", "Left rows having >= 1 match on right (no duplication)", "No", "Fast existence filtering (SQL WHERE EXISTS)"],
+                        ["anti", "Left rows having 0 matches on right", "No", "Finding orphan keys / data quality checks (NOT EXISTS)"],
+                        ["cross", "Full Cartesian product (nrows_L * nrows_R)", "Yes", "Generating parameter grids or SKU combinations"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Join Cardinality & Memory Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Guard against unintentional M:N key explosion",
+                    body: "If 1,000 left rows and 1,000 right rows share the same key value, an inner join generates **1,000,000 rows**. Always verify uniqueness on your dimension table (`right.dropDuplicates([key])` or `right.nunique(key) == right.nrows()`) before joining."
+                },
+                bullets: [
+                    "Place the **smaller** lookup/dimension DataFrame on the right side (`fact.join(dim, key, \"left\")`) so the hash build table fits in L2/L3 CPU cache.",
+                    "Unlike Pandas (`pd.merge`), `up.data` never matches `null == null` on join keys, matching SQL and Polars behavior."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "asof-joins",
+        group: "Joins & Execution Engine",
+        title: "Time-Series As-Of Joins",
+        subtitle: "Nearest-timestamp matching with backward/forward/nearest, tolerance, and by groups",
+        description: "Align asynchronous event streams (trades & quotes, sensor readings, telemetry logs) using O(N + M) sorted `joinAsof`, `joinAsofTolerance`, and grouped `joinAsofBy`.",
+        liveRunner: "asof-joins",
+        related: ["relational-joins", "rolling-windows", "typed-series", "sorting-ranking"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Why Exact Hash Joins Fail on Time Series",
+                body: "Real-world event streams rarely share exact timestamps: a stock trade happens at `t = 16`, while the latest bid quote arrived at `t = 12`. An exact `inner` join returns 0 rows. An **as-of join** matches each left row to the closest right row in O(N + M) linear time using a two-pointer sweep over sorted keys.",
+                paragraphs: [
+                    "`up.data` supports three matching directions (`\"backward\"`, `\"forward\"`, `\"nearest\"`), an optional maximum distance `tolerance` (rejecting stale quotes), and exact equality partitioning on `by` columns (`joinAsofBy`) so AAPL trades never match MSFT quotes."
+                ]
+            },
+            {
+                id: "basic-asof",
+                heading: "Backward, Forward & Nearest As-Of Joins",
+                body: "`left.joinAsof(right, \"ts\", \"backward\")` finds the most recent right event with `right.ts <= left.ts`. Switch to `\"nearest\"` or `\"forward\"` when aligning telemetry or scheduled windows.",
+                codeTitle: "basic_asof.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    trades = parseCsv("""ts,qty
+10,100
+16,50
+25,200
+""")
+    quotes = parseCsv("""ts,bid
+9,189.5
+12,190.2
+20,191.0
+""")
+
+    print("Backward as-of join (latest quote <= trade ts):")
+    print(trades.joinAsof(quotes, "ts", "backward").toTable(10, false))
+
+    print("Nearest as-of join:")
+    print(trades.joinAsof(quotes, "ts", "nearest").toTable(10, false))
+}`,
+                output: `Backward as-of join (latest quote <= trade ts):
+┌─────┬─────┬───────┐
+│  ts │ qty │   bid │
+│ i64 │ i64 │   f64 │
+├─────┼─────┼───────┤
+│  10 │ 100 │ 189.5 │
+│  16 │  50 │ 190.2 │
+│  25 │ 200 │   191 │
+└─────┴─────┴───────┘
+shape: (3, 3) (3 rows x 3 cols)
+
+Nearest as-of join:
+┌─────┬─────┬───────┐
+│  ts │ qty │   bid │
+│ i64 │ i64 │   f64 │
+├─────┼─────┼───────┤
+│  10 │ 100 │ 189.5 │
+│  16 │  50 │ 190.2 │
+│  25 │ 200 │   191 │
+└─────┴─────┴───────┘
+shape: (3, 3) (3 rows x 3 cols)`
+            },
+            {
+                id: "asof-tolerance-by",
+                heading: "Tolerance Thresholds & Multi-Entity joinAsofBy()",
+                body: "Use `joinAsofTolerance(right, key, direction, tolerance)` to reject stale quotes beyond a maximum age, and `joinAsofBy(right, key, byCols, direction, tolerance)` to partition the sweep per entity (`symbol`, `device_id`, `store`).",
+                codeTitle: "asof_by_group.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    trades = parseCsv("""ts,symbol,qty
+10,AAPL,100
+14,MSFT,80
+16,AAPL,50
+25,AAPL,200
+""")
+    quotes = parseCsv("""ts,symbol,bid
+9,AAPL,189.5
+11,MSFT,418.0
+12,AAPL,190.2
+20,AAPL,191.0
+""")
+
+    # Per-symbol backward match with max staleness <= 4 ticks
+    matched = trades.joinAsofBy(quotes, "ts", ["symbol"], "backward", 4.0)
+    print("Per-symbol backward as-of (tolerance = 4.0):")
+    print(matched.toTable(10, false))
+}`,
+                output: `Per-symbol backward as-of (tolerance = 4.0):
+┌─────┬────────┬─────┬───────┐
+│  ts │ symbol │ qty │   bid │
+│ i64 │ str    │ i64 │   f64 │
+├─────┼────────┼─────┼───────┤
+│  10 │ AAPL   │ 100 │ 189.5 │
+│  14 │ MSFT   │  80 │   418 │
+│  16 │ AAPL   │  50 │ 190.2 │
+│  25 │ AAPL   │ 200 │  null │
+└─────┴────────┴─────┴───────┘
+shape: (4, 4) (4 rows x 4 cols)`
+            },
+            {
+                id: "asof-table",
+                heading: "As-Of Join Options vs Pandas & Polars",
+                table: {
+                    caption: "Time-series as-of join signatures across up.data, Pandas, and Polars",
+                    headers: ["Capability", "up.data", "Pandas", "Polars"],
+                    rows: [
+                        ["Basic As-Of", "l.joinAsof(r, \"ts\", \"backward\")", "pd.merge_asof(l, r, on='ts')", "l.join_asof(r, on='ts')"],
+                        ["Max Tolerance", "l.joinAsofTolerance(r, \"ts\", \"backward\", 5.0)", "pd.merge_asof(..., tolerance=5)", "l.join_asof(..., tolerance=5)"],
+                        ["Grouped By Key", "l.joinAsofBy(r, \"ts\", [\"sym\"], \"backward\", 5.0)", "pd.merge_asof(..., by='sym', tolerance=5)", "l.join_asof(..., by='sym', tolerance=5)"],
+                        ["Directions", "\"backward\", \"forward\", \"nearest\"", "direction='backward'|'forward'|'nearest'", "strategy='backward'|'forward'|'nearest'"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Time-Series As-Of Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Beware look-ahead bias in financial backtests",
+                    body: "Using `\"forward\"` or `\"nearest\"` matches a trade to a **future** market quote that had not happened yet. Always use `\"backward\"` for causal backtesting and real-time feature generation."
+                },
+                bullets: [
+                    "Sort both `left` and `right` ascending on the timestamp column (`sortAsc(\"ts\")`) before calling `joinAsof` / `joinAsofBy`.",
+                    "Always pass a realistic `tolerance` in production so an outage in one sensor stream does not silently join hours-old readings."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "lazy-planner",
+        group: "Joins & Execution Engine",
+        title: "LazyFrame Query Planner & .explain()",
+        subtitle: "Predicate Pushdown, Projection Pushdown, CSE, and physical plan inspection",
+        description: "Defer multi-stage pipelines with `LazyFrame`, visualize logical vs optimized plans via `.explainOpt()`, and verify real column/row reduction telemetry with `.collectWithStats()`.",
+        liveRunner: "lazy-planner",
+        related: ["parallel-execution", "selecting-filtering", "csv-tsv-io", "updf-binary"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "How the 3-Pass Lazy Optimizer Works",
+                body: "An eager pipeline executes each method call immediately — if you load a 20-column CSV, sort all 500K rows, then filter down to 10K rows and select 2 columns, you paid full I/O and sort cost on 98% wasted data. `LazyFrame` instead records an immutable logical operator DAG and runs three optimization passes before reading a single byte:",
+                steps: [
+                    { title: "Projection Pushdown", text: "Computes the minimal set of source columns referenced anywhere in the plan (`pushedProjection()`) and skips decoding unused columns in CSV, `.updf`, Parquet, and Arrow IPC scans." },
+                    { title: "Predicate Pushdown", text: "Moves pre-barrier filter predicates ahead of sorts/projections — and directly into the streaming CSV chunk scanner (`readCsvScanPushed`) so discarded rows never materialize." },
+                    { title: "Common Subplan Elimination (CSE)", text: "Eliminates duplicate filters, collapses stricter subsuming bounds (e.g. `revenue > 100` followed by `revenue > 120` becomes a single `revenue > 120`), and merges redundant projections." }
+                ]
+            },
+            {
+                id: "explain-plans",
+                heading: "Inspecting Logical vs Optimized Plans with .explainOpt()",
+                body: "Call `.explainOpt(false)` to see your raw logical plan and `.explainOpt(true)` (or `.explain()`) to inspect every pushdown and CSE rewrite applied by the optimizer.",
+                codeTitle: "explain_plans.up",
+                codeLang: "up",
+                code: `import file
+import path
+import { parseCsv, scanCsv } from up.data
+
+func main() {
+    tmp = path.join(file.tempDir(), "updata_doc_lazy_explain.csv")
+    seed = parseCsv("""region,quarter,revenue,cost,units,note
+west,Q1,120.5,72.0,12,a
+east,Q1,98.0,64.0,10,b
+west,Q2,164.0,91.0,16,c
+east,Q2,142.5,82.0,14,d
+north,Q2,115.0,70.0,11,e
+""")
+    _ = seed.writeCsv(tmp)
+
+    plan = scanCsv(tmp)
+        .sortDesc("revenue")
+        .filterGt("revenue", 100.0)
+        .filterGt("revenue", 120.0)
+        .select(["region", "revenue"])
+        .limit(3)
+
+    print(plan.explainOpt(false))
+    print(plan.explainOpt(true))
+
+    res = plan.collectWithStats()
+    print("colsAvailable:", res.stats.colsAvailable, "-> colsDecoded:", res.stats.colsDecoded)
+    print("rowsScanned:", res.stats.rowsScanned, "-> rowsAfterScan:", res.stats.rowsAfterScan)
+    print("predicatesPushed:", res.stats.predicatesPushed, "cseEliminated:", res.stats.cseEliminated)
+    print(res.df.toTable(10, false))
+    _ = file.remove(tmp)
+}`,
+                output: `UNOPTIMIZED PLAN
+SCAN CSV "/tmp/updata_doc_lazy_explain.csv"
+  -> SORT revenue DESC
+  -> FILTER revenue > 100
+  -> FILTER revenue > 120
+  -> PROJECT [region, revenue]
+  -> LIMIT 3
+
+OPTIMIZED PLAN
+SCAN CSV "/tmp/updata_doc_lazy_explain.csv"
+  -> PROJECTION_PUSHDOWN [region, revenue]
+  -> PREDICATE_PUSHDOWN (FILTER revenue > 120)
+  -> CSE_ELIMINATED (1 redundant op(s))
+  -> SORT revenue DESC
+  -> PROJECT [region, revenue]
+  -> LIMIT 3
+
+colsAvailable: 6 -> colsDecoded: 2
+rowsScanned: 5 -> rowsAfterScan: 3
+predicatesPushed: 2 cseEliminated: 1
+┌────────┬─────────┐
+│ region │ revenue │
+│ str    │     f64 │
+├────────┼─────────┤
+│ west   │     164 │
+│ east   │   142.5 │
+│ west   │   120.5 │
+└────────┴─────────┘
+shape: (3, 2) (3 rows x 2 cols)`
+            },
+            {
+                id: "lazy-groupby-combo",
+                heading: "Lazy Scan + GroupBy Pushdown + Parallel Handoff",
+                body: "`LazyFrame` works across in-memory frames (`scanFrame`), CSV (`scanCsv`), JSONL (`scanJsonl`), `.updf` (`scanUpdf`), Parquet (`scanParquet`), and Arrow IPC (`scanArrowIpc`), and hands off directly to `upquery` (`.queryRows`) or `PartitionedFrame` (`.collectToPartitioned`).",
+                codeTitle: "lazy_to_partitioned.up",
+                codeLang: "up",
+                code: `import { dataFormatFloat, parseCsv, scanFrame } from up.data
+
+func main() {
+    df = parseCsv("""region,quarter,revenue,cost,units
+west,Q1,120.5,72.0,12
+east,Q1,98.0,64.0,10
+west,Q2,164.0,91.0,16
+east,Q2,142.5,82.0,14
+north,Q1,84.0,58.0,9
+north,Q2,115.0,70.0,11
+""")
+
+    # GroupByAgg automatically triggers projection pushdown of unused columns (quarter, cost, units)
+    lf = scanFrame(df)
+        .filterGe("revenue", 100.0)
+        .groupByAgg("region", "revenue", ["count", "sum", "mean"])
+        .sortDesc("sum")
+
+    print(lf.explain())
+    res = lf.collectWithStats()
+    print("Columns decoded:", res.stats.colsDecoded, "of", res.stats.colsAvailable)
+    print(res.df.toTable(10, false))
+
+    pf = scanFrame(df).filterGt("revenue", 100.0).collectToPartitioned(2)
+    print("Partitioned sum after lazy filter:", dataFormatFloat(pf.sumPar("revenue"), 2))
+}`,
+                output: `OPTIMIZED PLAN
+SCAN DataFrame (6 rows x 5 cols)
+  -> PROJECTION_PUSHDOWN [region, revenue]
+  -> FILTER revenue >= 100
+  -> GROUPBY region AGG(revenue: [count, sum, mean])
+  -> SORT sum DESC
+
+Columns decoded: 2 of 5
+┌────────┬───────┬───────┬────────┐
+│ region │ count │   sum │   mean │
+│ str    │   i64 │   f64 │    f64 │
+├────────┼───────┼───────┼────────┤
+│ west   │     2 │ 284.5 │ 142.25 │
+│ east   │     1 │ 142.5 │  142.5 │
+│ north  │     1 │   115 │    115 │
+└────────┴───────┴───────┴────────┘
+shape: (3, 4) (3 rows x 4 cols)
+
+Partitioned sum after lazy filter: 542`
+            },
+            {
+                id: "optimizer-table",
+                heading: "Lazy Optimizer Passes & Trigger Conditions",
+                table: {
+                    caption: "Optimization passes performed by LazyFrame before execution",
+                    headers: ["Pass", "Triggered By", "Skipped Work", "Verified Telemetry Field"],
+                    rows: [
+                        ["Projection Pushdown", "select([...]) or groupByAgg(...)", "Skips parsing/decoding unused CSV, UPDF, Parquet, Arrow columns", "stats.colsDecoded < stats.colsAvailable"],
+                        ["Predicate Pushdown", "filterGt/Ge/Lt/Le/Eq/EqStr/Between before barriers", "Filters rows during streaming scan & ahead of sorts", "stats.predicatesPushed, stats.rowsAfterScan"],
+                        ["Common Subplan Elim.", "Duplicate filters, tighter bounds (>100 then >120), stacked selects", "Eliminates redundant operator passes", "stats.cseEliminated"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "LazyFrame Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Place declarative filters before opaque barriers",
+                    body: "Operators like `groupByAgg`, `join`, `assignExpr`, `limit`, and `.queryRows(...)` act as optimizer barriers so semantics never change. Put column filters (`filterGt`, `filterEqStr`) **before** joins and limits to maximize pushdown."
+                },
+                bullets: [
+                    "Avoid calling `.collect()` inside a loop — compose the complete query plan first and `.collect()` once at the end.",
+                    "You can always A/B verify optimizer equivalence in tests using `plan.collectOpt(false)` vs `plan.collectOpt(true)`."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "parallel-execution",
+        group: "Joins & Execution Engine",
+        title: "PartitionedFrame Parallel Execution (upflow)",
+        subtitle: "Dask-style horizontal sharding and multi-core reductions with zero GIL",
+        description: "Shard large DataFrames across OS threads with `df.repartition(n)` / `dfPartition(df, n)` over `upflow` for linear multi-core reductions, parallel filters, and `mapPartitions`.",
+        liveRunner: "parallel-execution",
+        related: ["lazy-planner", "groupby", "architecture", "migration-guide"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Zero-GIL Sharded Execution Over upflow",
+                body: "Unlike Python's Dask — which must serialize DataFrames across processes via pickle/IPC to escape the Global Interpreter Lock — `up.data`'s `PartitionedFrame` splits a `DataFrame` into `P` contiguous row slices and runs compiled LLVM worker closures concurrently across real OS threads via `upflow` in shared memory.",
+                paragraphs: [
+                    "Parallel reductions (`sumPar`, `meanPar`, `minPar`, `maxPar`, `countPar`, `groupByAggPar`, `sortByPar`) execute independently on each shard and merge only tiny per-shard partial aggregates."
+                ]
+            },
+            {
+                id: "partition-reductions",
+                heading: "Sharding & Multi-Core Reductions",
+                body: "Convert any `DataFrame` to a `PartitionedFrame` with `df.repartition(n)` (or `dfPartition(df, n)`), run parallel scalar or GroupBy reductions, and inspect shard count with `npartitions()`.",
+                codeTitle: "partition_reductions.up",
+                codeLang: "up",
+                code: `import { dataFormatFloat, parseCsv } from up.data
+
+func main() {
+    df = parseCsv("""region,revenue,units
+west,120.5,12
+east,98.0,10
+west,164.0,16
+east,142.5,14
+north,84.0,9
+north,115.0,11
+south,132.0,13
+south,108.0,11
+""")
+
+    pf = df.repartition(4)
+    print("Partitions:", pf.npartitions(), "Total rows:", pf.nrows())
+    print("sumPar  :", dataFormatFloat(pf.sumPar("revenue"), 2))
+    print("meanPar :", dataFormatFloat(pf.meanPar("revenue"), 2))
+    print("minPar  :", dataFormatFloat(pf.minPar("revenue"), 2))
+    print("maxPar  :", dataFormatFloat(pf.maxPar("revenue"), 2))
+
+    agg = pf.groupByAggPar("region", "revenue", ["count", "sum", "mean"]).sortDesc("sum")
+    print(agg.toTable(10, false))
+}`,
+                output: `Partitions: 4 Total rows: 8
+sumPar  : 964
+meanPar : 120.5
+minPar  : 84
+maxPar  : 164
+┌────────┬───────┬───────┬────────┐
+│ region │ count │   sum │   mean │
+│ str    │   i64 │   f64 │    f64 │
+├────────┼───────┼───────┼────────┤
+│ west   │     2 │ 284.5 │ 142.25 │
+│ east   │     2 │ 240.5 │ 120.25 │
+│ south  │     2 │   240 │    120 │
+│ north  │     2 │   199 │   99.5 │
+└────────┴───────┴───────┴────────┘
+shape: (4, 4) (4 rows x 4 cols)`
+            },
+            {
+                id: "map-partitions",
+                heading: "Dask-Style mapPartitions, Querying & compute()",
+                body: "`PartitionedFrame` supports full fluent chaining across partitions (`query`, `eval`, `select`, `dropna`, `mapPartitions`, `sortByPar`, `head`, `queryRows`, `lazy`) before materializing back to a single `DataFrame` via `.compute()`.",
+                codeTitle: "map_partitions.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    df = parseCsv("""region,revenue,cost
+west,120.0,70.0
+east,95.0,60.0
+west,165.0,90.0
+east,140.0,80.0
+north,85.0,55.0
+north,115.0,68.0
+""")
+
+    result = df
+        .repartition(3)
+        .query("revenue >= 100")
+        .eval("margin = revenue - cost")
+        .mapPartitions(part => part.assignExpr("margin_pct", "round(margin / revenue * 100, 1)"))
+        .sortByPar("margin", false)
+
+    print(result.toTable(10, false))
+}`,
+                output: `┌────────┬─────────┬──────┬────────┬────────────┐
+│ region │ revenue │ cost │ margin │ margin_pct │
+│ str    │     f64 │  f64 │    f64 │        f64 │
+├────────┼─────────┼──────┼────────┼────────────┤
+│ west   │     165 │   90 │     75 │       45.5 │
+│ east   │     140 │   80 │     60 │       42.9 │
+│ west   │     120 │   70 │     50 │       41.7 │
+│ north  │     115 │   68 │     47 │       40.9 │
+└────────┴─────────┴──────┴────────┴────────────┘
+shape: (4, 5) (4 rows x 5 cols)`
+            },
+            {
+                id: "when-to-use",
+                heading: "Decision Matrix: Eager vs Lazy vs Partitioned",
+                table: {
+                    caption: "Choosing the right execution engine in up.data",
+                    headers: ["Scenario", "Recommended Engine", "Why"],
+                    rows: [
+                        ["< 50K rows, exploratory script", "Eager DataFrame", "Sub-millisecond execution with zero planning/shard overhead"],
+                        ["Wide CSV/Parquet/UPDF file on disk", "LazyFrame (scanCsv / scanUpdf)", "Projection + predicate pushdown avoids decoding unused data"],
+                        ["100K - 10M+ rows, custom per-shard transforms", "PartitionedFrame (repartition(cores))", "Linear multi-core scaling over upflow OS threads"],
+                        ["Heavy ETL from disk + parallel transform", "scanCsv -> collectToPartitioned(cores)", "Pushdown reduces scan I/O, then partitions scale CPU work"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Parallel Execution Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Match partition count to CPU cores, not hundreds of tiny shards",
+                    body: "Sharding a 1,000-row table into 64 partitions spends more time spawning/joining tasks than computing numbers. Use `dataThreadCount()` (typically 4-8 shards) for large tables."
+                },
+                bullets: [
+                    "Keep `mapPartitions(part => ...)` closures pure and free of shared mutable state.",
+                    "Note that core `DataFrame` kernels (`readCsv`, `readUpdf`, `sortByMulti`, `groupBy`, `join`) are **already multi-threaded internally** — use `PartitionedFrame` when you want explicit Dask-style sharded pipelines or custom `mapPartitions`."
+                ]
+            }
+        ]
+    }
+]

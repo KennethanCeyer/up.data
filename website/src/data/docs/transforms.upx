@@ -1,0 +1,1006 @@
+// Transforms & Analytics chapters (5-10): Selecting & Filtering, Sorting & Ranking,
+// Rolling & over() Windows, Normalization & Binning, GroupBy Aggregations, and Reshaping.
+
+export const TRANSFORMS_CHAPTERS = [
+    {
+        slug: "selecting-filtering",
+        group: "Transforms & Analytics",
+        title: "Selecting, Filtering & Expressions",
+        subtitle: "Typed column predicates, declarative df.query/df.eval, and native upquery",
+        description: "Combine zero-overhead typed predicates, Pandas-style `df.query`/`df.eval` expression strings, and `up`'s native `upquery` seamlessly in a single DataFrame chain.",
+        liveRunner: "selecting-filtering",
+        related: ["quick-start", "sorting-ranking", "lazy-planner", "migration-guide"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Three Composable Filtering Layers",
+                body: "`up.data` gives you three complementary ways to filter and transform rows, all producing the exact same `DataFrame` type so you can freely mix them inside a single method chain.",
+                bullets: [
+                    "**Typed predicates** (`filterGt`, `filterBetween`, `filterEqStr`, `filterContains`, `filterIsIn`) — fastest path with zero expression parsing overhead and direct pushdown into `LazyFrame` scans.",
+                    "**Declarative string expressions** (`df.query(...)`, `df.assignExpr(...)`, `df.eval(...)`) — Pandas-style readability with vectorized execution across boolean logic, `in`, `between`, `isnull`, and math functions.",
+                    "**Native `upquery`** (`from r in df.rows()` or inline `df.queryRows(rows => ...)`) — full compile-time type-checked `up` query syntax for arbitrary business logic."
+                ]
+            },
+            {
+                id: "query-and-eval",
+                heading: "Declarative df.query() & Multi-Column df.eval()",
+                body: "`df.query(...)` parses compound boolean predicates (`and`/`&&`, `or`/`||`, `not`/`!`, `in`, `between`, `contains`, `startswith`, `isnull`) and gathers matching rows in one vectorized pass. `df.eval(...)` evaluates semicolon-separated column assignments including `round`, `abs`, `sqrt`, `clip`, `coalesce`, and `if(cond, a, b)`.",
+                codeTitle: "query_and_eval.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """region,quarter,revenue,cost,units
+west,Q1,120.5,72.0,12
+east,Q1,98.0,64.0,10
+west,Q2,164.0,91.0,16
+east,Q2,142.5,82.0,14
+north,Q1,84.0,58.0,9
+north,Q2,115.0,70.0,11
+"""
+    result = parseCsv(csv)
+        .query("revenue between 95 and 170 and region in ('west', 'east')")
+        .eval("margin = revenue - cost; pct = round(margin / revenue * 100, 1); tier = if(margin >= 60, 1, 0)")
+        .select(["region", "quarter", "revenue", "margin", "pct", "tier"])
+        .sortDesc("margin")
+
+    print(result.toTable(10, false))
+}`,
+                output: `┌────────┬─────────┬─────────┬────────┬──────┬──────┐
+│ region │ quarter │ revenue │ margin │  pct │ tier │
+│ str    │ str     │     f64 │    f64 │  f64 │  f64 │
+├────────┼─────────┼─────────┼────────┼──────┼──────┤
+│ west   │ Q2      │     164 │     73 │ 44.5 │    1 │
+│ east   │ Q2      │   142.5 │   60.5 │ 42.5 │    1 │
+│ west   │ Q1      │   120.5 │   48.5 │ 40.2 │    0 │
+│ east   │ Q1      │      98 │     34 │ 34.7 │    0 │
+└────────┴─────────┴─────────┴────────┴──────┴──────┘
+shape: (4, 6) (4 rows x 6 cols)`
+            },
+            {
+                id: "typed-predicates",
+                heading: "Typed Predicates, Projection & pipe()",
+                body: "For hot production paths or reusable transformation helpers, compose typed methods (`filterBetween`, `filterContains`, `exclude`, `renameCols`) and pass reusable closures through `.pipe(...)`.",
+                codeTitle: "typed_predicates.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """sku,region,revenue,cost
+pro-100,west,140.0,80.0
+std-200,east,85.0,50.0
+pro-300,west,195.0,110.0
+pro-400,north,125.0,75.0
+"""
+    clean = parseCsv(csv)
+        .filterStartsWith("sku", "pro-")
+        .filterBetween("revenue", 120.0, 200.0)
+        .assignExpr("margin", "revenue - cost")
+        .renameCols({"revenue": "gross_rev"})
+        .exclude(["cost"])
+        .sortDesc("margin")
+
+    print(clean.toTable(10, false))
+}`,
+                output: `┌─────────┬────────┬───────────┬────────┐
+│ sku     │ region │ gross_rev │ margin │
+│ str     │ str    │       f64 │    f64 │
+├─────────┼────────┼───────────┼────────┤
+│ pro-300 │ west   │       195 │     85 │
+│ pro-100 │ west   │       140 │     60 │
+│ pro-400 │ north  │       125 │     50 │
+└─────────┴────────┴───────────┴────────┘
+shape: (3, 4) (3 rows x 4 cols)`
+            },
+            {
+                id: "inline-upquery",
+                heading: "Inline Native upquery via .queryRows()",
+                body: "Drop directly into `up`'s built-in `upquery` syntax mid-chain using `.queryRows(rows => ...)` without breaking fluent composition.",
+                codeTitle: "hybrid_upquery_filter.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """region,quarter,revenue,cost
+west,Q1,120.5,72.0
+east,Q1,98.0,64.0
+west,Q2,164.0,91.0
+east,Q2,142.5,82.0
+"""
+    out = parseCsv(csv)
+        .assignExpr("margin", "revenue - cost")
+        .queryRows(rows =>
+            from r in rows
+            where r.f("margin") > 45.0 && r.s("quarter") == "Q2"
+            orderby r.f("margin") desc
+            select r
+        )
+        .select(["region", "quarter", "revenue", "margin"])
+
+    print(out.toTable(10, false))
+}`,
+                output: `┌────────┬─────────┬─────────┬────────┐
+│ region │ quarter │ revenue │ margin │
+│ str    │ str     │     f64 │    f64 │
+├────────┼─────────┼─────────┼────────┤
+│ west   │ Q2      │     164 │     73 │
+│ east   │ Q2      │   142.5 │   60.5 │
+└────────┴─────────┴─────────┴────────┘
+shape: (2, 4) (2 rows x 4 cols)`
+            },
+            {
+                id: "expr-reference",
+                heading: "Supported df.query() & df.eval() Operators",
+                table: {
+                    caption: "Operators and functions supported in up.data declarative query and eval expressions",
+                    headers: ["Category", "Syntax / Functions", "Example"],
+                    rows: [
+                        ["Boolean Logic", "and, &&, or, ||, not, !", "revenue > 100 and not (region == 'north')"],
+                        ["Comparisons", "==, !=, <, <=, >, >=", "margin >= 40.0 and units != 0"],
+                        ["Set & Range", "in (...), not in (...), between a and b", "region in ('west', 'east') and revenue between 90 and 180"],
+                        ["String & Null", "contains, startswith, endswith, isnull, notnull", "startswith(sku, 'pro-') and notnull(revenue)"],
+                        ["Math & Branch", "abs, sqrt, log, exp, floor, ceil, round, min, max, clip, coalesce, if", "pct = round(if(revenue > 0, margin / revenue * 100, 0), 1)"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Filtering Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Quote string literals with single quotes inside double-quoted query strings",
+                    body: "Write `df.query(\"region == 'west'\")` rather than unquoted identifiers, otherwise `west` is resolved as a column name."
+                },
+                bullets: [
+                    "For 500K+ row scans, prefer vectorized `filterGt`/`query` over row-by-row `.queryRows(...)` unless you specifically need custom `up` functions.",
+                    "In `LazyFrame`, typed predicates (`filterGt`, `filterEqStr`, `filterBetween`) push all the way down into streaming CSV/Parquet scans."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "sorting-ranking",
+        group: "Transforms & Analytics",
+        title: "Sorting, Deduplication & Ranking",
+        subtitle: "O(N) IEEE-754 LSD radix sort, parallel multi-key sort, distinct, and rank",
+        description: "Sort millions of rows with linear-time radix and counting sorts, deduplicate composite keys, extract top-K rows, and compute dense or percentile ranks.",
+        liveRunner: "sorting-ranking",
+        related: ["selecting-filtering", "rolling-windows", "groupby", "asof-joins"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "O(N) Radix Sort & Single-Spawn Parallel Gather",
+                body: "Comparison sorts (`O(N log N)`) suffer heavy branch mispredictions on numeric data. `up.data` instead flips the IEEE-754 sign/exponent bits into order-preserving unsigned 64-bit keys and runs an **8-bit LSD radix sort** with automatic constant-byte skipping, achieving **13.0 ms** for a 500K-row multi-key sort on GCP `n2-standard-8` (3.4x faster than Polars, 5.2x faster than Pandas).",
+                paragraphs: [
+                    "For multi-key `sortByMulti([dictStrCol, floatCol], [true, false])`, `up.data` partitions rows into dictionary buckets and radix-sorts each bucket concurrently across cores, followed by a single-spawn parallel gather (`takePtr`) across all columns."
+                ]
+            },
+            {
+                id: "multikey-sort",
+                heading: "Single-Key, Multi-Key Sort & Top-K Extraction",
+                body: "Use `sortAsc`/`sortDesc` for single columns, `sortByMulti(cols, ascendingList)` for mixed ascending/descending composite keys, and `nlargest`/`nsmallest` for quick leaderboards.",
+                codeTitle: "multikey_sort.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """region,quarter,revenue
+west,Q1,120.5
+east,Q1,98.0
+west,Q2,164.0
+east,Q2,142.5
+north,Q1,84.0
+north,Q2,115.0
+"""
+    df = parseCsv(csv)
+
+    # Region ascending, revenue descending within each region
+    ordered = df.sortByMulti(["region", "revenue"], [true, false])
+    print("Multi-key sorted:")
+    print(ordered.toTable(10, false))
+
+    print("Top 3 by revenue:")
+    print(df.nlargest(3, "revenue").toTable(5, false))
+}`,
+                output: `Multi-key sorted:
+┌────────┬─────────┬─────────┐
+│ region │ quarter │ revenue │
+│ str    │ str     │     f64 │
+├────────┼─────────┼─────────┤
+│ east   │ Q2      │   142.5 │
+│ east   │ Q1      │      98 │
+│ north  │ Q2      │     115 │
+│ north  │ Q1      │      84 │
+│ west   │ Q2      │     164 │
+│ west   │ Q1      │   120.5 │
+└────────┴─────────┴─────────┘
+shape: (6, 3) (6 rows x 3 cols)
+
+Top 3 by revenue:
+┌────────┬─────────┬─────────┐
+│ region │ quarter │ revenue │
+│ str    │ str     │     f64 │
+├────────┼─────────┼─────────┤
+│ west   │ Q2      │     164 │
+│ east   │ Q2      │   142.5 │
+│ west   │ Q1      │   120.5 │
+└────────┴─────────┴─────────┘
+shape: (3, 3) (3 rows x 3 cols)`
+            },
+            {
+                id: "deduplication",
+                heading: "Deduplication & Frequency Tables",
+                body: "Inspect duplicate masks with `duplicated(subset)`, remove duplicate rows by key subset (`dropDuplicates`) or across all columns (`distinct`), and compute sorted value frequencies with `valueCounts`.",
+                codeTitle: "deduplication.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """user_id,plan,spend
+101,pro,49.0
+102,free,0.0
+101,pro,49.0
+101,enterprise,199.0
+103,pro,49.0
+"""
+    df = parseCsv(csv)
+    dups = df.duplicated(["user_id"])
+    dupCount = 0
+    for i in range(len(dups)) { if dups[i] { dupCount += 1 } }
+    print("Duplicate user_id rows:", dupCount, "of", df.nrows())
+    print("Exact distinct rows:", df.distinct().nrows())
+    print("First row per user_id:")
+    print(df.dropDuplicates(["user_id"]).toTable(10, false))
+    print("Plan value counts:")
+    print(df.valueCounts("plan").toTable(10, false))
+}`,
+                output: `Duplicate user_id rows: 2 of 5
+Exact distinct rows: 4
+First row per user_id:
+┌─────────┬──────┬───────┐
+│ user_id │ plan │ spend │
+│     i64 │ str  │   f64 │
+├─────────┼──────┼───────┤
+│     101 │ pro  │    49 │
+│     102 │ free │     0 │
+│     103 │ pro  │    49 │
+└─────────┴──────┴───────┘
+shape: (3, 3) (3 rows x 3 cols)
+
+Plan value counts:
+┌────────────┬───────┬────────────┐
+│ plan       │ count │ proportion │
+│ str        │   i64 │        f64 │
+├────────────┼───────┼────────────┤
+│ pro        │     3 │        0.6 │
+│ free       │     1 │        0.2 │
+│ enterprise │     1 │        0.2 │
+└────────────┴───────┴────────────┘
+shape: (3, 3) (3 rows x 3 cols)`
+            },
+            {
+                id: "ranking",
+                heading: "Ranking, Dense Rank & Percentile Rank",
+                body: "Compute global ranks via `df.rankCol`, `Series.pctRank()`, or SQL-style partitioned competition ranks (`rowNumber`, `rank`, `denseRank`) with `df.over(...)`.",
+                codeTitle: "ranking_ops.up",
+                codeLang: "up",
+                code: `import { dfFromSeries, seriesFloat, seriesStr } from up.data
+
+func main() {
+    df = dfFromSeries([
+        seriesStr("team", ["alpha", "alpha", "alpha", "beta", "beta"]),
+        seriesStr("player", ["p1", "p2", "p3", "p4", "p5"]),
+        seriesFloat("score", [95.0, 95.0, 80.0, 90.0, 75.0])
+    ])
+
+    ranked = df
+        .withCol(df.col("score").pctRank(true).rename("pct_rank"))
+        .over(["team"], ["score"], [false]).rank("team_rank")
+        .over(["team"], ["score"], [false]).denseRank("team_dense_rank")
+
+    print(ranked.toTable(10, false))
+}`,
+                output: `┌───────┬────────┬───────┬──────────┬───────────┬─────────────────┐
+│ team  │ player │ score │ pct_rank │ team_rank │ team_dense_rank │
+│ str   │ str    │   f64 │      f64 │       i64 │             i64 │
+├───────┼────────┼───────┼──────────┼───────────┼─────────────────┤
+│ alpha │ p1     │    95 │      0.8 │         1 │               1 │
+│ alpha │ p2     │    95 │      0.8 │         1 │               1 │
+│ alpha │ p3     │    80 │      0.4 │         3 │               2 │
+│ beta  │ p4     │    90 │      0.6 │         1 │               1 │
+│ beta  │ p5     │    75 │      0.2 │         2 │               2 │
+└───────┴────────┴───────┴──────────┴───────────┴─────────────────┘
+shape: (5, 6) (5 rows x 6 cols)`
+            },
+            {
+                id: "complexity-table",
+                heading: "Sorting & Ranking Comparison vs Pandas & Polars",
+                table: {
+                    caption: "Sorting and deduplication APIs across up.data, Pandas, and Polars",
+                    headers: ["Operation", "up.data", "Pandas", "Polars"],
+                    rows: [
+                        ["Single-key Sort", "df.sortAsc(c) / df.sortDesc(c)", "df.sort_values(c)", "df.sort(c)"],
+                        ["Multi-key Sort", "df.sortByMulti([c1,c2], [true,false])", "df.sort_values([c1,c2], ascending=...)", "df.sort([c1,c2], descending=...)"],
+                        ["Top-K Rows", "df.nlargest(k, c) / df.nsmallest(k, c)", "df.nlargest(k, c)", "df.top_k(k, by=c)"],
+                        ["Drop Duplicates", "df.dropDuplicates(subset) / df.distinct()", "df.drop_duplicates(subset=...)", "df.unique(subset=...)"],
+                        ["Percentile Rank", "s.pctRank()", "s.rank(pct=True)", "pl.col(c).rank() / pl.len()"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Sorting Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Filter before sorting to minimize gather bandwidth",
+                    body: "Sorting permutes every column in the frame. Filtering down from 500K rows to 20K rows before calling `sortByMulti` makes the sort and gather 25x cheaper — or use `LazyFrame` so predicate pushdown does it automatically."
+                },
+                bullets: [
+                    "`sortByMulti(cols, ascendingList)` requires `len(cols) == len(ascendingList)`.",
+                    "Null values sort deterministically to the end of sorted output so top-K leaderboards never place `null` at rank #1."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "rolling-windows",
+        group: "Transforms & Analytics",
+        title: "Rolling, Expanding, EWMA & over() Windows",
+        subtitle: "O(N) sliding windows, monotonic deques, EWMA, and SQL-style partitioned over()",
+        description: "Compute O(N) rolling sums, means, standard deviations, min/max, quantiles, expanding metrics, EWMA, and partitioned `over()` window functions (`rowNumber`, `lag`, `lead`, `cumSum`).",
+        liveRunner: "rolling-windows",
+        related: ["null-imputation", "sorting-ranking", "groupby", "asof-joins"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Linear-Time Sliding Kernels & Partitioned Windows",
+                body: "Naive rolling windows recompute each window from scratch in `O(N * W)` time. `up.data` uses dedicated **O(N)** algorithms regardless of window size `W`: parallel prefix sums for `rollingSum`/`rollingMean`, monotonic deques for `rollingMin`/`rollingMax`, and incremental sliding variance for `rollingStd` (running a 20-step rolling mean + sum on 500K rows in **2.00 ms** on GCP `n2-standard-8`).",
+                paragraphs: [
+                    "When your dataset contains multiple entities (e.g., multiple stocks, stores, or regions), use `df.over(partitionBy, orderBy, asc)` so windows are partitioned cleanly per group while preserving original row order — identical to SQL `OVER (PARTITION BY ... ORDER BY ...)` and Polars `.over(...)`."
+                ]
+            },
+            {
+                id: "rolling-ewm",
+                heading: "Rolling, Expanding & Exponentially Weighted Windows",
+                body: "Attach sliding metrics directly to a `DataFrame` (`rollingMeanCol`, `rollingSumCol`, `rollingStdCol`, `rollingQuantileCol`, `ewmMeanCol`) or call `Series` methods (`expandingMean`, `rollingMin`, `rollingMax`).",
+                codeTitle: "rolling_expanding_ewm.up",
+                codeLang: "up",
+                code: `import { dfFromSeries, seriesFloat, seriesInt } from up.data
+
+func main() {
+    vals = seriesFloat("price", [100.0, 104.0, 102.0, 110.0, 116.0, 112.0])
+    df = dfFromSeries([
+        seriesInt("day", [1, 2, 3, 4, 5, 6]),
+        vals
+    ])
+        .rollingMeanCol("price", 3, "ma3")
+        .rollingQuantileCol("price", 3, 0.5, "med3")
+        .ewmMeanCol("price", 0.5, "ewm50")
+        .withCol(vals.expandingMean().rename("exp_mean"))
+        .withCol(vals.rollingMax(3).rename("max3"))
+
+    print(df.toTable(10, false))
+}`,
+                output: `┌─────┬───────┬──────────┬──────┬───────┬──────────┬──────┐
+│ day │ price │      ma3 │ med3 │ ewm50 │ exp_mean │ max3 │
+│ i64 │   f64 │      f64 │  f64 │   f64 │      f64 │  f64 │
+├─────┼───────┼──────────┼──────┼───────┼──────────┼──────┤
+│   1 │   100 │     null │ null │   100 │      100 │ null │
+│   2 │   104 │     null │ null │   102 │      102 │ null │
+│   3 │   102 │      102 │  102 │   102 │      102 │  104 │
+│   4 │   110 │ 105.3333 │  104 │   106 │      104 │  110 │
+│   5 │   116 │ 109.3333 │  110 │   111 │    106.4 │  116 │
+│   6 │   112 │ 112.6667 │  112 │ 111.5 │ 107.3333 │  116 │
+└─────┴───────┴──────────┴──────┴───────┴──────────┴──────┘
+shape: (6, 7) (6 rows x 7 cols)`
+            },
+            {
+                id: "over-windows",
+                heading: "Partitioned SQL/Polars Window Functions with df.over()",
+                body: "`df.over(partitionBy, orderBy, ascendingList)` returns a `WindowSpec` supporting `rowNumber`, `rank`, `denseRank`, `lag`, `lead`, `cumSum`, `cumMin`, `cumMax`, `rollingMean`, `ewmMean`, and partition broadcasts (`sum`, `mean`, `count`).",
+                codeTitle: "over_window_functions.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """region,quarter,revenue
+west,Q1,120.0
+east,Q1,90.0
+west,Q2,150.0
+east,Q2,110.0
+west,Q3,180.0
+east,Q3,140.0
+"""
+    df = parseCsv(csv)
+    w = df
+        .over(["region"], ["quarter"], [true]).rowNumber("rn")
+        .over(["region"], ["quarter"], [true]).lag("revenue", 1, "prev_rev")
+        .over(["region"], ["quarter"], [true]).cumSum("revenue", "ytd_rev")
+        .over(["region"], ["quarter"], [true]).rollingMean("revenue", 2, "ma2")
+        .over(["region"], ["quarter"], [true]).mean("revenue", "region_avg")
+
+    print(w.toTable(10, false))
+}`,
+                output: `┌────────┬─────────┬─────────┬─────┬──────────┬─────────┬──────┬────────────┐
+│ region │ quarter │ revenue │  rn │ prev_rev │ ytd_rev │  ma2 │ region_avg │
+│ str    │ str     │     f64 │ i64 │      f64 │     f64 │  f64 │        f64 │
+├────────┼─────────┼─────────┼─────┼──────────┼─────────┼──────┼────────────┤
+│ west   │ Q1      │     120 │   1 │     null │     120 │ null │        150 │
+│ east   │ Q1      │      90 │   1 │     null │      90 │ null │   113.3333 │
+│ west   │ Q2      │     150 │   2 │      120 │     270 │  135 │        150 │
+│ east   │ Q2      │     110 │   2 │       90 │     200 │  100 │   113.3333 │
+│ west   │ Q3      │     180 │   3 │      150 │     450 │  165 │        150 │
+│ east   │ Q3      │     140 │   3 │      110 │     340 │  125 │   113.3333 │
+└────────┴─────────┴─────────┴─────┴──────────┴─────────┴──────┴────────────┘
+shape: (6, 8) (6 rows x 8 cols)`
+            },
+            {
+                id: "window-matrix",
+                heading: "Window Functions Comparison (up.data vs SQL vs Polars)",
+                table: {
+                    caption: "Window functions across up.data, SQL, and Polars",
+                    headers: ["Operation", "up.data", "SQL Window", "Polars"],
+                    rows: [
+                        ["Row Number", "df.over([g],[o],[true]).rowNumber(\"rn\")", "ROW_NUMBER() OVER (PARTITION BY g ORDER BY o)", "pl.int_range(1, pl.len()+1).over(g)"],
+                        ["Lag / Lead", "df.over([g],[o],[true]).lag(c, 1, \"prev\")", "LAG(c, 1) OVER (PARTITION BY g ORDER BY o)", "pl.col(c).shift(1).over(g)"],
+                        ["Cumulative Sum", "df.over([g],[o],[true]).cumSum(c, \"cs\")", "SUM(c) OVER (PARTITION BY g ORDER BY o)", "pl.col(c).cum_sum().over(g)"],
+                        ["Partition Rolling", "df.over([g],[o],[true]).rollingMean(c, 3, \"ma3\")", "AVG(c) OVER (... ROWS 2 PRECEDING)", "pl.col(c).rolling_mean(3).over(g)"],
+                        ["Partition Broadcast", "df.over([g],[o],[true]).mean(c, \"grp_avg\")", "AVG(c) OVER (PARTITION BY g)", "pl.col(c).mean().over(g)"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Window Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Never run unpartitioned rolling windows across multi-entity tables",
+                    body: "Calling `df.rollingMeanCol(\"price\", 3, \"ma3\")` on a table containing both AAPL and MSFT rows mixes the tail of AAPL into the first rows of MSFT. Always partition via `df.over([\"symbol\"], [\"ts\"], [true]).rollingMean(...)`."
+                },
+                bullets: [
+                    "The first `window - 1` rows of any rolling window emit `null` because fewer than `window` observations exist.",
+                    "`rollingStd` requires `window >= 2` to compute sample variance (`n - 1` denominator)."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "normalization-binning",
+        group: "Transforms & Analytics",
+        title: "Normalization & Binning (zscore, cut, qcut)",
+        subtitle: "Feature standardization, min-max scaling, clipping, equal-width and quantile bins",
+        description: "Preprocess numeric features natively with `zscore`, `minMaxScale`, `clipCol`, `cut`, `qcut`, `describe()`, and `corrMatrix()` without exporting to external ML libraries.",
+        liveRunner: "normalization-binning",
+        related: ["typed-series", "rolling-windows", "groupby", "terminal-rendering"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Native Feature Scaling & Discretization",
+                body: "Feature normalization and binning are single-pass vectorized loops over `f64` arrays: `zscore` centers values to mean 0 and unit standard deviation `(x - mean) / std`, `minMaxScale` maps `[min, max]` into `[0, 1]`, `clipCol` caps extreme outliers, `cut` bins by fixed numeric boundaries, and `qcut` bins into equal-frequency quantile buckets.",
+                paragraphs: [
+                    "All scaling functions preserve null bitmaps automatically and guard against zero-variance division (`std == 0` safely returns `0.0` rather than `NaN`)."
+                ]
+            },
+            {
+                id: "scaling-clipping",
+                heading: "Z-Score, Min-Max Scaling & Winsorized Clipping",
+                body: "Combine `zscoreCol`, `Series.minMaxScale()`, `clipCol`, `skew()`, and `kurtosis()` to standardize skewed distributions cleanly.",
+                codeTitle: "scaling_and_clip.up",
+                codeLang: "up",
+                code: `import { dataFormatFloat, dfFromSeries, seriesFloat, seriesStr } from up.data
+
+func main() {
+    lat = seriesFloat("latency_ms", [12.0, 15.0, 18.0, 22.0, 25.0, 180.0])
+    df = dfFromSeries([
+        seriesStr("endpoint", ["/a", "/b", "/c", "/d", "/e", "/f"]),
+        lat
+    ])
+        .zscoreCol("latency_ms", "z_score")
+        .withCol(lat.minMaxScale().rename("minmax_01"))
+        .clipCol("latency_ms", 10.0, 50.0)
+
+    print("Skewness:", dataFormatFloat(lat.skew(), 3), "Kurtosis:", dataFormatFloat(lat.kurtosis(), 3))
+    print(df.toTable(10, false))
+}`,
+                output: `Skewness: 2.422 Kurtosis: 5.895
+┌──────────┬────────────┬─────────┬───────────┐
+│ endpoint │ latency_ms │ z_score │ minmax_01 │
+│ str      │        f64 │     f64 │       f64 │
+├──────────┼────────────┼─────────┼───────────┤
+│ /a       │         12 │  -0.504 │         0 │
+│ /b       │         15 │ -0.4586 │    0.0179 │
+│ /c       │         18 │ -0.4133 │    0.0357 │
+│ /d       │         22 │ -0.3528 │    0.0595 │
+│ /e       │         25 │ -0.3074 │    0.0774 │
+│ /f       │         50 │  2.0361 │         1 │
+└──────────┴────────────┴─────────┴───────────┘
+shape: (6, 4) (6 rows x 4 cols)`
+            },
+            {
+                id: "cut-qcut",
+                heading: "Equal-Width cut() & Quantile qcut() Binning",
+                body: "Discretize continuous scores into readable tier labels using explicit bin edges (`Series.cut(edges, labels)`) or automatic equal-frequency quantiles (`Series.qcut(q, labels)`).",
+                codeTitle: "cut_and_qcut.up",
+                codeLang: "up",
+                code: `import { dfFromSeries, seriesFloat, seriesStr } from up.data
+
+func main() {
+    scores = seriesFloat("score", [42.0, 58.0, 67.0, 74.0, 81.0, 88.0, 93.0, 97.0])
+    bands = scores.cut([0.0, 60.0, 80.0, 100.0], ["low", "mid", "high"]).rename("fixed_band")
+    quartiles = scores.qcut(4, ["Q1", "Q2", "Q3", "Q4"]).rename("quartile")
+
+    df = dfFromSeries([
+        seriesStr("student", ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"]),
+        scores,
+        bands,
+        quartiles
+    ])
+    print(df.toTable(10, false))
+    print("Fixed band distribution:")
+    print(df.valueCounts("fixed_band").toTable(10, false))
+}`,
+                output: `┌─────────┬───────┬────────────┬──────────┐
+│ student │ score │ fixed_band │ quartile │
+│ str     │   f64 │ str        │ str      │
+├─────────┼───────┼────────────┼──────────┤
+│ s1      │    42 │ low        │ Q1       │
+│ s2      │    58 │ low        │ Q1       │
+│ s3      │    67 │ mid        │ Q2       │
+│ s4      │    74 │ mid        │ Q2       │
+│ s5      │    81 │ high       │ Q3       │
+│ s6      │    88 │ high       │ Q3       │
+│ s7      │    93 │ high       │ Q4       │
+│ s8      │    97 │ high       │ Q4       │
+└─────────┴───────┴────────────┴──────────┘
+shape: (8, 4) (8 rows x 4 cols)
+
+Fixed band distribution:
+┌────────────┬───────┬────────────┐
+│ fixed_band │ count │ proportion │
+│ str        │   i64 │        f64 │
+├────────────┼───────┼────────────┤
+│ high       │     4 │        0.5 │
+│ low        │     2 │       0.25 │
+│ mid        │     2 │       0.25 │
+└────────────┴───────┴────────────┘
+shape: (3, 3) (3 rows x 3 cols)`
+            },
+            {
+                id: "describe-corr",
+                heading: "Statistical Profiling: describe() & corrMatrix()",
+                body: "Inspect full column summary statistics (`count`, `mean`, `std`, `min`, `p25`, `p50`, `p75`, `max`) with `df.describe()` and pairwise Pearson correlations with `df.corrMatrix()`.",
+                codeTitle: "describe_and_corr.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """revenue,cost,units
+120.5,72.0,12
+98.0,64.0,10
+164.0,91.0,16
+142.5,82.0,14
+84.0,58.0,9
+115.0,70.0,11
+"""
+    df = parseCsv(csv)
+    print(df.describe().toTable(10, false))
+    print(df.corrMatrix().toTable(10, false))
+}`,
+                output: `┌───────┬──────────┬─────────┬────────┐
+│ stat  │  revenue │    cost │  units │
+│ str   │      f64 │     f64 │    f64 │
+├───────┼──────────┼─────────┼────────┤
+│ count │        6 │       6 │      6 │
+│ mean  │ 120.6667 │ 72.8333 │     12 │
+│ std   │   29.137 │ 12.0069 │ 2.6077 │
+│ min   │       84 │      58 │      9 │
+│ 25%   │   102.25 │    65.5 │  10.25 │
+│ 50%   │   117.75 │      71 │   11.5 │
+│ 75%   │      137 │    79.5 │   13.5 │
+│ max   │      164 │      91 │     16 │
+└───────┴──────────┴─────────┴────────┘
+shape: (8, 4) (8 rows x 4 cols)
+
+┌─────────┬─────────┬────────┬────────┐
+│ column  │ revenue │   cost │  units │
+│ str     │     f64 │    f64 │    f64 │
+├─────────┼─────────┼────────┼────────┤
+│ revenue │       1 │ 0.9991 │  0.995 │
+│ cost    │  0.9991 │      1 │ 0.9965 │
+│ units   │   0.995 │ 0.9965 │      1 │
+└─────────┴─────────┴────────┴────────┘
+shape: (3, 4) (3 rows x 4 cols)`
+            },
+            {
+                id: "scaling-table",
+                heading: "Normalization & Binning API Comparison",
+                table: {
+                    caption: "Scaling, binning, and profiling APIs across up.data, Pandas, and Polars",
+                    headers: ["Operation", "up.data", "Pandas", "Polars"],
+                    rows: [
+                        ["Z-Score", "df.zscoreCol(col, out) / s.zscore()", "(s - s.mean()) / s.std()", "(pl.col(c) - pl.col(c).mean()) / pl.col(c).std()"],
+                        ["Min-Max [0,1]", "s.minMaxScale()", "(s - s.min()) / (s.max() - s.min())", "(pl.col(c)-min)/(max-min)"],
+                        ["Clip Bounds", "df.clipCol(col, lo, hi) / s.clip(lo, hi)", "s.clip(lo, hi)", "pl.col(c).clip(lo, hi)"],
+                        ["Fixed Bins", "s.cut(edges, labels)", "pd.cut(s, bins, labels=...)", "s.cut(breaks, labels=...)"],
+                        ["Quantile Bins", "s.qcut(q, labels)", "pd.qcut(s, q, labels=...)", "s.qcut(q, labels=...)"],
+                        ["Profile / Corr", "df.describe() / df.corrMatrix()", "df.describe() / df.corr()", "df.describe() / df.corr()"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Scaling & Binning Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Pass N + 1 strictly ascending edges for N labels in cut()",
+                    body: "`Series.cut(edges, labels)` requires `len(edges) == len(labels) + 1`. Values outside `[edges[0], edges[last]]` map to `null`."
+                },
+                bullets: [
+                    "Clip extreme outliers *before* `minMaxScale()`, otherwise a single 1000x outlier compresses 99% of normal points near `0.0`.",
+                    "`df.corrMatrix()` only evaluates numeric (`f64`/`i64`) columns and ignores string columns automatically."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "groupby",
+        group: "Transforms & Analytics",
+        title: "GroupBy Aggregations",
+        subtitle: "Single/multi-key grouping, aggMulti, Chan parallel variance, transform, and resample",
+        description: "Aggregate tables with dictionary-accelerated parallel `GroupBy`, multi-column `aggMulti`, group-level broadcasts (`transformMean`/`transformSum`), and time-bucket `groupByDynamic`/`resample`.",
+        liveRunner: "groupby",
+        related: ["reshaping", "rolling-windows", "parallel-execution", "lazy-planner"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Direct-Array Dict GroupBy & Chan's Parallel Variance",
+                body: "When grouping on a dictionary-encoded string column (`region`, `country`, `category`), `up.data` completely bypasses hash-table lookups: each CPU thread writes into a tiny thread-local flat array indexed directly by the 1-byte dictionary code (`acc[dictCode]`), then merges counts, sums, min/max, and exact variance across threads using **Chan's parallel variance merge formula**.",
+                paragraphs: [
+                    "On GCP `n2-standard-8` (500K rows, Filter + GroupBy with 6 aggregations), this architecture finishes in **4.00 ms** — 1.6x faster than DuckDB, 2.9x faster than Polars, and 6.2x faster than Pandas."
+                ]
+            },
+            {
+                id: "single-aggmulti",
+                heading: "Single-Key GroupBy, aggMulti() & summary()",
+                body: "Use `.summary(col)` for instant 6-metric reports (`count`, `sum`, `mean`, `min`, `max`, `std`), `.agg(col, metrics)` for selected metrics, or `.aggMulti([[col, metric, alias], ...])` to aggregate multiple columns simultaneously with custom output names.",
+                codeTitle: "single_and_aggmulti.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """region,quarter,revenue,cost,units
+west,Q1,120.5,72.0,12
+east,Q1,98.0,64.0,10
+west,Q2,164.0,91.0,16
+east,Q2,142.5,82.0,14
+north,Q1,84.0,58.0,9
+north,Q2,115.0,70.0,11
+"""
+    df = parseCsv(csv)
+
+    report = df
+        .groupBy("region")
+        .aggMulti([
+            ["revenue", "count", "orders"],
+            ["revenue", "sum", "total_rev"],
+            ["revenue", "mean", "avg_rev"],
+            ["units", "sum", "total_units"]
+        ])
+        .sortDesc("total_rev")
+
+    print(report.toTable(10, false))
+    print("Full 6-metric summary on revenue:")
+    print(df.groupBy("region").summary("revenue").sortDesc("sum").toTable(10, false))
+}`,
+                output: `┌────────┬────────┬───────────┬─────────┬─────────────┐
+│ region │ orders │ total_rev │ avg_rev │ total_units │
+│ str    │    i64 │       f64 │     f64 │         f64 │
+├────────┼────────┼───────────┼─────────┼─────────────┤
+│ west   │      2 │     284.5 │  142.25 │          28 │
+│ east   │      2 │     240.5 │  120.25 │          24 │
+│ north  │      2 │       199 │    99.5 │          20 │
+└────────┴────────┴───────────┴─────────┴─────────────┘
+shape: (3, 5) (3 rows x 5 cols)
+
+Full 6-metric summary on revenue:
+┌────────┬───────┬───────┬────────┬───────┬────────┬───────┬─────────┐
+│ region │ count │   sum │   mean │   min │ median │   max │     std │
+│ str    │   i64 │   f64 │    f64 │   f64 │    f64 │   f64 │     f64 │
+├────────┼───────┼───────┼────────┼───────┼────────┼───────┼─────────┤
+│ west   │     2 │ 284.5 │ 142.25 │ 120.5 │ 142.25 │   164 │ 30.7591 │
+│ east   │     2 │ 240.5 │ 120.25 │    98 │ 120.25 │ 142.5 │ 31.4663 │
+│ north  │     2 │   199 │   99.5 │    84 │   99.5 │   115 │ 21.9203 │
+└────────┴───────┴───────┴────────┴───────┴────────┴───────┴─────────┘
+shape: (3, 8) (3 rows x 8 cols)`
+            },
+            {
+                id: "multikey-transform",
+                heading: "Multi-Key GroupBy & transformMean() Broadcasts",
+                body: "Group across composite keys with `df.groupByMulti([\"region\", \"quarter\"])`, or broadcast group averages/totals back onto every original row via `transformMean` / `transformSum` (ideal for computing share-of-region or deviation-from-group-mean).",
+                codeTitle: "multikey_and_transform.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """region,quarter,revenue
+west,Q1,120.0
+west,Q1,80.0
+west,Q2,160.0
+east,Q1,90.0
+east,Q2,130.0
+"""
+    df = parseCsv(csv)
+
+    byRq = df.groupByMulti(["region", "quarter"]).sum("revenue").sortAsc("region|quarter")
+    print("Multi-key sum:")
+    print(byRq.toTable(10, false))
+
+    withShare = df
+        .groupBy("region").transformSum("revenue", "region_total")
+        .eval("share_pct = round(revenue / region_total * 100, 1)")
+    print("Broadcast share of region:")
+    print(withShare.toTable(10, false))
+}`,
+                output: `Multi-key sum:
+┌────────────────┬─────────┐
+│ region|quarter │ revenue │
+│ str            │     f64 │
+├────────────────┼─────────┤
+│ east|Q1        │      90 │
+│ east|Q2        │     130 │
+│ west|Q1        │     200 │
+│ west|Q2        │     160 │
+└────────────────┴─────────┘
+shape: (4, 2) (4 rows x 2 cols)
+
+Broadcast share of region:
+┌────────┬─────────┬─────────┬──────────────┬───────────┐
+│ region │ quarter │ revenue │ region_total │ share_pct │
+│ str    │ str     │     f64 │          f64 │       f64 │
+├────────┼─────────┼─────────┼──────────────┼───────────┤
+│ west   │ Q1      │     120 │          360 │      33.3 │
+│ west   │ Q1      │      80 │          360 │      22.2 │
+│ west   │ Q2      │     160 │          360 │      44.4 │
+│ east   │ Q1      │      90 │          220 │      40.9 │
+│ east   │ Q2      │     130 │          220 │      59.1 │
+└────────┴─────────┴─────────┴──────────────┴───────────┘
+shape: (5, 5) (5 rows x 5 cols)`
+            },
+            {
+                id: "dynamic-resample",
+                heading: "Time-Bucket Aggregation: groupByDynamic() & resample()",
+                body: "Aggregate native `DTYPE_TIMESTAMP` or `DTYPE_DATE` series into fixed duration buckets (`\"1h\"`, `\"1d\"`, `\"1w\"`) with `groupByDynamic` and `resample`.",
+                codeTitle: "dynamic_resample.up",
+                codeLang: "up",
+                code: `import { dfFromSeries, seriesFloat, seriesTimestampFromIso } from up.data
+
+func main() {
+    df = dfFromSeries([
+        seriesTimestampFromIso("ts", [
+            "2026-01-01T09:10:00Z",
+            "2026-01-01T09:45:00Z",
+            "2026-01-01T10:05:00Z",
+            "2026-01-01T10:50:00Z",
+            "2026-01-01T11:15:00Z"
+        ]),
+        seriesFloat("sales", [40.0, 60.0, 85.0, 35.0, 120.0])
+    ])
+
+    hourly = df.groupByDynamic("ts", "1h", "sales", ["count", "sum", "mean"])
+    print(hourly.toTable(10, false))
+}`,
+                output: `┌──────────────────────┬───────┬─────┬──────┐
+│ ts                   │ count │ sum │ mean │
+│ timestamp            │   i64 │ f64 │  f64 │
+├──────────────────────┼───────┼─────┼──────┤
+│ 2026-01-01T09:00:00Z │     2 │ 100 │   50 │
+│ 2026-01-01T10:00:00Z │     2 │ 120 │   60 │
+│ 2026-01-01T11:00:00Z │     1 │ 120 │  120 │
+└──────────────────────┴───────┴─────┴──────┘
+shape: (3, 4) (3 rows x 4 cols)`
+            },
+            {
+                id: "groupby-table",
+                heading: "GroupBy Methods Comparison (up.data vs Pandas vs Polars)",
+                table: {
+                    caption: "GroupBy aggregation methods across up.data, Pandas, and Polars",
+                    headers: ["Operation", "up.data", "Pandas", "Polars"],
+                    rows: [
+                        ["Multi-metric Agg", "df.groupBy(k).aggMulti([[col,fn,alias],...])", "df.groupby(k).agg(alias=(col, fn))", "df.group_by(k).agg(pl.col(col).fn().alias(a))"],
+                        ["6-Metric Summary", "df.groupBy(k).summary(v)", "df.groupby(k)[v].agg(['count','sum',...])", "df.group_by(k).agg([...])"],
+                        ["Multi-key Group", "df.groupByMulti([k1, k2]).sum(v)", "df.groupby([k1, k2])[v].sum()", "df.group_by([k1, k2]).agg(pl.col(v).sum())"],
+                        ["Group Transform", "df.groupBy(k).transformMean(v, out)", "df.groupby(k)[v].transform('mean')", "pl.col(v).mean().over(k)"],
+                        ["Time Bucket", "df.groupByDynamic(ts, '1h', v, [...])", "df.resample('1h', on=ts)[v].agg(...)", "df.group_by_dynamic(ts, every='1h').agg(...)"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "GroupBy Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Filter before GroupBy to shrink hash tables",
+                    body: "Running `df.query(...).groupBy(...)` instead of grouping first and filtering later cuts memory allocation and skips computing statistics for discarded groups."
+                },
+                bullets: [
+                    "Sample standard deviation (`std`) on a group with only 1 valid observation returns `0.0` (cannot divide by `n - 1 = 0`).",
+                    "Use `df.groupBy(k).getGroup(\"west\")` or `df.groupBy(k).keys()` when you need to inspect individual partitions interactively."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "reshaping",
+        group: "Transforms & Analytics",
+        title: "Reshaping (pivot, melt, crosstab, explode)",
+        subtitle: "Wide-to-long unpivoting, pivot tables, contingency matrices, and delimited explode",
+        description: "Transform tables seamlessly between tidy long format and wide cross-tabulated reporting matrices with `pivot`, `pivotTable`, `melt`/`unpivot`, `crosstab`, `explode`, and `concat`.",
+        liveRunner: "reshaping",
+        related: ["groupby", "relational-joins", "selecting-filtering", "terminal-rendering"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Tidy Long Format vs Wide Reporting Format",
+                body: "Analytics pipelines (`groupBy`, `over()`, `join`) work cleanest on **tidy long tables** where each observation is one row. Dashboards, spreadsheets, and heatmaps prefer **wide matrices** where categories become columns.",
+                paragraphs: [
+                    "`pivot` / `pivotTable` and `crosstab` convert long -> wide; `melt` / `unpivot` converts wide -> long; `explode` splits delimited multi-value cells into one row per item."
+                ]
+            },
+            {
+                id: "pivot-crosstab",
+                heading: "Pivot Tables & Contingency Crosstabs",
+                body: "Use `pivotTable(index, columns, values, agg)` whenever duplicate `(index, column)` combinations may occur (`\"sum\"`, `\"mean\"`, `\"count\"`, `\"min\"`, `\"max\"`), and `crosstab(rowCol, colCol)` for frequency counts.",
+                codeTitle: "pivot_and_crosstab.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """region,quarter,revenue
+west,Q1,120.0
+west,Q1,30.0
+west,Q2,164.0
+east,Q1,98.0
+east,Q2,142.5
+north,Q2,115.0
+"""
+    df = parseCsv(csv)
+
+    wide = df.pivotTable("region", "quarter", "revenue", "sum")
+    print("Pivot table (sum of revenue):")
+    print(wide.toTable(10, false))
+
+    ct = df.crosstab("region", "quarter")
+    print("Crosstab (row frequency):")
+    print(ct.toTable(10, false))
+}`,
+                output: `Pivot table (sum of revenue):
+┌────────┬──────┬───────┐
+│ region │   Q1 │    Q2 │
+│ str    │  f64 │   f64 │
+├────────┼──────┼───────┤
+│ west   │  150 │   164 │
+│ east   │   98 │ 142.5 │
+│ north  │ null │   115 │
+└────────┴──────┴───────┘
+shape: (3, 3) (3 rows x 3 cols)
+
+Crosstab (row frequency):
+┌────────┬─────┬─────┐
+│ region │  Q1 │  Q2 │
+│ str    │ i64 │ i64 │
+├────────┼─────┼─────┤
+│ west   │   2 │   1 │
+│ east   │   1 │   1 │
+│ north  │   0 │   1 │
+└────────┴─────┴─────┘
+shape: (3, 3) (3 rows x 3 cols)`
+            },
+            {
+                id: "melt-unpivot",
+                heading: "Melting Wide Tables Back to Long Form (melt / unpivot)",
+                body: "`unpivot(idCols, valueCols, variableName, valueName)` (and the 2-arg shorthand `melt(idCols, valueCols)`) turns wide metric columns back into tidy rows ready for filtering or plotting.",
+                codeTitle: "melt_unpivot.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    wide = parseCsv("""region,Q1,Q2
+west,150.0,164.0
+east,98.0,142.5
+""")
+
+    tidy = wide.unpivot(["region"], ["Q1", "Q2"], "quarter", "revenue")
+    print(tidy.toTable(10, false))
+}`,
+                output: `┌────────┬─────────┬─────────┐
+│ region │ quarter │ revenue │
+│ str    │ str     │     f64 │
+├────────┼─────────┼─────────┤
+│ west   │ Q1      │     150 │
+│ east   │ Q1      │      98 │
+│ west   │ Q2      │     164 │
+│ east   │ Q2      │   142.5 │
+└────────┴─────────┴─────────┘
+shape: (4, 3) (4 rows x 3 cols)`
+            },
+            {
+                id: "explode-concat",
+                heading: "Exploding Delimited Tags & Concatenating Frames",
+                body: "`df.explode(colName, sep)` expands delimited tag strings into separate rows while duplicating sibling columns, and `df.concat(other)` / `df.concatCols(extra)` stack frames vertically or horizontally.",
+                codeTitle: "explode_and_concat.up",
+                codeLang: "up",
+                code: `import { dfFromSeries, seriesFloat, seriesStr } from up.data
+
+func main() {
+    articles = dfFromSeries([
+        seriesStr("title", ["Columnar 101", "Lazy Plans"]),
+        seriesStr("tags", ["perf,memory,simd", "optimizer,sql"]),
+        seriesFloat("views", [1200.0, 950.0])
+    ])
+
+    exploded = articles.explode("tags", ",")
+    print("Exploded tags:")
+    print(exploded.toTable(10, false))
+
+    extra = dfFromSeries([seriesStr("source", ["blog", "blog", "blog", "docs", "docs"])])
+    print("Horizontally concatenated:")
+    print(exploded.concatCols(extra).toTable(10, false))
+}`,
+                output: `Exploded tags:
+┌──────────────┬───────────┬───────┐
+│ title        │ tags      │ views │
+│ str          │ str       │   f64 │
+├──────────────┼───────────┼───────┤
+│ Columnar 101 │ perf      │  1200 │
+│ Columnar 101 │ memory    │  1200 │
+│ Columnar 101 │ simd      │  1200 │
+│ Lazy Plans   │ optimizer │   950 │
+│ Lazy Plans   │ sql       │   950 │
+└──────────────┴───────────┴───────┘
+shape: (5, 3) (5 rows x 3 cols)
+
+Horizontally concatenated:
+┌──────────────┬───────────┬───────┬────────┐
+│ title        │ tags      │ views │ source │
+│ str          │ str       │   f64 │ str    │
+├──────────────┼───────────┼───────┼────────┤
+│ Columnar 101 │ perf      │  1200 │ blog   │
+│ Columnar 101 │ memory    │  1200 │ blog   │
+│ Columnar 101 │ simd      │  1200 │ blog   │
+│ Lazy Plans   │ optimizer │   950 │ docs   │
+│ Lazy Plans   │ sql       │   950 │ docs   │
+└──────────────┴───────────┴───────┴────────┘
+shape: (5, 4) (5 rows x 4 cols)`
+            },
+            {
+                id: "reshape-table",
+                heading: "Reshaping API Comparison (up.data vs Pandas vs Polars)",
+                table: {
+                    caption: "Reshaping operations across up.data, Pandas, and Polars",
+                    headers: ["Operation", "up.data", "Pandas", "Polars"],
+                    rows: [
+                        ["Pivot (Unique)", "df.pivot(idx, col, val)", "df.pivot(index=..., columns=..., values=...)", "df.pivot(on=col, index=idx, values=val)"],
+                        ["Pivot Table (Agg)", "df.pivotTable(idx, col, val, \"sum\")", "df.pivot_table(..., aggfunc='sum')", "df.pivot(..., aggregate_function='sum')"],
+                        ["Melt / Unpivot", "df.unpivot(ids, vals, varName, valName)", "df.melt(id_vars=..., value_vars=...)", "df.unpivot(index=ids, on=vals)"],
+                        ["Crosstab", "df.crosstab(r, c)", "pd.crosstab(df[r], df[c])", "df.pivot(..., aggregate_function='len')"],
+                        ["Explode", "df.explode(col, sep)", "df.assign(c=df[c].str.split(sep)).explode(c)", "df.with_columns(pl.col(c).str.split(sep)).explode(c)"],
+                        ["Stack Rows / Cols", "df.concat(other) / df.concatCols(extra)", "pd.concat([a, b], axis=0/1)", "pl.concat([a, b], how='vertical'/'horizontal')"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Reshaping Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Prefer pivotTable() over pivot() when duplicate keys can exist",
+                    body: "`pivot()` takes the last value for duplicate `(index, pivotCol)` pairs. If multiple transactions share the same `(region, quarter)`, use `pivotTable(\"region\", \"quarter\", \"revenue\", \"sum\")` so revenue is never silently dropped."
+                },
+                bullets: [
+                    "`explode` multiplies row count by the average number of tokens per row — always filter irrelevant rows before exploding large text columns.",
+                    "`concatCols` requires both DataFrames to have the exact same `nrows()`."
+                ]
+            }
+        ]
+    }
+]

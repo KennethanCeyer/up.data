@@ -1,0 +1,218 @@
+import { useEffect, useState } from 'react'
+import { LIVE_RUNNER_CONFIGS, executeLivePipeline } from '../utils/liveDataEngine.upx'
+
+export func DocsLiveRunner({ presetId, onOpenPlayground }) {
+    const config = LIVE_RUNNER_CONFIGS[presetId] || LIVE_RUNNER_CONFIGS["quick-start"]
+    const defaultCode = config.presets[0].code
+    const [activePresetIdx, setActivePresetIdx] = useState(0)
+    const [code, setCode] = useState(defaultCode)
+    const [viewMode, setViewMode] = useState(presetId === "lazy-planner" || presetId === "terminal-rendering" ? "ascii" : "table")
+    const [result, setResult] = useState(() => Object.assign({}, executeLivePipeline(config.mode, defaultCode), { elapsedMs: null }))
+    const [runCount, setRunCount] = useState(0)
+
+    useEffect(() => {
+        const nextCfg = LIVE_RUNNER_CONFIGS[presetId] || LIVE_RUNNER_CONFIGS["quick-start"]
+        const initialCode = nextCfg.presets[0].code
+        setActivePresetIdx(0)
+        setCode(initialCode)
+        setViewMode(presetId === "lazy-planner" || presetId === "terminal-rendering" ? "ascii" : "table")
+        setResult(Object.assign({}, executeLivePipeline(nextCfg.mode, initialCode), { elapsedMs: null }))
+        setRunCount(0)
+    }, [presetId])
+
+    const runQuery = (sourceCode) => {
+        const nextRes = executeLivePipeline(config.mode, sourceCode)
+        setResult(nextRes)
+        setRunCount((c) => c + 1)
+    }
+
+    const selectPreset = (idx) => {
+        const p = config.presets[idx]
+        if !p { return }
+        setActivePresetIdx(idx)
+        setCode(p.code)
+        runQuery(p.code)
+    }
+
+    const onEditorKeyDown = (e) => {
+        if (e.metaKey || e.ctrlKey) && e.key === "Enter" {
+            e.preventDefault()
+            runQuery(code)
+        }
+    }
+
+    const isNumeric = (dt) => dt === "f64" || dt === "i64"
+
+    return (
+        <div className="live-runner-card" role="region" aria-label={config.title}>
+            <div className="live-runner-head">
+                <div>
+                    <div className="live-runner-eyebrow">
+                        <i className="ri-play-circle-line" aria-hidden="true" />
+                        <span>Inline Live Run</span>
+                    </div>
+                    <h3 className="live-runner-title">{config.title}</h3>
+                    <p className="live-runner-desc">{config.description}</p>
+                </div>
+                <div className="live-runner-view-toggle" role="group" aria-label="Output view format">
+                    <button
+                        type="button"
+                        className={viewMode === "table" ? "nb-preset-btn nb-preset-btn-active" : "nb-preset-btn"}
+                        aria-pressed={viewMode === "table"}
+                        onClick={() => setViewMode("table")}
+                    >
+                        Table
+                    </button>
+                    <button
+                        type="button"
+                        className={viewMode === "ascii" ? "nb-preset-btn nb-preset-btn-active" : "nb-preset-btn"}
+                        aria-pressed={viewMode === "ascii"}
+                        onClick={() => setViewMode("ascii")}
+                    >
+                        Terminal
+                    </button>
+                </div>
+            </div>
+
+            <div className="nb-preset-row" role="group" aria-label="Live query presets">
+                {config.presets.map((p, idx) => (
+                    <button
+                        key={p.label}
+                        type="button"
+                        className={activePresetIdx === idx ? "nb-preset-btn nb-preset-btn-active" : "nb-preset-btn"}
+                        aria-pressed={activePresetIdx === idx}
+                        onClick={() => selectPreset(idx)}
+                    >
+                        {p.label}
+                    </button>
+                ))}
+            </div>
+
+            <div className="live-runner-editor-wrap">
+                <label className="sr-only" htmlFor={`live-editor-${presetId}`}>
+                    Editable up.data query pipeline
+                </label>
+                <textarea
+                    id={`live-editor-${presetId}`}
+                    className="live-runner-textarea"
+                    rows={3}
+                    spellCheck={false}
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    onKeyDown={onEditorKeyDown}
+                    aria-label="Editable up.data query pipeline"
+                />
+                <div className="live-runner-actions">
+                    <button
+                        type="button"
+                        className="btn-primary live-run-btn"
+                        onClick={() => runQuery(code)}
+                    >
+                        <i className="ri-play-fill" aria-hidden="true" />
+                        <span>Run Live</span>
+                    </button>
+                    <button
+                        type="button"
+                        className="btn-ghost live-aux-btn"
+                        onClick={() => selectPreset(0)}
+                    >
+                        Reset
+                    </button>
+                    {onOpenPlayground ? (
+                        <button
+                            type="button"
+                            className="btn-ghost live-aux-btn"
+                            onClick={() => onOpenPlayground(code, presetId)}
+                        >
+                            <i className="ri-external-link-line" aria-hidden="true" />
+                            <span>Open in Playground</span>
+                        </button>
+                    ) : null}
+                    <span className="live-runner-shortcut">
+                        <kbd className="kbd-hint">Ctrl</kbd> + <kbd className="kbd-hint">Enter</kbd> to run
+                    </span>
+                </div>
+            </div>
+
+            <div className="live-runner-status" role="status" aria-live="polite">
+                <span>{runCount > 0 ? ("Run #" + runCount) : "Ready"}</span>
+                <span>shape: ({result.rows.length}, {result.columns.length})</span>
+                {result.elapsedMs !== null ? <span>{result.elapsedMs} ms</span> : null}
+                <span className="live-runner-note">{result.note}</span>
+            </div>
+
+            {viewMode === "ascii" ? (
+                <div className="doc-output-shell">
+                    <div className="doc-output-head">
+                        <span>
+                            <i className="ri-terminal-box-line" aria-hidden="true" />
+                            <span>Terminal Output</span>
+                        </span>
+                        <span className="doc-output-badge">toTable() / explain()</span>
+                    </div>
+                    <pre className="doc-output-pre" tabIndex={0} aria-label="Live terminal output">
+                        <code>{result.ascii}</code>
+                    </pre>
+                </div>
+            ) : (
+                <div>
+                    <div
+                        className="table-scroll-wrap"
+                        role="region"
+                        tabIndex={0}
+                        aria-label="Live DataFrame result table"
+                    >
+                        <table className="nb-tbl">
+                            <caption className="sr-only">Live executed DataFrame output table</caption>
+                            <thead>
+                                <tr>
+                                    {result.columns.map((col, cIdx) => (
+                                        <th
+                                            key={col}
+                                            scope="col"
+                                            style={{ textAlign: isNumeric(result.dtypes[cIdx]) ? "right" : "left" }}
+                                        >
+                                            <div>{col}</div>
+                                            <div className="live-dtype-tag">{result.dtypes[cIdx]}</div>
+                                        </th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {result.rows.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={Math.max(1, result.columns.length)} style={{ textAlign: "center", opacity: 0.72 }}>
+                                            Empty result (0 rows matched your predicate).
+                                        </td>
+                                    </tr>
+                                ) : result.rows.map((row, rIdx) => (
+                                    <tr key={rIdx}>
+                                        {result.columns.map((col, cIdx) => {
+                                            const val = row[col]
+                                            const isNull = val === null || val === undefined || (typeof val === "number" && Number.isNaN(val))
+                                            return (
+                                                <td
+                                                    key={col}
+                                                    style={{ textAlign: isNumeric(result.dtypes[cIdx]) ? "right" : "left" }}
+                                                >
+                                                    {isNull ? (
+                                                        <span className="null-pill">null</span>
+                                                    ) : typeof val === "boolean" ? (
+                                                        val ? "true" : "false"
+                                                    ) : (
+                                                        String(val)
+                                                    )}
+                                                </td>
+                                            )
+                                        })}
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                    <div className="table-scroll-hint" aria-hidden="true">Swipe or use arrow keys to inspect all columns</div>
+                </div>
+            )}
+        </div>
+    )
+}

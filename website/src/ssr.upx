@@ -1,6 +1,6 @@
 import { renderToString } from 'react-dom/server'
 import { App, getRouteMeta } from './App.upx'
-import { DOC_CHAPTERS } from './data/docs.upx'
+import { DOC_CHAPTERS, DOC_LEGACY_ALIASES } from './data/docs.upx'
 
 export func getPrerenderRoutes() {
     const routes = [
@@ -12,6 +12,10 @@ export func getPrerenderRoutes() {
     ]
     for (let i = 0; i < DOC_CHAPTERS.length; i = i + 1) {
         routes.push(getRouteMeta("/docs/" + DOC_CHAPTERS[i].slug))
+    }
+    const legacyKeys = Object.keys(DOC_LEGACY_ALIASES)
+    for (let i = 0; i < legacyKeys.length; i = i + 1) {
+        routes.push(getRouteMeta("/docs/" + legacyKeys[i]))
     }
     return routes
 }

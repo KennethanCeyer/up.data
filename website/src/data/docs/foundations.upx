@@ -1,0 +1,582 @@
+// Foundations chapters (1-4): Installation & Quick Start, Architecture, Typed Series, Null Bitmaps & Imputation.
+
+export const FOUNDATIONS_CHAPTERS = [
+    {
+        slug: "quick-start",
+        group: "Foundations",
+        title: "Installation & Quick Start",
+        subtitle: "Install up.data via upkg and run your first native columnar pipeline",
+        description: "Add `up.data` to any `up` project, load tabular data, and chain fluent DataFrame transforms, declarative `df.query`/`df.eval`, and native `upquery` with zero Python or JVM runtime overhead.",
+        liveRunner: "quick-start",
+        related: ["architecture", "typed-series", "selecting-filtering", "migration-guide"],
+        sections: [
+            {
+                id: "install",
+                heading: "Installation & Project Setup",
+                body: "`up.data` compiles directly into your LLVM 18 native binary via `upkg`. There is no interpreter warm-up, no GIL, and zero external C/Python runtime dependency.",
+                paragraphs: [
+                    "Run `up pkg add up.data` inside any `up` workspace to register the package in `upkg.toml`, then import the functions you need from `up.data`."
+                ],
+                codeTitle: "shell",
+                codeLang: "bash",
+                runnable: false,
+                code: `up pkg add up.data
+up pkg install
+up run -O3 sales.up`
+            },
+            {
+                id: "first-pipeline",
+                heading: "Your First Columnar Pipeline",
+                body: "Every transform in `up.data` returns a new immutable `DataFrame` while sharing unchanged column buffers. You can chain parsing, declarative filtering (`query`), computed columns (`eval`), multi-metric `groupBy`, sorting, and Unicode box-table rendering in one readable expression.",
+                steps: [
+                    { title: "Parse typed columns", text: "`parseCsv` automatically infers `str`, `i64`, `f64`, and `bool` columns into contiguous native vectors." },
+                    { title: "Filter and derive columns", text: "`df.query(...)` evaluates vectorized boolean predicates; `df.eval(...)` appends computed columns in a single pass." },
+                    { title: "Aggregate and display", text: "`groupBy(\"region\").aggMulti(...)` runs parallel reductions and `toTable(10, false)` prints an aligned terminal table." }
+                ],
+                codeTitle: "sales_pipeline.up",
+                codeLang: "up",
+                code: `import { parseCsv } from up.data
+
+func main() {
+    csv = """region,quarter,revenue,cost,units
+west,Q1,120.5,72.0,12
+east,Q1,98.0,64.0,10
+west,Q2,164.0,91.0,16
+east,Q2,142.5,82.0,14
+north,Q1,84.0,58.0,9
+north,Q2,115.0,70.0,11
+"""
+    summary = parseCsv(csv)
+        .query("revenue >= 90 and units >= 10")
+        .eval("margin = revenue - cost; unit_rev = revenue / units")
+        .groupBy("region")
+        .aggMulti([
+            ["revenue", "count", "rows"],
+            ["revenue", "sum", "total_rev"],
+            ["margin", "mean", "avg_margin"]
+        ])
+        .sortDesc("total_rev")
+
+    print(summary.toTable(10, false))
+}`,
+                output: `┌────────┬──────┬───────────┬────────────┐
+│ region │ rows │ total_rev │ avg_margin │
+│ str    │  i64 │       f64 │        f64 │
+├────────┼──────┼───────────┼────────────┤
+│ west   │    2 │     284.5 │      60.75 │
+│ east   │    2 │     240.5 │      47.25 │
+│ north  │    1 │       115 │         45 │
+└────────┴──────┴───────────┴────────────┘
+shape: (3, 4) (3 rows x 4 cols)`
+            },
+            {
+                id: "mixing-upquery",
+                heading: "Mixing Fluent Chaining, df.query, and Native upquery",
+                body: "Unlike Pandas or Polars where you must pick between string expressions and slow Python `apply()` lambdas, `up.data` lets you freely combine vectorized chaining with `up`'s native `upquery` (`from r in rows`) — standalone or inline inside `.queryRows(...)` — and immediately fan out across CPU cores with `.repartition(n)`.",
+                codeTitle: "hybrid_upquery.up",
+                codeLang: "up",
+                code: `import { dataFormatFloat, dfFromRows, parseCsv } from up.data
+
+func main() {
+    csv = """region,quarter,revenue,cost,units
+west,Q1,120.5,72.0,12
+east,Q1,98.0,64.0,10
+west,Q2,164.0,91.0,16
+east,Q2,142.5,82.0,14
+north,Q1,84.0,58.0,9
+north,Q2,115.0,70.0,11
+"""
+    df = parseCsv(csv)
+
+    # 1. Standalone native upquery over zero-copy DataRow views
+    topRows = from r in df.rows()
+              where r.f("revenue") >= 115.0
+              orderby r.f("revenue") desc
+              take 3
+              select r
+    print(dfFromRows(topRows).toTable(5, false))
+
+    # 2. Inline .queryRows() inside a fluent chain + parallel PartitionedFrame reduction
+    pf = df
+        .assignExpr("margin", "revenue - cost")
+        .queryRows(rows =>
+            from r in rows
+            where r.f("margin") >= 40.0 && r.s("region") != "north"
+            orderby r.f("revenue") desc
+            select r
+        )
+        .repartition(2)
+
+    print("Parallel filtered revenue sum:", dataFormatFloat(pf.sumPar("revenue"), 2))
+}`,
+                output: `┌────────┬─────────┬─────────┬──────┬───────┐
+│ region │ quarter │ revenue │ cost │ units │
+│ str    │ str     │     f64 │  f64 │   i64 │
+├────────┼─────────┼─────────┼──────┼───────┤
+│ west   │ Q2      │     164 │   91 │    16 │
+│ east   │ Q2      │   142.5 │   82 │    14 │
+│ west   │ Q1      │   120.5 │   72 │    12 │
+└────────┴─────────┴─────────┴──────┴───────┘
+shape: (3, 5) (3 rows x 5 cols)
+
+Parallel filtered revenue sum: 427`
+            },
+            {
+                id: "execution-modes",
+                heading: "Choosing Eager, LazyFrame, or PartitionedFrame",
+                body: "All three execution models share the exact same columnar kernels and can convert into one another at any point in a pipeline (`df.lazy()`, `lf.collectToPartitioned(4)`, `pf.compute()`).",
+                table: {
+                    caption: "Comparison of Eager DataFrame, LazyFrame, and PartitionedFrame execution modes",
+                    headers: ["Mode", "Entry Point", "Best For", "Key Advantage"],
+                    rows: [
+                        ["DataFrame (Eager)", "parseCsv / readCsv / dfFromSeries", "Interactive analysis, < 100K rows, quick scripts", "Immediate results, full fluent API, zero planning ceremony"],
+                        ["LazyFrame (Optimized)", "scanCsv / scanUpdf / scanParquet / df.lazy()", "Wide files, multi-step ETL, selective queries", "Predicate pushdown, projection pushdown, CSE, .explain()"],
+                        ["PartitionedFrame (Parallel)", "df.repartition(n) / dfPartition(df, n)", "CPU-bound reductions & mapPartitions over 100K+ rows", "Dask-style sharding across upflow OS threads"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Production Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Compile benchmarks and large ETL jobs with -O3",
+                    body: "Running `up run` without `-O3` uses fast debug codegen for rapid edit-test cycles. Always pass `-O3` (`up run -O3` or `up build -O3`) for production datasets to unlock full LLVM vectorization and 64-bit SWAR throughput."
+                },
+                bullets: [
+                    "Every `DataFrame` method is **immutable**: `df.sortDesc(\"revenue\")` returns a new frame and never mutates `df` in place.",
+                    "Avoid calling `df.rows()` inside tight hot loops over millions of rows when a vectorized `df.query(...)` or `df.filterGt(...)` expresses the same filter.",
+                    "Always guard empty inputs with `df.isEmpty()` before calling `df.row(0)`."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "architecture",
+        group: "Foundations",
+        title: "DataFrame Architecture & Columnar Memory",
+        subtitle: "Structure-of-Arrays buffers, dictionary strings, and zero-copy views",
+        description: "Understand how `up.data` lays out columns in contiguous memory, skips validity bitmaps on non-null columns, encodes low-cardinality strings as 1-byte dictionary codes, and gathers rows in parallel.",
+        liveRunner: "architecture",
+        related: ["quick-start", "typed-series", "null-imputation", "updf-binary"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Columnar Memory Mental Model",
+                body: "A `DataFrame` in `up.data` is not an array of row structs (`List<Row>`). It is a schema header pointing to a list of independent, cache-aligned `Series` buffers stored in **Structure-of-Arrays (SoA)** layout.",
+                paragraphs: [
+                    "When you filter or sum `revenue` on a 500,000-row table with 20 columns, the CPU only streams the single contiguous 4 MB `f64` array for `revenue` through L1/L2 cache. The other 19 columns are never touched.",
+                    "Non-null columns omit the validity bitmap completely (0 extra bytes). Low-cardinality string columns such as `region` or `country` use `seriesDictStr` with compact `u8`/`i32` codes so GroupBy and Sort operate on tiny integer indices instead of chasing heap string pointers."
+                ],
+                callout: {
+                    tone: "info",
+                    title: "Verified GCP n2-standard-8 Memory Footprint",
+                    body: "On the 500,000-row benchmark suite, `up.data` peaks at **78.3 MiB RSS** compared to **244.0 MiB** (DuckDB), **258.4 MiB** (Polars), and **357.3 MiB** (Pandas) — 3.1x to 4.6x lower RAM usage."
+                }
+            },
+            {
+                id: "schema-and-projection",
+                heading: "Constructing Frames & Zero-Copy Projection",
+                body: "Because columns are independent buffers, `df.select([...])`, `df.dropCols([...])`, and `df.rename(...)` construct a new `DataFrame` header referencing existing `Series` without copying row data.",
+                codeTitle: "schema_inspect.up",
+                codeLang: "up",
+                code: `import { dfFromSeries, lazyJoinNames, seriesFloat, seriesInt, seriesStr } from up.data
+
+func main() {
+    df = dfFromSeries([
+        seriesStr("region", ["west", "east", "west", "north"]),
+        seriesInt("order_id", [1001, 1002, 1003, 1004]),
+        seriesFloat("revenue", [120.5, 98.0, 164.0, 84.0])
+    ])
+
+    sh = df.shape()
+    print("shape  :", sh[0], "rows x", sh[1], "cols")
+    print("columns:", lazyJoinNames(df.columns()))
+    print("dtypes :", lazyJoinNames(df.dtypes()))
+    print(df.info())
+
+    # Zero-copy projection keeps only needed columns
+    narrow = df.select(["region", "revenue"]).sortDesc("revenue")
+    print(narrow.toTable(10, false))
+}`,
+                output: `shape  : 4 rows x 3 cols
+columns: region, order_id, revenue
+dtypes : str, i64, f64
+DataFrame(4 rows x 3 cols)
+  - region: str (nulls=0)
+  - order_id: i64 (nulls=0)
+  - revenue: f64 (nulls=0)
+
+┌────────┬─────────┐
+│ region │ revenue │
+│ str    │     f64 │
+├────────┼─────────┤
+│ west   │     164 │
+│ west   │   120.5 │
+│ east   │      98 │
+│ north  │      84 │
+└────────┴─────────┘
+shape: (4, 2) (4 rows x 2 cols)`
+            },
+            {
+                id: "zero-copy-rows",
+                heading: "Zero-Copy DataRow Views & Record Conversion",
+                body: "When you need row-oriented access for custom logic or `upquery`, `df.row(i)` (including negative Python-style indexing like `df.row(-1)`) returns a lightweight `DataRow` handle pointing back into the column arrays without allocating per-row maps.",
+                codeTitle: "zero_copy_rows.up",
+                codeLang: "up",
+                code: `import { dfFromRecords } from up.data
+
+func main() {
+    records = [
+        {"city": "Seoul", "score": "94.5", "tier": "A"},
+        {"city": "Tokyo", "score": "88.0", "tier": "B"},
+        {"city": "Berlin", "score": "91.2", "tier": "A"}
+    ]
+    df = dfFromRecords(records).castFloat("score")
+
+    first = df.row(0)
+    last = df.row(-1)
+    print("First row:", first.s("city"), "->", first.f("score"))
+    print("Last row :", last.s("city"), "->", last.f("score"))
+    print(df.toTable(5, false))
+}`,
+                output: `First row: Seoul -> 94.5
+Last row : Berlin -> 91.2
+┌──────┬────────┬───────┐
+│ tier │ city   │ score │
+│ str  │ str    │   f64 │
+├──────┼────────┼───────┤
+│ A    │ Seoul  │  94.5 │
+│ B    │ Tokyo  │    88 │
+│ A    │ Berlin │  91.2 │
+└──────┴────────┴───────┘
+shape: (3, 3) (3 rows x 3 cols)`
+            },
+            {
+                id: "layout-comparison",
+                heading: "Row-Oriented vs up.data Columnar Layout",
+                body: "Comparing classic row-major objects against `up.data`'s columnar buffers explains why scans, aggregations, and sorts are orders of magnitude faster.",
+                table: {
+                    caption: "Architectural comparison between row-oriented structs and up.data columnar storage",
+                    headers: ["Property", "Row-Oriented (List<Map>)", "up.data Columnar (Series)", "Impact"],
+                    rows: [
+                        ["Column Scan", "Strided pointer chasing across full objects", "Linear contiguous f64/i64/u8 sweep", "10-50x better CPU cache locality"],
+                        ["Null Tracking", "Boxed Option/nullable wrapper per field", "Optional 1-bit validity mask (0B if non-null)", "Eliminates per-cell boxing"],
+                        ["Repeated Strings", "Duplicated heap string per row", "Dictionary table + 1-byte u8 codes", "4-10x smaller RSS & direct-array GroupBy"],
+                        ["Row Gather (take)", "Per-row copy on 1 core", "Single-spawn multi-column parallel gather", "Scales linearly across CPU cores"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Memory & Architecture Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Project before sorting or joining wide tables",
+                    body: "Sorting or joining materializes a permutation gather across **every column** currently in the `DataFrame`. Dropping unused columns via `.select(...)` before `.sortByMulti(...)` or `.join(...)` cuts memory bandwidth proportionally."
+                },
+                bullets: [
+                    "Prefer `seriesDictStr` (or `parseCsv`, which auto-selects dictionary encoding) for categorical strings with low cardinality.",
+                    "Do not construct large DataFrames by calling `df.concat(singleRowDf)` inside a loop — build typed `List<float>` / `List<str>` buffers first and call `dfFromSeries(...)` once."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "typed-series",
+        group: "Foundations",
+        title: "Typed Series (f64, i64, str, bool, Datetime)",
+        subtitle: "Strongly typed columnar vectors with numeric, regex, and temporal operations",
+        description: "Create and transform strongly typed `Series` vectors across `f64`, `i64`, `str`, `bool`, `date`, `timestamp` (tz-aware UTC/offset), and `duration` types.",
+        liveRunner: "typed-series",
+        related: ["architecture", "null-imputation", "normalization-binning", "asof-joins"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Why Typed Series Matter",
+                body: "Every column in a `DataFrame` is a `Series` carrying a single physical dtype tag (`DTYPE_FLOAT`, `DTYPE_INT`, `DTYPE_STR`, `DTYPE_BOOL`, `DTYPE_DATE`, `DTYPE_TIMESTAMP`, or `DTYPE_DURATION`). Homogeneous buffers eliminate per-element dynamic type checks and let LLVM auto-vectorize numeric loops.",
+                paragraphs: [
+                    "Temporal columns (`DTYPE_DATE`, `DTYPE_TIMESTAMP`, `DTYPE_DURATION`) are stored as compact 64-bit integers (civil days since 1970-01-01 or signed microseconds) with O(1) Howard Hinnant Gregorian calendar math and timezone offset metadata."
+                ]
+            },
+            {
+                id: "numeric-series",
+                heading: "Numeric Series & Vectorized Arithmetic",
+                body: "Perform elementwise arithmetic (`add`, `sub`, `mul`, `div`, `addScalar`, `pow`, `sqrt`, `round`), statistical summaries (`sum`, `mean`, `std`, `median`, `quantile`, `corr`), and index queries (`argmax`, `argmin`) directly on `Series`.",
+                codeTitle: "numeric_series.up",
+                codeLang: "up",
+                code: `import { dataFormatFloat, dfFromSeries, seriesFloat, seriesInt } from up.data
+
+func main() {
+    price = seriesFloat("price", [10.0, 14.5, 19.0, 25.0, 31.5])
+    qty = seriesInt("qty", [4, 6, 3, 5, 2])
+    gross = price.mul(qty.astypeFloat()).rename("gross")
+    discounted = gross.mulScalar(0.9).round(2).rename("net_10pct_off")
+
+    print("Total gross:", dataFormatFloat(gross.sum(), 2))
+    print("Mean net   :", dataFormatFloat(discounted.mean(), 2))
+    print("Corr(price, gross):", dataFormatFloat(price.corr(gross), 4))
+    print("Max gross idx:", gross.argmax())
+    print(dfFromSeries([price, qty, gross, discounted]).toTable(10, false))
+}`,
+                output: `Total gross: 372
+Mean net   : 66.96
+Corr(price, gross): 0.3702
+Max gross idx: 3
+┌───────┬─────┬───────┬───────────────┐
+│ price │ qty │ gross │ net_10pct_off │
+│   f64 │ i64 │   f64 │           f64 │
+├───────┼─────┼───────┼───────────────┤
+│    10 │   4 │    40 │            36 │
+│  14.5 │   6 │    87 │          78.3 │
+│    19 │   3 │    57 │          51.3 │
+│    25 │   5 │   125 │         112.5 │
+│  31.5 │   2 │    63 │          56.7 │
+└───────┴─────┴───────┴───────────────┘
+shape: (5, 4) (5 rows x 4 cols)`
+            },
+            {
+                id: "string-regex",
+                heading: "String & Regex Series Operations",
+                body: "String `Series` expose case/trim transforms (`strLower`, `strUpper`, `strTrim`), substring checks (`strContains`, `strStartsWith`), and full regular-expression extraction (`strExtract`, `strReplaceRegex`, `strSplitGet`).",
+                codeTitle: "string_regex_series.up",
+                codeLang: "up",
+                code: `import { dfFromSeries, seriesStr } from up.data
+
+func main() {
+    raw = seriesStr("raw_sku", ["  SKU-104:west ", "sku-209:east", "SKU-315:apac  "])
+    cleaned = raw.strTrim().strUpper().rename("sku_clean")
+    codeNum = cleaned.strExtract("([0-9]+)").rename("code_num")
+    region = cleaned.strSplitGet(":", 1).strLower().rename("region")
+    masked = cleaned.strReplaceRegex("[0-9]+", "XXX").rename("masked")
+
+    print(dfFromSeries([cleaned, codeNum, region, masked]).toTable(10, false))
+}`,
+                output: `┌──────────────┬──────────┬────────┬──────────────┐
+│ sku_clean    │ code_num │ region │ masked       │
+│ str          │ str      │ str    │ str          │
+├──────────────┼──────────┼────────┼──────────────┤
+│ SKU-104:WEST │ 104      │ west   │ SKU-XXX:WEST │
+│ SKU-209:EAST │ 209      │ east   │ SKU-XXX:EAST │
+│ SKU-315:APAC │ 315      │ apac   │ SKU-XXX:APAC │
+└──────────────┴──────────┴────────┴──────────────┘
+shape: (3, 4) (3 rows x 4 cols)`
+            },
+            {
+                id: "temporal-series",
+                heading: "Native Date, Timezone-Aware Timestamp & Duration",
+                body: "Parse ISO-8601 dates, UTC/offset timestamps, and duration strings (`\"1h30m\"`, `\"2d\"`, `\"500ms\"`) into native integer-backed temporal `Series`, extract calendar parts, truncate to buckets, and shift across timezones.",
+                codeTitle: "datetime_series.up",
+                codeLang: "up",
+                code: `import {
+    dfFromSeries,
+    seriesDateFromIso,
+    seriesDurationFromStr,
+    seriesTimestampFromIso
+} from up.data
+
+func main() {
+    dates = seriesDateFromIso("event_date", ["2026-01-15", "2026-03-22", "2026-07-04"])
+    ts = seriesTimestampFromIso("ts_utc", [
+        "2026-01-15T09:15:00Z",
+        "2026-01-15T14:40:00+09:00",
+        "2026-01-16T22:05:00Z"
+    ])
+    dur = seriesDurationFromStr("sla", ["30m", "2h", "1d"])
+
+    df = dfFromSeries([
+        dates,
+        dates.dtYear().rename("year"),
+        dates.dtMonth().rename("month"),
+        ts.dtToUtc().dtTruncate("1h").rename("hour_bucket_utc"),
+        dur.dtTotalSeconds().rename("sla_sec")
+    ])
+    print(df.toTable(10, false))
+}`,
+                output: `┌────────────┬──────┬───────┬──────────────────────┬─────────┐
+│ event_date │ year │ month │ hour_bucket_utc      │ sla_sec │
+│ date       │  i64 │   i64 │ timestamp            │     f64 │
+├────────────┼──────┼───────┼──────────────────────┼─────────┤
+│ 2026-01-15 │ 2026 │     1 │ 2026-01-15T09:00:00Z │    1800 │
+│ 2026-03-22 │ 2026 │     3 │ 2026-01-15T05:00:00Z │    7200 │
+│ 2026-07-04 │ 2026 │     7 │ 2026-01-16T22:00:00Z │   86400 │
+└────────────┴──────┴───────┴──────────────────────┴─────────┘
+shape: (3, 5) (3 rows x 5 cols)`
+            },
+            {
+                id: "dtype-matrix",
+                heading: "Type System Comparison vs Pandas & Polars",
+                table: {
+                    caption: "Comparison of up.data Series dtypes with Pandas and Polars",
+                    headers: ["up.data Dtype", "Physical Storage", "Pandas Equivalent", "Polars Equivalent"],
+                    rows: [
+                        ["DTYPE_FLOAT (f64)", "Contiguous IEEE-754 f64 + optional bitmap", "float64 / Float64", "Float64"],
+                        ["DTYPE_INT (i64)", "Contiguous signed i64 + optional bitmap", "int64 / Int64", "Int64"],
+                        ["DTYPE_STR (str)", "Direct string buffer or u8/i32 dictionary", "object / string[pyarrow]", "String / Categorical"],
+                        ["DTYPE_BOOL (bool)", "Compact byte buffer + optional bitmap", "bool / boolean", "Boolean"],
+                        ["DTYPE_DATE (date)", "i64 days since 1970-01-01", "datetime64[ns] / date32", "Date"],
+                        ["DTYPE_TIMESTAMP", "i64 microseconds + tz offset seconds", "datetime64[us, tz]", "Datetime('us', tz)"],
+                        ["DTYPE_DURATION", "i64 signed microseconds", "timedelta64[us]", "Duration('us')"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Series Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Normalize mixed timezone offsets before comparing timestamps",
+                    body: "When ingesting timestamps with mixed offsets (`Z`, `+09:00`, `-05:00`), call `.dtToUtc()` or `.dtWithTimezone(offsetSec)` before truncating to calendar days (`dtTruncate(\"1d\")`) so buckets align consistently."
+                },
+                bullets: [
+                    "Use `.astypeFloat()`, `.astypeInt()`, or `.astypeStr()` for explicit type conversions instead of assuming implicit coercion across string and numeric columns.",
+                    "Always pass `seriesInt` or `seriesFloat` rather than storing numeric metrics as `str` — numeric radix sort and vectorized aggregations are 5-20x faster than string operations."
+                ]
+            }
+        ]
+    },
+    {
+        slug: "null-imputation",
+        group: "Foundations",
+        title: "Null Bitmaps & Imputation",
+        subtitle: "Compact validity bitmaps, NaN normalization, dropNulls, ffill, bfill, and interpolate",
+        description: "Handle missing observations cleanly using `up.data`'s validity bitmaps, deterministic `NaN`-to-`null` normalization, and vectorized imputation strategies.",
+        liveRunner: "null-imputation",
+        related: ["typed-series", "rolling-windows", "relational-joins", "csv-tsv-io"],
+        sections: [
+            {
+                id: "mental-model",
+                heading: "Validity Bitmaps & IEEE-754 NaN Semantics",
+                body: "In Pandas, float columns historically overloaded IEEE-754 `NaN` to represent missing data, causing silent propagation bugs (`NaN == NaN` is false, integer columns silently upcast to float64). `up.data` instead uses an explicit **validity bitmap** (`valid[i] = true/false`) across every dtype — including `i64`, `bool`, `str`, and `Date`.",
+                paragraphs: [
+                    "To eliminate `NaN` poisoning altogether, `seriesFloat` and `seriesNullableFloat` automatically normalize IEEE-754 `NaN` inputs into missing bitmap entries (`isNull(i) == true`). Aggregations (`sum`, `mean`, `std`), rolling windows, and `describe()` skip null entries deterministically."
+                ]
+            },
+            {
+                id: "audit-and-drop",
+                heading: "Auditing Missing Data & Selective dropNulls",
+                body: "Inspect missing counts per column with `df.nullCounts()`, filter on a single column with `filterNotNull` / `filterNull`, or drop rows only when specific required columns are missing using `df.dropNulls(subset)`.",
+                codeTitle: "null_audit.up",
+                codeLang: "up",
+                code: `import { dfFromSeries, seriesInt, seriesNullableFloat, seriesNullableStr } from up.data
+
+func main() {
+    df = dfFromSeries([
+        seriesInt("id", [1, 2, 3, 4, 5]),
+        seriesNullableStr("sensor", ["s1", "s2", "", "s4", "s5"], [true, true, false, true, true]),
+        seriesNullableFloat("temp", [20.0, 0.0, 23.0, 0.0, 28.0], [true, false, true, false, true])
+    ])
+
+    print("Null counts per column:")
+    print(df.nullCounts().toTable(10, false))
+
+    print("Drop rows only where temp is null:")
+    print(df.dropNulls(["temp"]).toTable(10, false))
+}`,
+                output: `Null counts per column:
+┌────────┬───────┐
+│ column │ nulls │
+│ str    │   i64 │
+├────────┼───────┤
+│ id     │     0 │
+│ sensor │     1 │
+│ temp   │     2 │
+└────────┴───────┘
+shape: (3, 2) (3 rows x 2 cols)
+
+Drop rows only where temp is null:
+┌─────┬────────┬──────┐
+│  id │ sensor │ temp │
+│ i64 │ str    │  f64 │
+├─────┼────────┼──────┤
+│   1 │ s1     │   20 │
+│   3 │ null   │   23 │
+│   5 │ s5     │   28 │
+└─────┴────────┴──────┘
+shape: (3, 3) (3 rows x 3 cols)`
+            },
+            {
+                id: "imputation-strategies",
+                heading: "Imputation: ffill, bfill, interpolate, and fillNull(strategy)",
+                body: "`up.data` supports every standard time-series and statistical fill strategy in one pass: constant fills (`fillnaFloat`, `fillnaStr`), carry-forward (`ffill`), carry-backward (`bfill`), linear interpolation (`interpolate`), and summary fills (`fillNull(col, \"mean\"|\"median\"|\"min\"|\"max\"|\"zero\")`).",
+                codeTitle: "imputation_strategies.up",
+                codeLang: "up",
+                code: `import { dfFromSeries, seriesInt, seriesNullableFloat } from up.data
+
+func main() {
+    raw = seriesNullableFloat("raw", [20.0, 0.0, 0.0, 26.0, 28.0, 0.0], [true, false, false, true, true, false])
+    df = dfFromSeries([
+        seriesInt("step", [1, 2, 3, 4, 5, 6]),
+        raw,
+        raw.ffill().rename("ffill"),
+        raw.bfill().rename("bfill"),
+        raw.interpolate().rename("interp"),
+        raw.fillNull("mean").rename("fill_mean")
+    ])
+    print(df.toTable(10, false))
+}`,
+                output: `┌──────┬──────┬───────┬───────┬────────┬───────────┐
+│ step │  raw │ ffill │ bfill │ interp │ fill_mean │
+│  i64 │  f64 │   f64 │   f64 │    f64 │       f64 │
+├──────┼──────┼───────┼───────┼────────┼───────────┤
+│    1 │   20 │    20 │    20 │     20 │        20 │
+│    2 │ null │    20 │    26 │     22 │   24.6667 │
+│    3 │ null │    20 │    26 │     24 │   24.6667 │
+│    4 │   26 │    26 │    26 │     26 │        26 │
+│    5 │   28 │    28 │    28 │     28 │        28 │
+│    6 │ null │    28 │  null │     28 │   24.6667 │
+└──────┴──────┴───────┴───────┴────────┴───────────┘
+shape: (6, 6) (6 rows x 6 cols)`
+            },
+            {
+                id: "nan-normalization",
+                heading: "IEEE-754 NaN Normalization Guarantee",
+                body: "If raw arithmetic produces `0.0 / 0.0` (`NaN`), constructing a `Series` immediately normalizes that slot to a clean null bit so downstream statistics never degrade into `NaN`.",
+                codeTitle: "nan_vs_null.up",
+                codeLang: "up",
+                code: `import { dataFormatFloat, seriesFloat } from up.data
+
+func main() {
+    nanVal = 0.0 / 0.0
+    s = seriesFloat("reading", [10.0, nanVal, 20.0, 30.0])
+    print("nullCount:", s.nullCount(), "isNull(1):", s.isNull(1))
+    print("sum:", dataFormatFloat(s.sum(), 2), "mean:", dataFormatFloat(s.mean(), 2))
+    filled = s.interpolate()
+    print("interpolated[1]:", dataFormatFloat(filled.atFloat(1), 2))
+}`,
+                output: `nullCount: 1 isNull(1): true
+sum: 60 mean: 20
+interpolated[1]: 15`
+            },
+            {
+                id: "strategy-table",
+                heading: "Imputation Strategy Guide (vs Pandas & Polars)",
+                table: {
+                    caption: "Missing value imputation methods across up.data, Pandas, and Polars",
+                    headers: ["up.data Method", "Behavior", "Pandas Equivalent", "Polars Equivalent"],
+                    rows: [
+                        ["df.fillnaFloat(col, v)", "Replace nulls with constant float v", "df[col].fillna(v)", "pl.col(col).fill_null(v)"],
+                        ["df.ffill(col)", "Carry last valid value forward", "df[col].ffill()", "pl.col(col).forward_fill()"],
+                        ["df.bfill(col)", "Carry next valid value backward", "df[col].bfill()", "pl.col(col).backward_fill()"],
+                        ["df.interpolate(col)", "Linear interpolation between neighbors", "df[col].interpolate()", "pl.col(col).interpolate()"],
+                        ["df.fillNull(col, \"mean\")", "Fill with column mean/median/min/max/zero", "df[col].fillna(df[col].mean())", "pl.col(col).fill_null(strategy='mean')"],
+                        ["df.dropNulls(subset)", "Drop rows with null in subset columns", "df.dropna(subset=...)", "df.drop_nulls(subset=...)"]
+                    ]
+                }
+            },
+            {
+                id: "pitfalls",
+                heading: "Null & Imputation Pitfalls",
+                callout: {
+                    tone: "warning",
+                    title: "Edge nulls survive single-direction fills",
+                    body: "`ffill()` cannot fill a null at row 0 because there is no preceding observation, and `bfill()` cannot fill trailing nulls at the end of a series. Chain `df.ffill(\"temp\").bfill(\"temp\")` or `fillnaFloat` when downstream models require 0 nulls."
+                },
+                bullets: [
+                    "`df.dropna()` drops any row with a null in **any** column; prefer `df.dropNulls([\"required_col\"])` so optional metadata columns do not discard valid records.",
+                    "Linear `interpolate()` assumes uniform step intervals between adjacent rows — for irregular timestamps, resample onto a fixed grid first with `df.resample(...)`."
+                ]
+            }
+        ]
+    }
+]
