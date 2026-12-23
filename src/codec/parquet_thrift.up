@@ -1,13 +1,11 @@
 # up.data: Apache Thrift Compact Protocol encoder/decoder, Parquet RLE/BitPacked hybrid codec, and page compression
 
 import bytes
-import c
 import compress
 
-## Growable little-endian byte buffer for Thrift Compact Protocol and Parquet page encoding.
+## Growable little-endian byte buffer for Thrift Compact Protocol and Parquet page encoding, backed by native `ByteBuf`.
 class PqBuf {
-    data: Bytes
-    pos: int
+    buf: ByteBuf
 
     ## Initialize a growable PqBuf with an initial byte capacity.
     ##
@@ -15,76 +13,56 @@ class PqBuf {
     func init(initCap: int) {
         cap = initCap
         if cap < 64 { cap = 64 }
-        this.data = bytes.alloc(cap)
-        this.pos = 0
+        this.buf = bytes.buf(cap)
     }
 
-    ## Ensure at least need additional bytes can be appended without overflow.
+    ## Return the current number of written bytes.
     ##
-    ## @param need Additional bytes required.
-    func ensure(need: int) {
-        req = this.pos + need
-        cur = this.data.len()
-        if req <= cur { return }
-        newCap = cur * 2
-        while newCap < req { newCap *= 2 }
-        nb = bytes.alloc(newCap)
-        if this.pos > 0 { c.bytesPtr(nb).copyFrom(c.bytesPtr(this.data), this.pos) }
-        this.data = nb
+    ## @return Written byte length.
+    func len() -> int {
+        return this.buf.len()
     }
 
     ## Append a single unsigned byte.
     ##
     ## @param b Byte value in [0, 255].
     func writeU8(b: int) {
-        this.ensure(1)
-        c.bytesPtr(this.data).writeU8(this.pos, b & 255)
-        this.pos += 1
+        _ = this.buf.push(b & 255)
     }
 
     ## Append a 32-bit little-endian integer.
     ##
     ## @param v 32-bit integer.
     func writeI32Le(v: int) {
-        this.ensure(4)
-        c.bytesPtr(this.data).writeI32(this.pos, v)
-        this.pos += 4
+        _ = this.buf.pushU32Le(v)
     }
 
     ## Append a 64-bit little-endian integer.
     ##
     ## @param v 64-bit integer.
     func writeI64Le(v: int) {
-        this.ensure(8)
-        c.bytesPtr(this.data).writeI64(this.pos, v)
-        this.pos += 8
+        _ = this.buf.pushI64Le(v)
     }
 
     ## Append a 64-bit IEEE-754 little-endian float.
     ##
     ## @param v Float64 value.
     func writeF64Le(v: float) {
-        this.ensure(8)
-        c.bytesPtr(this.data).writeF64(this.pos, v)
-        this.pos += 8
+        _ = this.buf.pushF64Le(v)
     }
 
     ## Append raw bytes from src.
     ##
     ## @param src Source Bytes buffer.
     func writeBytes(src: Bytes) {
-        n = src.len()
-        if n <= 0 { return }
-        this.ensure(n)
-        c.bytesPtr(this.data).offset(this.pos).copyFrom(c.bytesPtr(src), n)
-        this.pos += n
+        if src.len() > 0 { _ = this.buf.pushBytes(src) }
     }
 
     ## Append raw UTF-8 string bytes without length prefix.
     ##
     ## @param s Source string.
     func writeStrRaw(s: str) {
-        if len(s) > 0 { this.writeBytes(bytes.fromStr(s)) }
+        if len(s) > 0 { _ = this.buf.pushStr(s) }
     }
 
     ## Append an unsigned LEB128 varint (supports non-negative 64-bit integers).
@@ -94,12 +72,11 @@ class PqBuf {
         u = v
         while true {
             if (u & (-128)) == 0 {
-                this.writeU8(u & 127)
+                _ = this.buf.push(u & 127)
                 return
             }
-            this.writeU8((u & 127) | 128)
-            # Logical unsigned right shift by 7
-            u = (u >> 7) & 144115188075855871
+            _ = this.buf.push((u & 127) | 128)
+            u = u >>> 7
         }
     }
 
@@ -120,9 +97,9 @@ class PqBuf {
     func writeFieldHeader(lastId: int, fieldId: int, typeTag: int) -> int {
         delta = fieldId - lastId
         if delta > 0 && delta <= 15 {
-            this.writeU8((delta << 4) | (typeTag & 15))
+            _ = this.buf.push((delta << 4) | (typeTag & 15))
         } else {
-            this.writeU8(typeTag & 15)
+            _ = this.buf.push(typeTag & 15)
             this.writeZigZag(fieldId)
         }
         return fieldId
@@ -134,9 +111,9 @@ class PqBuf {
     ## @param count Number of elements in the list.
     func writeListHeader(elemType: int, count: int) {
         if count < 15 {
-            this.writeU8((count << 4) | (elemType & 15))
+            _ = this.buf.push((count << 4) | (elemType & 15))
         } else {
-            this.writeU8(240 | (elemType & 15))
+            _ = this.buf.push(240 | (elemType & 15))
             this.writeUVarint(count)
         }
     }
@@ -145,18 +122,15 @@ class PqBuf {
     ##
     ## @param s String value.
     func writeTString(s: str) {
-        b = bytes.fromStr(s)
-        this.writeUVarint(b.len())
-        this.writeBytes(b)
+        this.writeUVarint(len(s))
+        if len(s) > 0 { _ = this.buf.pushStr(s) }
     }
 
     ## Finalize and trim to exact written byte length.
     ##
     ## @return Exact-sized Bytes slice.
     func toBytes() -> Bytes {
-        out = bytes.alloc(this.pos)
-        if this.pos > 0 { c.bytesPtr(out).copyFrom(c.bytesPtr(this.data), this.pos) }
-        return out
+        return this.buf.toBytes()
     }
 }
 
@@ -208,7 +182,7 @@ class TCompReader {
     ## @return Decoded signed integer.
     func readZigZag() -> int {
         u = this.readUVarint()
-        half = (u >> 1) & 9223372036854775807
+        half = u >>> 1
         if (u & 1) != 0 { return -half - 1 }
         return half
     }
@@ -344,7 +318,7 @@ func pqDecodeRleHybrid(p: Ptr, start: int, end: int, bitWidth: int, count: int) 
         }
         if (hdr & 1) == 0 {
             # RLE run
-            runLen = (hdr >> 1) & 9223372036854775807
+            runLen = hdr >>> 1
             val = 0
             for k in range(byteWidth) {
                 if pos < end { val = val | (p.readU8(pos) << (k * 8)); pos += 1 }
@@ -355,8 +329,8 @@ func pqDecodeRleHybrid(p: Ptr, start: int, end: int, bitWidth: int, count: int) 
                 written += 1
             }
         } else {
-            # Bit-packed run: (hdr >> 1) groups of 8 values
-            groups = (hdr >> 1) & 9223372036854775807
+            # Bit-packed run: (hdr >>> 1) groups of 8 values
+            groups = hdr >>> 1
             nVals = groups * 8
             totalBytes = groups * bitWidth
             bitPos = 0

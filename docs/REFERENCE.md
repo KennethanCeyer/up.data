@@ -952,7 +952,7 @@ Returns: Permutation list of row indices.
 func dataArgsortStrDirect(vals: List<str>, valid: List<bool>, ascending: bool) -> List<int>
 ```
 
-Direct in-place mergesort of row indices using string keys and null-last ordering.
+Direct stable argsort of row indices using native `List.sort(cmp)` over string keys and null-last ordering.
 
 Parameters:
 - `vals`: String sort keys.
@@ -1994,7 +1994,7 @@ Returns: Zero-padded decimal string.
 func dtDaysFromCivil(year: int, month: int, day: int) -> int
 ```
 
-Convert proleptic Gregorian (year, month 1..12, day 1..31) to days since 1970-01-01 (Howard Hinnant algorithm).
+Convert proleptic Gregorian (year, month 1..12, day 1..31) to days since 1970-01-01 using native `date.of`.
 
 Parameters:
 - `year`: Civil year.
@@ -2009,7 +2009,7 @@ Returns: Signed days since 1970-01-01.
 func dtCivilFromDays(days: int) -> List<int>
 ```
 
-Convert signed days since 1970-01-01 into [year, month, day] (Howard Hinnant algorithm).
+Convert signed days since 1970-01-01 into [year, month, day] using native `date.fromUnix`.
 
 Parameters:
 - `days`: Signed days since 1970-01-01.
@@ -8057,11 +8057,10 @@ Apache Thrift Compact Protocol wire encoder/decoder, RLE/BitPacked hybrid codec,
 class PqBuf
 ```
 
-Growable little-endian byte buffer for Thrift Compact Protocol and Parquet page encoding.
+Growable little-endian byte buffer for Thrift Compact Protocol and Parquet page encoding, backed by native `ByteBuf`.
 
 Fields:
-- `data: Bytes`
-- `pos: int`
+- `buf: ByteBuf`
 
 ### `PqBuf.init`
 
@@ -8074,16 +8073,15 @@ Initialize a growable PqBuf with an initial byte capacity.
 Parameters:
 - `initCap`: Initial allocation size in bytes.
 
-### `PqBuf.ensure`
+### `PqBuf.len`
 
 ```up
-func PqBuf.ensure(need: int) -> nil
+func PqBuf.len() -> int
 ```
 
-Ensure at least need additional bytes can be appended without overflow.
+Return the current number of written bytes.
 
-Parameters:
-- `need`: Additional bytes required.
+Returns: Written byte length.
 
 ### `PqBuf.writeU8`
 
@@ -8994,7 +8992,7 @@ Returns: Offset to the encoded Schema table.
 ### `arrowAppendBodyBuffer`
 
 ```up
-func arrowAppendBodyBuffer(bodyBuf: PqBuf, raw: Bytes, bufOffs: List<int>, bufLens: List<int>) -> nil
+func arrowAppendBodyBuffer(bodyBuf: ByteBuf, raw: Bytes, bufOffs: List<int>, bufLens: List<int>) -> nil
 ```
 
 Append an 8-byte aligned raw buffer into bodyBuf and record its [offset, length] into bufOffs/bufLens.
@@ -9021,7 +9019,7 @@ Returns: Validity bitmap Bytes (0 length if allValid).
 ### `arrowWriteEncapsulatedMsg`
 
 ```up
-func arrowWriteEncapsulatedMsg(out: PqBuf, fbBytes: Bytes) -> int
+func arrowWriteEncapsulatedMsg(out: ByteBuf, fbBytes: Bytes) -> int
 ```
 
 Write an encapsulated Arrow IPC message (continuation 0xFFFFFFFF + padded metaLen + flatbuf + zero padding).

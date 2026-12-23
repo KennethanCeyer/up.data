@@ -426,16 +426,9 @@ func dataArgsortFloat(vals: List<float>, valid: List<bool>, ascending: bool) -> 
 ## @param b Second string.
 ## @return Negative if a < b, 0 if equal, positive if a > b.
 func dataStrCmp(a: str, b: str) -> int {
-    na = len(a)
-    nb = len(b)
-    n = na
-    if nb < n { n = nb }
-    for i in range(n) {
-        ba = a.byteAt(i)
-        bb = b.byteAt(i)
-        if ba != bb { return ba - bb }
-    }
-    return na - nb
+    if a < b { return -1 }
+    if a > b { return 1 }
+    return 0
 }
 
 ## Stable O(n) radix argsort of row indices using integer keys and null-last ordering.
@@ -503,7 +496,7 @@ func dataArgsortInt(vals: List<int>, valid: List<bool>, ascending: bool) -> List
     return idx
 }
 
-## Direct in-place mergesort of row indices using string keys and null-last ordering.
+## Direct stable argsort of row indices using native `List.sort(cmp)` over string keys and null-last ordering.
 ##
 ## @param vals String sort keys.
 ## @param valid Validity mask aligned with vals.
@@ -514,42 +507,25 @@ func dataArgsortStrDirect(vals: List<str>, valid: List<bool>, ascending: bool) -
     idx = listFill(n, 0)
     for i in range(n) { idx[i] = i }
     if n <= 1 { return idx }
-    buf = listFill(n, 0)
     allOk = len(valid) == 0
-    width = 1
-    while width < n {
-        left = 0
-        while left < n {
-            mid = left + width
-            if mid > n { mid = n }
-            right = left + width * 2
-            if right > n { right = n }
-            i = left
-            j = mid
-            k = left
-            while i < mid && j < right {
-                ai = idx[i]
-                bi = idx[j]
-                takeLeft = true
-                va = allOk || valid[ai]
-                vb = allOk || valid[bi]
-                if !va && vb { takeLeft = false }
-                else if va && !vb { takeLeft = true }
-                else if !va && !vb { takeLeft = ai <= bi }
-                else {
-                    cmp = dataStrCmp(vals[ai], vals[bi])
-                    if ascending { takeLeft = cmp <= 0 } else { takeLeft = cmp >= 0 }
-                }
-                if takeLeft { buf[k] = ai; i += 1 } else { buf[k] = bi; j += 1 }
-                k += 1
-            }
-            while i < mid { buf[k] = idx[i]; i += 1; k += 1 }
-            while j < right { buf[k] = idx[j]; j += 1; k += 1 }
-            left += width * 2
+    idx.sort((ai: int, bi: int) => {
+        va = allOk || valid[ai]
+        vb = allOk || valid[bi]
+        if !va && vb { return 1 }
+        if va && !vb { return -1 }
+        if !va && !vb { return ai - bi }
+        sa = vals[ai]
+        sb = vals[bi]
+        if sa < sb {
+            if ascending { return -1 }
+            return 1
         }
-        for p in range(n) { idx[p] = buf[p] }
-        width *= 2
-    }
+        if sa > sb {
+            if ascending { return 1 }
+            return -1
+        }
+        return 0
+    })
     return idx
 }
 
@@ -739,15 +715,12 @@ func Series.valueCounts() -> List<ValueCount> {
             }
         }
     }
-    m = len(order)
-    cvals = listFill(m, 0.0)
-    for i in range(m) { cvals[i] = float(counts.get(order[i])) }
-    perm = dataArgsortFloat(cvals, List<bool>(), false)
     out = List<ValueCount>()
-    for i in range(m) {
-        k = order[perm[i]]
+    for i in range(len(order)) {
+        k = order[i]
         out.push(ValueCount(k, counts.get(k)))
     }
+    out.sort((a: ValueCount, b: ValueCount) => b.count - a.count)
     return out
 }
 

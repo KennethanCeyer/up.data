@@ -82,13 +82,13 @@ func pqCodecFromName(compression: str) -> int {
 ## @return Uncompressed PLAIN value bytes.
 func pqEncodePlainValues(col: Series) -> Bytes {
     nr = col.len()
-    buf = PqBuf(nr * 8 + 16)
+    buf = bytes.buf(nr * 8 + 16)
     if col.dtype == DTYPE_FLOAT {
-        for i in range(nr) { if col.isValidAt(i) { buf.writeF64Le(col.fvals[i]) } }
+        for i in range(nr) { if col.isValidAt(i) { _ = buf.pushF64Le(col.fvals[i]) } }
     } else if col.dtype == DTYPE_DATE {
-        for i in range(nr) { if col.isValidAt(i) { buf.writeI32Le(col.ivals[i]) } }
+        for i in range(nr) { if col.isValidAt(i) { _ = buf.pushU32Le(col.ivals[i]) } }
     } else if col.dtype == DTYPE_INT || col.dtype == DTYPE_TIMESTAMP || col.dtype == DTYPE_DURATION {
-        for i in range(nr) { if col.isValidAt(i) { buf.writeI64Le(col.ivals[i]) } }
+        for i in range(nr) { if col.isValidAt(i) { _ = buf.pushI64Le(col.ivals[i]) } }
     } else if col.dtype == DTYPE_BOOL {
         curByte = 0
         bitIdx = 0
@@ -96,16 +96,16 @@ func pqEncodePlainValues(col: Series) -> Bytes {
             if col.isValidAt(i) {
                 if col.bvals[i] { curByte = curByte | (1 << bitIdx) }
                 bitIdx += 1
-                if bitIdx == 8 { buf.writeU8(curByte); curByte = 0; bitIdx = 0 }
+                if bitIdx == 8 { _ = buf.push(curByte); curByte = 0; bitIdx = 0 }
             }
         }
-        if bitIdx > 0 { buf.writeU8(curByte) }
+        if bitIdx > 0 { _ = buf.push(curByte) }
     } else {
         for i in range(nr) {
             if col.isValidAt(i) {
-                sb = bytes.fromStr(col.atStr(i))
-                buf.writeI32Le(sb.len())
-                buf.writeBytes(sb)
+                s = col.atStr(i)
+                _ = buf.pushU32Le(len(s))
+                if len(s) > 0 { _ = buf.pushStr(s) }
             }
         }
     }
@@ -215,38 +215,38 @@ func encodeParquet(df: DataFrame, compression: str) -> Bytes {
     codec = pqCodecFromName(compression)
     nc = df.ncols()
     nr = df.nrows()
-    out = PqBuf(4096)
-    out.writeStrRaw("PAR1")
+    out = bytes.buf(4096)
+    _ = out.pushStr("PAR1")
     colOffsets = listFill(nc, 0)
     colUncompSizes = listFill(nc, 0)
     colCompSizes = listFill(nc, 0)
 
     for ci in range(nc) {
         col = df.cols[ci]
-        colOffsets[ci] = out.pos
+        colOffsets[ci] = out.len()
         valid = listFill(nr, true)
         if !col.allValid {
             for r in range(nr) { valid[r] = col.valid[r] }
         }
         defRle = pqEncodeRleBoolLevels(valid)
         valBytes = pqEncodePlainValues(col)
-        pageBuf = PqBuf(4 + defRle.len() + valBytes.len())
-        pageBuf.writeI32Le(defRle.len())
-        pageBuf.writeBytes(defRle)
-        pageBuf.writeBytes(valBytes)
+        pageBuf = bytes.buf(4 + defRle.len() + valBytes.len())
+        _ = pageBuf.pushU32Le(defRle.len())
+        if defRle.len() > 0 { _ = pageBuf.pushBytes(defRle) }
+        if valBytes.len() > 0 { _ = pageBuf.pushBytes(valBytes) }
         rawPage = pageBuf.toBytes()
         compPage = pqCompressPage(rawPage, codec)
         hdrBytes = pqEncodeDataPageHeader(nr, rawPage.len(), compPage.len())
-        out.writeBytes(hdrBytes)
-        out.writeBytes(compPage)
+        _ = out.pushBytes(hdrBytes)
+        if compPage.len() > 0 { _ = out.pushBytes(compPage) }
         colUncompSizes[ci] = hdrBytes.len() + rawPage.len()
         colCompSizes[ci] = hdrBytes.len() + compPage.len()
     }
 
     footer = pqEncodeFooter(df, codec, colOffsets, colUncompSizes, colCompSizes)
-    out.writeBytes(footer)
-    out.writeI32Le(footer.len())
-    out.writeStrRaw("PAR1")
+    _ = out.pushBytes(footer)
+    _ = out.pushU32Le(footer.len())
+    _ = out.pushStr("PAR1")
     return out.toBytes()
 }
 

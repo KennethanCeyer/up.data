@@ -19,7 +19,8 @@ import { buildInferredSeries, dataStripBom } from codec.schema
 ## @param s Raw string.
 ## @return JSON-escaped inner string (without surrounding quotes).
 func dataEscapeJson(s: str) -> str {
-    return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    q = json.quote(s)
+    return q.slice(1, len(q) - 1)
 }
 
 ## Convert a single scalar Json value into a string cell suitable for type inference.

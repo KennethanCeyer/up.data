@@ -8,7 +8,6 @@ import {
     seriesBool, seriesDate, seriesDuration, seriesFloat, seriesInt, seriesStr, seriesTimestamp
 } from series
 import { DataFrame, dfEmpty } from df.core
-import { PqBuf } from codec.parquet_thrift
 
 ## Minimal right-to-left FlatBuffers binary builder for Apache Arrow IPC messages and footers.
 class FbWriter {
@@ -375,14 +374,14 @@ func arrowBuildSchema(fb: FbWriter, df: DataFrame) -> int {
 ## @param raw Raw bytes to append.
 ## @param bufOffs Output list of buffer offsets.
 ## @param bufLens Output list of buffer byte lengths.
-func arrowAppendBodyBuffer(bodyBuf: PqBuf, raw: Bytes, bufOffs: List<int>, bufLens: List<int>) {
-    off = bodyBuf.pos
+func arrowAppendBodyBuffer(bodyBuf: ByteBuf, raw: Bytes, bufOffs: List<int>, bufLens: List<int>) {
+    off = bodyBuf.len()
     n = raw.len()
     bufOffs.push(off)
     bufLens.push(n)
-    bodyBuf.writeBytes(raw)
-    pad = (8 - (bodyBuf.pos & 7)) & 7
-    for _ in range(pad) { bodyBuf.writeU8(0) }
+    if n > 0 { _ = bodyBuf.pushBytes(raw) }
+    pad = (8 - (bodyBuf.len() & 7)) & 7
+    for _ in range(pad) { _ = bodyBuf.push(0) }
 }
 
 ## Pack a Series validity bitmap into an Arrow IPC bitmap Bytes buffer (empty Bytes when allValid).
@@ -407,13 +406,13 @@ func arrowPackValidity(col: Series) -> Bytes {
 ## @param out Destination file buffer.
 ## @param fbBytes Raw FlatBuffer Message bytes.
 ## @return Total encapsulated metadata length written (including 8-byte prefix and padding).
-func arrowWriteEncapsulatedMsg(out: PqBuf, fbBytes: Bytes) -> int {
+func arrowWriteEncapsulatedMsg(out: ByteBuf, fbBytes: Bytes) -> int {
     pad = (8 - (fbBytes.len() & 7)) & 7
     metaLen = fbBytes.len() + pad
-    out.writeI32Le(-1) # 0xFFFFFFFF continuation token
-    out.writeI32Le(metaLen)
-    out.writeBytes(fbBytes)
-    for _ in range(pad) { out.writeU8(0) }
+    _ = out.pushU32Le(-1) # 0xFFFFFFFF continuation token
+    _ = out.pushU32Le(metaLen)
+    if fbBytes.len() > 0 { _ = out.pushBytes(fbBytes) }
+    for _ in range(pad) { _ = out.push(0) }
     return 8 + metaLen
 }
 
@@ -424,10 +423,9 @@ func arrowWriteEncapsulatedMsg(out: PqBuf, fbBytes: Bytes) -> int {
 func encodeArrowIpc(df: DataFrame) -> Bytes {
     nc = df.ncols()
     nr = df.nrows()
-    out = PqBuf(4096)
+    out = bytes.buf(4096)
     # Leading magic "ARROW1\0\0"
-    out.writeStrRaw("ARROW1")
-    out.writeU8(0); out.writeU8(0)
+    _ = out.pushStr("ARROW1").push(0).push(0)
 
     # 1. Schema Message
     fbS = FbWriter(512)
@@ -441,7 +439,7 @@ func encodeArrowIpc(df: DataFrame) -> Bytes {
     _ = arrowWriteEncapsulatedMsg(out, schemaMsg)
 
     # 2. RecordBatch body buffers + FieldNodes
-    body = PqBuf(nr * nc * 8 + 64)
+    body = bytes.buf(nr * nc * 8 + 64)
     bufOffs = List<int>()
     bufLens = List<int>()
     nullCounts = listFill(nc, 0)
@@ -474,18 +472,18 @@ func encodeArrowIpc(df: DataFrame) -> Bytes {
         } else {
             offBuf = bytes.alloc((nr + 1) * 4)
             po = c.bytesPtr(offBuf)
-            strData = PqBuf(nr * 8 + 16)
+            strData = bytes.buf(nr * 8 + 16)
             po.writeI32(0, 0)
             for i in range(nr) {
-                if col.isValidAt(i) { strData.writeStrRaw(col.atStr(i)) }
-                po.writeI32((i + 1) * 4, strData.pos)
+                if col.isValidAt(i) { _ = strData.pushStr(col.atStr(i)) }
+                po.writeI32((i + 1) * 4, strData.len())
             }
             arrowAppendBodyBuffer(body, offBuf, bufOffs, bufLens)
             arrowAppendBodyBuffer(body, strData.toBytes(), bufOffs, bufLens)
         }
     }
     bodyBytes = body.toBytes()
-    batchFileOff = out.pos
+    batchFileOff = out.len()
 
     # RecordBatch Message FlatBuffer
     fbB = FbWriter(512)
@@ -522,11 +520,11 @@ func encodeArrowIpc(df: DataFrame) -> Bytes {
     fbB.addI64(3, bodyBytes.len())
     rbMsg = fbB.finish(fbB.endTable())
     rbMetaLen = arrowWriteEncapsulatedMsg(out, rbMsg)
-    out.writeBytes(bodyBytes)
+    if bodyBytes.len() > 0 { _ = out.pushBytes(bodyBytes) }
 
     # 3. End-of-Stream (EOS)
-    out.writeI32Le(-1)
-    out.writeI32Le(0)
+    _ = out.pushU32Le(-1)
+    _ = out.pushU32Le(0)
 
     # 4. Footer FlatBuffer
     fbF = FbWriter(512)
@@ -544,9 +542,9 @@ func encodeArrowIpc(df: DataFrame) -> Bytes {
     fbF.addOffset(1, fSchOff)
     fbF.addOffset(3, blocksVec)
     footerBytes = fbF.finish(fbF.endTable())
-    out.writeBytes(footerBytes)
-    out.writeI32Le(footerBytes.len())
-    out.writeStrRaw("ARROW1")
+    _ = out.pushBytes(footerBytes)
+    _ = out.pushU32Le(footerBytes.len())
+    _ = out.pushStr("ARROW1")
     return out.toBytes()
 }
 

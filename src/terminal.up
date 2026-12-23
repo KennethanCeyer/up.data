@@ -1,34 +1,17 @@
 # up.data: Rich Unicode terminal table rendering (UTF-8/CJK width-aware, head/tail ellipsis) and upnote display serialization
 
+import json
+import strings
 import { DTYPE_FLOAT, DTYPE_INT, dtypeName } from series
 import { DataFrame } from df
-import { dataEscapeJson, dfToJson } from codec
+import { dfToJson } from codec
 
 ## Check whether a Unicode codepoint occupies two terminal cells (Hangul, CJK, Fullwidth, or wide Emoji).
 ##
 ## @param cp Unicode scalar codepoint value.
 ## @return True when the character renders double-width in monospace terminals.
 func dataIsWideCodepoint(cp: int) -> bool {
-    if cp < 4352 { return false }
-    # Hangul Jamo (U+1100..U+115F)
-    if cp <= 4447 { return true }
-    # Angle brackets (U+2329..U+232A)
-    if cp == 9001 || cp == 9002 { return true }
-    # CJK Radicals, Ideographs, Kana, Bopomofo, Hangul Compat Jamo, Enclosed CJK (U+2E80..U+A4CF, excl U+303F)
-    if cp >= 11904 && cp <= 42191 && cp != 12351 { return true }
-    # Hangul Jamo Extended-A (U+A960..U+A97F)
-    if cp >= 43360 && cp <= 43391 { return true }
-    # Hangul Syllables (U+AC00..U+D7A3)
-    if cp >= 44032 && cp <= 55203 { return true }
-    # CJK Compatibility Ideographs (U+F900..U+FAFF)
-    if cp >= 63744 && cp <= 64255 { return true }
-    # Vertical & CJK Compatibility Forms (U+FE10..U+FE19, U+FE30..U+FE6F)
-    if (cp >= 65040 && cp <= 65049) || (cp >= 65072 && cp <= 65135) { return true }
-    # Fullwidth Forms (U+FF00..U+FF60, U+FFE0..U+FFE6)
-    if (cp >= 65280 && cp <= 65376) || (cp >= 65504 && cp <= 65510) { return true }
-    # Emoji & Supplementary CJK Ideographs (U+1F300..U+1FAFF, U+20000..U+3FFFD)
-    if (cp >= 127744 && cp <= 129791) || (cp >= 131072 && cp <= 262141) { return true }
-    return false
+    return strings.charWidth(cp) == 2
 }
 
 ## Check whether a Unicode codepoint is zero-width (combining diacritical marks, variation selectors, zero-width joiners, or BOM).
@@ -36,11 +19,7 @@ func dataIsWideCodepoint(cp: int) -> bool {
 ## @param cp Unicode scalar codepoint value.
 ## @return True when the character occupies zero terminal columns.
 func dataIsZeroWidthCodepoint(cp: int) -> bool {
-    if cp < 32 || cp == 127 { return true }
-    if cp >= 768 && cp <= 879 { return true }
-    if cp >= 8203 && cp <= 8205 { return true }
-    if (cp >= 65024 && cp <= 65039) || cp == 65279 { return true }
-    return false
+    return strings.charWidth(cp) == 0
 }
 
 ## Compute the terminal monospace display width of a UTF-8 string (accounting for Hangul/CJK wide glyphs and zero-width marks).
@@ -53,34 +32,18 @@ func dataDisplayWidth(text: str) -> int {
     w = 0
     while i < n {
         b0 = text.byteAt(i)
-        if b0 < 128 {
-            if b0 == 9 {
-                w += 2
-            } else if b0 >= 32 && b0 != 127 {
-                w += 1
-            }
+        if b0 == b'\t' {
+            w += 2
             i += 1
             continue
         }
-        cp = 0
-        step = 1
-        if (b0 & 224) == 192 && i + 1 < n {
-            cp = ((b0 & 31) << 6) | (text.byteAt(i + 1) & 63)
-            step = 2
-        } else if (b0 & 240) == 224 && i + 2 < n {
-            cp = ((b0 & 15) << 12) | ((text.byteAt(i + 1) & 63) << 6) | (text.byteAt(i + 2) & 63)
-            step = 3
-        } else if (b0 & 248) == 240 && i + 3 < n {
-            cp = ((b0 & 7) << 18) | ((text.byteAt(i + 1) & 63) << 12) | ((text.byteAt(i + 2) & 63) << 6) | (text.byteAt(i + 3) & 63)
-            step = 4
-        } else {
+        step = strings.utf8ByteLen(b0)
+        if i + step > n {
             w += 1
             i += 1
             continue
         }
-        if !dataIsZeroWidthCodepoint(cp) {
-            if dataIsWideCodepoint(cp) { w += 2 } else { w += 1 }
-        }
+        w += strings.charWidth(text.codePointAt(i))
         i += step
     }
     return w
@@ -106,24 +69,12 @@ func dataSanitizeCell(text: str, maxWidth: int) -> str {
     endByte = 0
     while i < n {
         b0 = clean.byteAt(i)
-        step = 1
+        step = strings.utf8ByteLen(b0)
         cw = 1
-        if b0 < 128 {
-            if b0 < 32 || b0 == 127 { cw = 0 }
-        } else if (b0 & 224) == 192 && i + 1 < n {
-            cp = ((b0 & 31) << 6) | (clean.byteAt(i + 1) & 63)
-            step = 2
-            if dataIsZeroWidthCodepoint(cp) { cw = 0 }
-        } else if (b0 & 240) == 224 && i + 2 < n {
-            cp = ((b0 & 15) << 12) | ((clean.byteAt(i + 1) & 63) << 6) | (clean.byteAt(i + 2) & 63)
-            step = 3
-            if dataIsZeroWidthCodepoint(cp) { cw = 0 }
-            else if dataIsWideCodepoint(cp) { cw = 2 }
-        } else if (b0 & 248) == 240 && i + 3 < n {
-            cp = ((b0 & 7) << 18) | ((clean.byteAt(i + 1) & 63) << 12) | ((clean.byteAt(i + 2) & 63) << 6) | (clean.byteAt(i + 3) & 63)
-            step = 4
-            if dataIsZeroWidthCodepoint(cp) { cw = 0 }
-            else if dataIsWideCodepoint(cp) { cw = 2 }
+        if i + step > n {
+            step = 1
+        } else {
+            cw = strings.charWidth(clean.codePointAt(i))
         }
         if w + cw > limit { break }
         w += cw
@@ -157,9 +108,7 @@ func dataPadCell(text: str, width: int, rightAlign: bool) -> str {
 ## @param count Repetition count.
 ## @return Repeated string.
 func dataRepeatChar(ch: str, count: int) -> str {
-    sb = StrBuf()
-    for i in range(count) { sb.append(ch) }
-    return sb.str()
+    return ch.repeat(count)
 }
 
 ## Append a Unicode horizontal box border line into sb.
@@ -300,7 +249,7 @@ func toUpnoteTableJson(df: DataFrame) -> str {
     for c in range(df.ncols()) {
         if c > 0 { sb.append(",") }
         col = df.cols[c]
-        sb.append("{\"name\":\"" + dataEscapeJson(col.name) + "\",\"dtype\":\"" + dtypeName(col.dtype) + "\"}")
+        sb.append("{\"name\":" + json.quote(col.name) + ",\"dtype\":\"" + dtypeName(col.dtype) + "\"}")
     }
     sb.append("],\"rows\":" + dfToJson(df) + "}")
     return sb.str()
