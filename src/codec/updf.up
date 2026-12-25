@@ -440,8 +440,8 @@ func decodeUpdfStripedProjected(data: Bytes, keepCols: List<str>) -> DataFrame {
 
     keepMask = listFill(nc, true)
     if len(keepCols) > 0 {
-        kset = Map<str, bool>()
-        for i in range(len(keepCols)) { kset.set(keepCols[i], true) }
+        kset = Set<str>()
+        for i in range(len(keepCols)) { kset.add(keepCols[i]) }
         for colIdx in range(nc) { keepMask[colIdx] = kset.has(names[colIdx]) }
     }
 
@@ -611,8 +611,8 @@ func decodeUpdfV2Projected(data: Bytes, keepCols: List<str>) -> DataFrame {
 
     keepMask = listFill(nc, true)
     if len(keepCols) > 0 {
-        kset = Map<str, bool>()
-        for i in range(len(keepCols)) { kset.set(keepCols[i], true) }
+        kset = Set<str>()
+        for i in range(len(keepCols)) { kset.add(keepCols[i]) }
         for colIdx in range(nc) { keepMask[colIdx] = kset.has(names[colIdx]) }
     }
 

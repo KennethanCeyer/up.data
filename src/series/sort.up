@@ -677,13 +677,13 @@ func Series.unique() -> List<str> {
         }
         return out
     }
-    seen = Map<str, bool>()
+    seen = Set<str>()
     out = List<str>()
     for i in range(this.nrows) {
         if this.isValidAt(i) {
             k = this.atStr(i)
             if !seen.has(k) {
-                seen.set(k, true)
+                seen.add(k)
                 out.push(k)
             }
         }
@@ -761,8 +761,8 @@ func Series.sortValues(ascending: bool) -> Series {
 ## @param targets Allowed string values.
 ## @return Boolean mask indicating membership.
 func Series.isin(targets: List<str>) -> List<bool> {
-    lookup = Map<str, bool>()
-    for i in range(len(targets)) { lookup.set(targets[i], true) }
+    lookup = Set<str>()
+    for i in range(len(targets)) { lookup.add(targets[i]) }
     n = this.nrows
     out = listFill(n, false)
     if this.isDict && n > 0 {

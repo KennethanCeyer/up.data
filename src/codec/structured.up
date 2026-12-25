@@ -55,7 +55,7 @@ func dataJsonScalarCell(v: Json) -> str {
 func dfFromJsonObjects(rows: List<Json>) -> DataFrame {
     validRows = List<Json>()
     colNames = List<str>()
-    seen = Map<str, bool>()
+    seen = Set<str>()
     for i in range(len(rows)) {
         obj = rows[i]
         if obj.kind() != "object" { continue }
@@ -65,7 +65,7 @@ func dfFromJsonObjects(rows: List<Json>) -> DataFrame {
         for k in range(len(keys)) {
             kn = "" + keys[k]
             if !seen.has(kn) {
-                seen.set(kn, true)
+                seen.add(kn)
                 colNames.push(kn)
             }
         }

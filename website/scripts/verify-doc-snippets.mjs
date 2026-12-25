@@ -72,7 +72,7 @@ async function ensureSsrEmitted() {
   const refJs = path.join(ssrDir, "data", "reference.js");
   if (!fs.existsSync(docsJs) || !fs.existsSync(siteJs) || !fs.existsSync(refJs) || WRITE_MODE) {
     const bin = resolveUptrans();
-    await execFileAsync(bin, ["emit-js", "src", "-o", ".ssr", "--no-check"], { cwd: websiteDir });
+    await execFileAsync(bin, ["emit-js", "src", "-o", ".ssr"], { cwd: websiteDir });
   }
   const stamp = `?t=${Date.now()}`;
   const [docsMod, siteMod, refMod] = await Promise.all([
@@ -437,7 +437,7 @@ async function main() {
     updateDocOutputsInSourceFiles(docUpdates);
     updateSiteOutputsInSourceFile(siteUpdates);
     console.log(
-      `[verify-doc-snippets] Wrote verified up 0.4.2 outputs for ${docUpdates.length} doc + ${siteUpdates.length} site snippets (total ${results.length}/${results.length} executed, 0 skipped).`
+      `[verify-doc-snippets] Wrote verified up 0.5.1 outputs for ${docUpdates.length} doc + ${siteUpdates.length} site snippets (total ${results.length}/${results.length} executed, 0 skipped).`
     );
   } else {
     const counts = results.reduce((acc, r) => {

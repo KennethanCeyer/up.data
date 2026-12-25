@@ -920,7 +920,7 @@ func DataFrame.duplicated(subset: List<str>) -> List<bool> {
     if len(keyCols) == 0 { keyCols = this.columns() }
     cols = List<Series>()
     for k in range(len(keyCols)) { cols.push(this.col(keyCols[k])) }
-    seen = Map<str, bool>()
+    seen = Set<str>()
     out = listFill(n, false)
     for i in range(n) {
         sb = StrBuf()
@@ -931,7 +931,7 @@ func DataFrame.duplicated(subset: List<str>) -> List<bool> {
         }
         key = sb.str()
         if seen.has(key) { out[i] = true }
-        else { seen.set(key, true) }
+        else { seen.add(key) }
     }
     return out
 }

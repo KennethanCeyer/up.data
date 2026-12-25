@@ -122,22 +122,22 @@ test "Lazy vs Eager equivalence (optimized ON vs OFF) + telemetry proving Projec
     assertDfEq(resExpr.df, lfExpr.collectOpt(false))
 
     # Streaming chunked CSV & JSONL readers
-    csvChunks = [0]
-    csvSum = [0.0]
+    csvChunks = 0
+    csvSum = 0.0
     totCsv = readCsvChunked(csvPath, 3, chunk => {
-        csvChunks[0] = csvChunks[0] + 1
-        csvSum[0] = csvSum[0] + chunk.col("revenue").sum()
+        csvChunks += 1
+        csvSum += chunk.col("revenue").sum()
     })
     assertEq(totCsv, 10)
-    assertEq(csvChunks[0], 4) # ceil(10 / 3) = 4 chunks
-    assert(approx(csvSum[0], base.col("revenue").sum(), 0.001))
+    assertEq(csvChunks, 4) # ceil(10 / 3) = 4 chunks
+    assert(approx(csvSum, base.col("revenue").sum(), 0.001))
 
-    jsonlChunks = [0]
+    jsonlChunks = 0
     totJsonl = readJsonlChunked(jsonlPath, 4, chunk => {
-        jsonlChunks[0] = jsonlChunks[0] + 1
+        jsonlChunks += 1
     })
     assertEq(totJsonl, 10)
-    assertEq(jsonlChunks[0], 3) # ceil(10 / 4) = 3 chunks
+    assertEq(jsonlChunks, 3) # ceil(10 / 4) = 3 chunks
 
     _ = file.remove(csvPath)
     _ = file.remove(jsonlPath)

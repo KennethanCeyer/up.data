@@ -218,7 +218,7 @@ func csvSliceLooksInt(p: Ptr, s: int, e: int) -> bool {
     if b - a > 18 { return false }
     while a < b {
         ch = p.readU8(a)
-        if ch < 48 || ch > 57 { return false }
+        if ch < b'0' || ch > b'9' { return false }
         a += 1
     }
     return true
@@ -233,11 +233,11 @@ func csvSliceLooksInt(p: Ptr, s: int, e: int) -> bool {
 func csvSliceLooksFloat(p: Ptr, s: int, e: int) -> bool {
     a = s
     b = e
-    while a < b && p.readU8(a) <= 32 { a += 1 }
-    while b > a && p.readU8(b - 1) <= 32 { b -= 1 }
+    while a < b && p.readU8(a) <= b' ' { a += 1 }
+    while b > a && p.readU8(b - 1) <= b' ' { b -= 1 }
     if a >= b { return false }
     c0 = p.readU8(a)
-    if c0 == 45 || c0 == 43 {
+    if c0 == b'-' || c0 == b'+' {
         a += 1
         if a >= b { return false }
     }
@@ -246,12 +246,12 @@ func csvSliceLooksFloat(p: Ptr, s: int, e: int) -> bool {
     hasExp = false
     while a < b {
         ch = p.readU8(a)
-        if ch >= 48 && ch <= 57 { hasDigit = true }
-        else if ch == 46 && !hasDot && !hasExp { hasDot = true }
-        else if (ch == 101 || ch == 69) && hasDigit && !hasExp {
+        if ch >= b'0' && ch <= b'9' { hasDigit = true }
+        else if ch == b'.' && !hasDot && !hasExp { hasDot = true }
+        else if (ch == b'e' || ch == b'E') && hasDigit && !hasExp {
             hasExp = true
             hasDigit = false
-            if a + 1 < b && (p.readU8(a + 1) == 43 || p.readU8(a + 1) == 45) { a += 1 }
+            if a + 1 < b && (p.readU8(a + 1) == b'+' || p.readU8(a + 1) == b'-') { a += 1 }
         } else {
             return false
         }
@@ -269,16 +269,16 @@ func csvSliceLooksFloat(p: Ptr, s: int, e: int) -> bool {
 func csvSliceLooksBool(p: Ptr, s: int, e: int) -> bool {
     a = s
     b = e
-    while a < b && p.readU8(a) <= 32 { a += 1 }
-    while b > a && p.readU8(b - 1) <= 32 { b -= 1 }
+    while a < b && p.readU8(a) <= b' ' { a += 1 }
+    while b > a && p.readU8(b - 1) <= b' ' { b -= 1 }
     n = b - a
     if n == 4 {
         c0 = p.readU8(a); c1 = p.readU8(a + 1); c2 = p.readU8(a + 2); c3 = p.readU8(a + 3)
-        return (c0 == 116 || c0 == 84) && (c1 == 114 || c1 == 82) && (c2 == 117 || c2 == 85) && (c3 == 101 || c3 == 69)
+        return (c0 == b't' || c0 == b'T') && (c1 == b'r' || c1 == b'R') && (c2 == b'u' || c2 == b'U') && (c3 == b'e' || c3 == b'E')
     }
     if n == 5 {
         c0 = p.readU8(a); c1 = p.readU8(a + 1); c2 = p.readU8(a + 2); c3 = p.readU8(a + 3); c4 = p.readU8(a + 4)
-        return (c0 == 102 || c0 == 70) && (c1 == 97 || c1 == 65) && (c2 == 108 || c2 == 76) && (c3 == 115 || c3 == 83) && (c4 == 101 || c4 == 69)
+        return (c0 == b'f' || c0 == b'F') && (c1 == b'a' || c1 == b'A') && (c2 == b'l' || c2 == b'L') && (c3 == b's' || c3 == b'S') && (c4 == b'e' || c4 == b'E')
     }
     return false
 }

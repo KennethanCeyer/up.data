@@ -34,18 +34,18 @@ jobs:
       - name: Install dependencies
         working-directory: website
         run: npm install --no-audit --no-fund
-      - name: Install up v0.5.0 toolchain
+      - name: Install up v0.5.1 toolchain
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.5.0/install.sh | UP_VERSION=v0.5.0 sh
+          curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.5.1/install.sh | UP_VERSION=v0.5.1 sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$PATH"
           up version --verbose
       - name: Install uptrans compiler
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -fsSL "https://github.com/KennethanCeyer/uptrans/releases/download/v0.3.0/uptrans-linux-x86_64" -o "$HOME/.local/bin/uptrans"
+          curl -fsSL "https://github.com/KennethanCeyer/uptrans/releases/download/v0.3.1/uptrans-linux-x86_64" -o "$HOME/.local/bin/uptrans"
           chmod +x "$HOME/.local/bin/uptrans"
           echo "UPTRANS_BIN=$HOME/.local/bin/uptrans" >> "$GITHUB_ENV"
           echo "UPX_BIN=$HOME/.local/bin/uptrans" >> "$GITHUB_ENV"

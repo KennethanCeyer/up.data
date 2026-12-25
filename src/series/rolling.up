@@ -170,22 +170,22 @@ func Series.fillNull(strategy: str) -> Series {
     if st == "zero" { return this.fillnaFloat(0.0) }
     if st == "mean" {
         m = this.mean()
-        if m != m { return this }
+        if math.isNaN(m) { return this }
         return this.fillnaFloat(m)
     }
     if st == "median" {
         m = this.median()
-        if m != m { return this }
+        if math.isNaN(m) { return this }
         return this.fillnaFloat(m)
     }
     if st == "min" {
         m = this.min()
-        if m != m { return this }
+        if math.isNaN(m) { return this }
         return this.fillnaFloat(m)
     }
     if st == "max" {
         m = this.max()
-        if m != m { return this }
+        if math.isNaN(m) { return this }
         return this.fillnaFloat(m)
     }
     throw Error("Unsupported fillNull strategy: " + strategy)

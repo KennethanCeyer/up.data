@@ -197,13 +197,13 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
     handled.writeI64(0, 1)
     sameKey = leftKey == rightKey
     outCols = List<Series>()
-    used = Map<str, bool>()
+    used = Set<str>()
     if how == "left" || totalHits == nl {
         allRightValid = totalHits == nl
         for colIdx in range(left.ncols()) {
             lc = left.cols[colIdx]
             outCols.push(lc)
-            used.set(lc.name, true)
+            used.add(lc.name)
         }
         for colIdx in range(right.ncols()) {
             rc = right.cols[colIdx]
@@ -218,7 +218,7 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
         emptyIdx = c.alloc(8).ptr()
         for colIdx in range(left.ncols()) {
             s = left.cols[colIdx].takePtr(emptyIdx, 0, true)
-            outCols.push(s); used.set(s.name, true)
+            outCols.push(s); used.add(s.name)
         }
         for colIdx in range(right.ncols()) {
             rc = right.cols[colIdx]
@@ -240,7 +240,7 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
     }
     for colIdx in range(left.ncols()) {
         s = left.cols[colIdx].takePtr(pLOut, totalHits, true)
-        outCols.push(s); used.set(s.name, true)
+        outCols.push(s); used.add(s.name)
     }
     for colIdx in range(right.ncols()) {
         rc = right.cols[colIdx]
@@ -315,10 +315,10 @@ func dfJoinCross(left: DataFrame, right: DataFrame) -> DataFrame {
         for j in range(nr) { lIdx[p] = i; rIdx[p] = j; p += 1 }
     }
     outCols = List<Series>()
-    used = Map<str, bool>()
+    used = Set<str>()
     for colIdx in range(left.ncols()) {
         s = left.cols[colIdx].take(lIdx)
-        outCols.push(s); used.set(s.name, true)
+        outCols.push(s); used.add(s.name)
     }
     for colIdx in range(right.ncols()) {
         rc = right.cols[colIdx]
@@ -362,12 +362,12 @@ func joinCompositeKey(cols: List<Series>, r: int, okOut: List<bool>) -> str {
 ## @param rIdx Right row indices.
 ## @return Materialized joined DataFrame.
 func joinAssembleOutput(left: DataFrame, right: DataFrame, leftKeys: List<str>, rightKeys: List<str>, how: str, lIdx: List<int>, rIdx: List<int>) -> DataFrame {
-    sharedKeySet = Map<str, bool>()
+    sharedKeySet = Set<str>()
     for k in range(len(leftKeys)) {
-        if leftKeys[k] == rightKeys[k] { sharedKeySet.set(leftKeys[k], true) }
+        if leftKeys[k] == rightKeys[k] { sharedKeySet.add(leftKeys[k]) }
     }
     outCols = List<Series>()
-    used = Map<str, bool>()
+    used = Set<str>()
     for colIdx in range(left.ncols()) {
         lc = left.cols[colIdx]
         s = lc.take(lIdx)
@@ -375,7 +375,7 @@ func joinAssembleOutput(left: DataFrame, right: DataFrame, leftKeys: List<str>, 
             s = joinCoalesceKeySeries(lc, right.col(lc.name), lIdx, rIdx)
         }
         outCols.push(s)
-        used.set(s.name, true)
+        used.add(s.name)
     }
     for colIdx in range(right.ncols()) {
         rc = right.cols[colIdx]
@@ -669,14 +669,14 @@ func dfJoinAsofBy(left: DataFrame, right: DataFrame, keyCol: str, byCols: List<s
         }
     }
 
-    skipRight = Map<str, bool>()
-    skipRight.set(keyCol, true)
-    for k in range(len(byCols)) { skipRight.set(byCols[k], true) }
+    skipRight = Set<str>()
+    skipRight.add(keyCol)
+    for k in range(len(byCols)) { skipRight.add(byCols[k]) }
     outCols = List<Series>()
-    used = Map<str, bool>()
+    used = Set<str>()
     for colIdx in range(ls.ncols()) {
         outCols.push(ls.cols[colIdx])
-        used.set(ls.cols[colIdx].name, true)
+        used.add(ls.cols[colIdx].name)
     }
     for colIdx in range(rs.ncols()) {
         rc = rs.cols[colIdx]

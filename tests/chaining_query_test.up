@@ -269,7 +269,7 @@ test "pandas-grade DataFrame fluent chaining, GroupBy transforms, joins, reshape
     assertEq(df.duplicated(List<str>())[4], false)
 
     # Clean, dedup, closure filter/keep, closure assigns, column maps, casts, windows, pipe/tap
-    seenRows = [0]
+    seenRows = 0
     cleaned = df
         .dropnaCols(["tag"])
         .distinct()
@@ -300,11 +300,11 @@ test "pandas-grade DataFrame fluent chaining, GroupBy transforms, joins, reshape
         .rankCol("rev", "rk", true)
         .zscoreCol("rev", "zrev")
         .pipe(d => d.sortAsc("id"))
-        .tap(d => { seenRows[0] = d.nrows() })
+        .tap(d => { seenRows = d.nrows() })
         .skip(0)
         .limit(4)
 
-    assertEq(seenRows[0], 4)
+    assertEq(seenRows, 4)
     assertEq(cleaned.nrows(), 4)
     assert(cleaned.hasCol("unit"))
     assert(!cleaned.hasCol("bucket"))

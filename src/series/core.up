@@ -2,6 +2,7 @@
 
 import bytes
 import c
+import math
 import os
 import { dtFormatDuration, dtFormatIsoDate, dtFormatIsoTimestamp } from series.datetime
 
@@ -69,7 +70,7 @@ func dtypeName(dtype: int) -> str {
 ## @param decimals Maximum number of decimal places.
 ## @return Formatted string representation.
 func dataFormatFloat(v: float, decimals: int) -> str {
-    if (v != v) { return "NaN" }
+    if math.isNaN(v) { return "NaN" }
     if (v > 1e308 || v < -1e308) {
         if v < 0.0 { return "-Inf" }
         return "Inf"
@@ -635,7 +636,7 @@ func seriesFloat(name: str, vals: List<float>) -> Series {
     hasNan = false
     for i in range(n) {
         v = vals[i]
-        if v != v { hasNan = true; break }
+        if math.isNaN(v) { hasNan = true; break }
     }
     if !hasNan {
         s = Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), List<bool>())
@@ -646,7 +647,7 @@ func seriesFloat(name: str, vals: List<float>) -> Series {
     valid = listFill(n, true)
     for i in range(n) {
         v = vals[i]
-        if v != v { valid[i] = false }
+        if math.isNaN(v) { valid[i] = false }
     }
     return Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), valid)
 }
@@ -664,7 +665,7 @@ func seriesNullableFloat(name: str, vals: List<float>, valid: List<bool>) -> Ser
     for i in range(n) {
         if valid[i] {
             v = vals[i]
-            if v != v { hasNan = true; break }
+            if math.isNaN(v) { hasNan = true; break }
         }
     }
     if !hasNan {

@@ -531,7 +531,7 @@ class LazyFrame {
     func pushedProjection() -> List<str> {
         plan = this.optimizedOps()
         hasProj = false
-        needed = Map<str, bool>()
+        needed = Set<str>()
         ordered = List<str>()
         for i in range(len(plan)) {
             op = plan[i]
@@ -542,12 +542,12 @@ class LazyFrame {
                 hasProj = true
                 for c in range(len(op.colList)) {
                     cn = op.colList[c]
-                    if !needed.has(cn) { needed.set(cn, true); ordered.push(cn) }
+                    if !needed.has(cn) { needed.add(cn); ordered.push(cn) }
                 }
             } else if op.kind == LAZY_GROUPBY_AGG {
                 hasProj = true
-                if !needed.has(op.col) { needed.set(op.col, true); ordered.push(op.col) }
-                if !needed.has(op.strVal) { needed.set(op.strVal, true); ordered.push(op.strVal) }
+                if !needed.has(op.col) { needed.add(op.col); ordered.push(op.col) }
+                if !needed.has(op.strVal) { needed.add(op.strVal); ordered.push(op.strVal) }
             }
         }
         if !hasProj { return List<str>() }
@@ -555,11 +555,11 @@ class LazyFrame {
             op = plan[i]
             if op.kind == LAZY_GROUPBY_AGG { break }
             if op.isScanPushablePred() || op.kind == LAZY_SORT {
-                if !needed.has(op.col) { needed.set(op.col, true); ordered.push(op.col) }
+                if !needed.has(op.col) { needed.add(op.col); ordered.push(op.col) }
             } else if op.kind == LAZY_SORT_MULTI || op.kind == LAZY_DROP_DUPS {
                 for c in range(len(op.colList)) {
                     cn = op.colList[c]
-                    if !needed.has(cn) { needed.set(cn, true); ordered.push(cn) }
+                    if !needed.has(cn) { needed.add(cn); ordered.push(cn) }
                 }
             }
         }
@@ -574,7 +574,7 @@ class LazyFrame {
         filters = List<LazyOp>()
         rest = List<LazyOp>()
         seenBarrier = false
-        seenFilterSigs = Map<str, bool>()
+        seenFilterSigs = Set<str>()
         bestGt = Map<str, float>()
         bestLt = Map<str, float>()
         cseElim = 0
@@ -592,7 +592,7 @@ class LazyFrame {
                     cseElim += 1
                     continue
                 }
-                seenFilterSigs.set(sig, true)
+                seenFilterSigs.add(sig)
                 if op.kind == LAZY_FILTER_GT {
                     if bestGt.has(op.col) {
                         if op.numVal <= bestGt.get(op.col) { cseElim += 1; continue }

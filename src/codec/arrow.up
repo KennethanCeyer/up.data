@@ -687,13 +687,13 @@ func decodeArrowIpcProjected(raw: Bytes, columns: List<str>) -> DataFrame {
     n = raw.len()
     if n < 24 { throw Error("Invalid Arrow IPC file: truncated") }
     p = c.bytesPtr(raw)
-    if p.readU8(0) != 65 || p.readU8(1) != 82 || p.readU8(2) != 82 || p.readU8(3) != 79 || p.readU8(4) != 87 || p.readU8(5) != 49 {
+    if raw.get(0) != b'A' || raw.get(1) != b'R' || raw.get(2) != b'R' || raw.get(3) != b'O' || raw.get(4) != b'W' || raw.get(5) != b'1' {
         throw Error("Invalid Arrow IPC header magic (expected ARROW1)")
     }
-    if p.readU8(n - 6) != 65 || p.readU8(n - 5) != 82 || p.readU8(n - 4) != 82 || p.readU8(n - 3) != 79 || p.readU8(n - 2) != 87 || p.readU8(n - 1) != 49 {
+    if raw.get(n - 6) != b'A' || raw.get(n - 5) != b'R' || raw.get(n - 4) != b'R' || raw.get(n - 3) != b'O' || raw.get(n - 2) != b'W' || raw.get(n - 1) != b'1' {
         throw Error("Invalid Arrow IPC footer magic (expected ARROW1)")
     }
-    footerLen = p.readI32(n - 10)
+    footerLen = raw.readI32Le(n - 10)
     footerStart = n - 10 - footerLen
     if footerLen <= 0 || footerStart < 8 { throw Error("Invalid Arrow IPC footer length") }
 
@@ -707,8 +707,8 @@ func decodeArrowIpcProjected(raw: Bytes, columns: List<str>) -> DataFrame {
 
     keepMask = listFill(nc, true)
     if len(columns) > 0 {
-        kset = Map<str, bool>()
-        for i in range(len(columns)) { kset.set(columns[i], true) }
+        kset = Set<str>()
+        for i in range(len(columns)) { kset.add(columns[i]) }
         for ci in range(nc) { keepMask[ci] = kset.has(fields[ci].name) }
     }
 

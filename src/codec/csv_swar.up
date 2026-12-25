@@ -114,17 +114,17 @@ func csvAdvanceDelim(p: Ptr, pos: int, end: int, ch: int, sepByte: int, isLast: 
 func csvParseIntSlow(p: Ptr, pos: int, end: int, sepByte: int, isLast: bool, row: int, dstPtr: Ptr) -> int {
     cur = pos
     ch = p.readU8(cur)
-    while ch == 32 || ch == 9 { cur += 1; ch = p.readU8(cur) }
+    while ch == b' ' || ch == b'\t' { cur += 1; ch = p.readU8(cur) }
     neg = false
-    if ch == 45 { neg = true; cur += 1; ch = p.readU8(cur) }
-    else if ch == 43 { cur += 1; ch = p.readU8(cur) }
-    d0 = ch - 48
+    if ch == b'-' { neg = true; cur += 1; ch = p.readU8(cur) }
+    else if ch == b'+' { cur += 1; ch = p.readU8(cur) }
+    d0 = ch - b'0'
     if d0 < 0 || d0 > 9 { return -1 }
     val = d0
     cur += 1
     ch = p.readU8(cur)
-    while ch >= 48 && ch <= 57 { val = val * 10 + (ch - 48); cur += 1; ch = p.readU8(cur) }
-    while ch == 32 || ch == 9 { cur += 1; ch = p.readU8(cur) }
+    while ch >= b'0' && ch <= b'9' { val = val * 10 + (ch - b'0'); cur += 1; ch = p.readU8(cur) }
+    while ch == b' ' || ch == b'\t' { cur += 1; ch = p.readU8(cur) }
     if neg { val = -val }
     nx = csvAdvanceDelim(p, cur, end, ch, sepByte, isLast)
     if nx < 0 { return -1 }
@@ -145,32 +145,32 @@ func csvParseIntSlow(p: Ptr, pos: int, end: int, sepByte: int, isLast: bool, row
 func csvParseFloatSlow(p: Ptr, pos: int, end: int, sepByte: int, isLast: bool, row: int, dstPtr: Ptr) -> int {
     cur = pos
     ch = p.readU8(cur)
-    while ch == 32 || ch == 9 { cur += 1; ch = p.readU8(cur) }
+    while ch == b' ' || ch == b'\t' { cur += 1; ch = p.readU8(cur) }
     a0 = cur
     neg = false
-    if ch == 45 { neg = true; cur += 1; ch = p.readU8(cur) }
-    else if ch == 43 { cur += 1; ch = p.readU8(cur) }
+    if ch == b'-' { neg = true; cur += 1; ch = p.readU8(cur) }
+    else if ch == b'+' { cur += 1; ch = p.readU8(cur) }
     intPart = 0; digits = 0; fracPart = 0; fracScale = 1; hasDot = false; exotic = false
-    while ch != sepByte && ch != 10 && ch != 13 && ch != 0 && ch != 32 && ch != 9 {
-        if ch >= 48 && ch <= 57 {
+    while ch != sepByte && ch != b'\n' && ch != b'\r' && ch != 0 && ch != b' ' && ch != b'\t' {
+        if ch >= b'0' && ch <= b'9' {
             digits += 1
             if digits > 15 { exotic = true; break }
-            if !hasDot { intPart = intPart * 10 + (ch - 48) }
-            else { fracPart = fracPart * 10 + (ch - 48); fracScale *= 10 }
-        } else if ch == 46 && !hasDot { hasDot = true }
+            if !hasDot { intPart = intPart * 10 + (ch - b'0') }
+            else { fracPart = fracPart * 10 + (ch - b'0'); fracScale *= 10 }
+        } else if ch == b'.' && !hasDot { hasDot = true }
         else { exotic = true; break }
         cur += 1; ch = p.readU8(cur)
     }
     fv = 0.0
     if exotic {
-        while ch != sepByte && ch != 10 && ch != 13 && ch != 0 { cur += 1; ch = p.readU8(cur) }
+        while ch != sepByte && ch != b'\n' && ch != b'\r' && ch != 0 { cur += 1; ch = p.readU8(cur) }
         bEnd = cur
-        while bEnd > a0 && p.readU8(bEnd - 1) <= 32 { bEnd -= 1 }
+        while bEnd > a0 && p.readU8(bEnd - 1) <= b' ' { bEnd -= 1 }
         if !csvSliceLooksFloat(p, a0, bEnd) { return -1 }
         fv = p.offset(a0).readStrN(bEnd - a0).toFloat()
     } else {
         if digits == 0 { return -1 }
-        while ch == 32 || ch == 9 { cur += 1; ch = p.readU8(cur) }
+        while ch == b' ' || ch == b'\t' { cur += 1; ch = p.readU8(cur) }
         if hasDot && fracScale > 1 { fv = float(intPart * fracScale + fracPart) / float(fracScale) }
         else { fv = float(intPart) }
         if neg { fv = -fv }
@@ -528,8 +528,8 @@ func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataF
 
     keepMask = listFill(nc, true)
     if len(keepCols) > 0 {
-        keepSet = Map<str, bool>()
-        for i in range(len(keepCols)) { keepSet.set(keepCols[i], true) }
+        keepSet = Set<str>()
+        for i in range(len(keepCols)) { keepSet.add(keepCols[i]) }
         for col in range(nc) { keepMask[col] = keepSet.has(headers[col]) }
     }
 

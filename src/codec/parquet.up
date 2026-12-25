@@ -568,13 +568,13 @@ func decodeParquetProjected(raw: Bytes, columns: List<str>) -> DataFrame {
     n = raw.len()
     if n < 12 { throw Error("Invalid Parquet file: truncated") }
     p = c.bytesPtr(raw)
-    if p.readU8(0) != 80 || p.readU8(1) != 65 || p.readU8(2) != 82 || p.readU8(3) != 49 {
+    if raw.get(0) != b'P' || raw.get(1) != b'A' || raw.get(2) != b'R' || raw.get(3) != b'1' {
         throw Error("Invalid Parquet magic header (expected PAR1)")
     }
-    if p.readU8(n - 4) != 80 || p.readU8(n - 3) != 65 || p.readU8(n - 2) != 82 || p.readU8(n - 1) != 49 {
+    if raw.get(n - 4) != b'P' || raw.get(n - 3) != b'A' || raw.get(n - 2) != b'R' || raw.get(n - 1) != b'1' {
         throw Error("Invalid Parquet magic footer (expected PAR1)")
     }
-    footerLen = p.readI32(n - 8)
+    footerLen = raw.readI32Le(n - 8)
     footerStart = n - 8 - footerLen
     if footerLen <= 0 || footerStart < 4 { throw Error("Invalid Parquet footer length") }
 
@@ -619,8 +619,8 @@ func decodeParquetProjected(raw: Bytes, columns: List<str>) -> DataFrame {
     if nc == 0 { return dfEmpty() }
     keepMask = listFill(nc, true)
     if len(columns) > 0 {
-        kset = Map<str, bool>()
-        for i in range(len(columns)) { kset.set(columns[i], true) }
+        kset = Set<str>()
+        for i in range(len(columns)) { kset.add(columns[i]) }
         for ci in range(nc) { keepMask[ci] = kset.has(schemaCols[ci].name) }
     }
 

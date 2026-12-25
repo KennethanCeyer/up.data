@@ -289,8 +289,8 @@ class DataFrame {
     ## @param names Column names to exclude.
     ## @return DataFrame without the specified columns.
     func dropCols(names: List<str>) -> DataFrame {
-        skipSet = Map<str, bool>()
-        for i in range(len(names)) { skipSet.set(names[i], true) }
+        skipSet = Set<str>()
+        for i in range(len(names)) { skipSet.add(names[i]) }
         out = List<Series>()
         for i in range(len(this.cols)) {
             if !skipSet.has(this.cols[i].name) { out.push(this.cols[i]) }
@@ -878,12 +878,12 @@ func dfFromRecords(records: List<Map<str, str>>) -> DataFrame {
     nr = len(records)
     if nr == 0 { return dfEmpty() }
     colOrder = List<str>()
-    seen = Map<str, bool>()
+    seen = Set<str>()
     for i in range(nr) {
         ks = records[i].keys()
         for j in range(len(ks)) {
             k = ks[j]
-            if !seen.has(k) { seen.set(k, true); colOrder.push(k) }
+            if !seen.has(k) { seen.add(k); colOrder.push(k) }
         }
     }
     cols = List<Series>()

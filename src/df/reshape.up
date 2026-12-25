@@ -100,10 +100,10 @@ func dfConcatCols(a: DataFrame, b: DataFrame) -> DataFrame {
     if b.ncols() == 0 { return a }
     if a.nrows() != b.nrows() { throw Error("dfConcatCols row count mismatch") }
     out = List<Series>()
-    used = Map<str, bool>()
+    used = Set<str>()
     for i in range(a.ncols()) {
         out.push(a.cols[i])
-        used.set(a.cols[i].name, true)
+        used.add(a.cols[i].name)
     }
     for i in range(b.ncols()) {
         s = b.cols[i]

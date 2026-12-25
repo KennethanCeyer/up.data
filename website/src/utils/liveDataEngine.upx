@@ -223,7 +223,10 @@ func applyQuery(rows, expr) {
 func evalArithExpr(exprStr) {
     const tokens = exprStr.match(/\d+(?:\.\d+)?|[+\-*/()]/g) || []
     let pos = 0
-    const parseAdd = () => {
+    let parseAdd = null
+    let parseMul = null
+    let parsePrimary = null
+    parseAdd = () => {
         let left = parseMul()
         while pos < tokens.length && (tokens[pos] === "+" || tokens[pos] === "-") {
             const op = tokens[pos]
@@ -233,7 +236,7 @@ func evalArithExpr(exprStr) {
         }
         return left
     }
-    const parseMul = () => {
+    parseMul = () => {
         let left = parsePrimary()
         while pos < tokens.length && (tokens[pos] === "*" || tokens[pos] === "/") {
             const op = tokens[pos]
@@ -243,7 +246,7 @@ func evalArithExpr(exprStr) {
         }
         return left
     }
-    const parsePrimary = () => {
+    parsePrimary = () => {
         if pos < tokens.length && tokens[pos] === "-" {
             pos = pos + 1
             return -parsePrimary()
@@ -1032,7 +1035,7 @@ export func executeDocCodeBlock(code, verifiedOutput) {
     return Promise.resolve({
         ok: true,
         output: out,
-        engine: "up.data v0.4.2 verified",
+        engine: "up.data v0.5.1 verified",
         elapsedMs: Math.max(1, Math.round(t1 - t0 + 1))
     })
 }
