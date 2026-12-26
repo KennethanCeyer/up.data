@@ -35,7 +35,7 @@ async function resolveBundler() {
   }
   fs.mkdirSync(cacheDir, { recursive: true });
   const target = path.join(cacheDir, "uptrans");
-  const resp = await fetch("https://github.com/KennethanCeyer/uptrans/releases/download/v0.3.1/uptrans-linux-x86_64", {
+  const resp = await fetch("https://github.com/KennethanCeyer/uptrans/releases/download/v0.3.2/uptrans-linux-x86_64", {
     redirect: "follow"
   });
   if (!resp.ok) throw new Error("Failed to download uptrans: " + resp.status);
@@ -53,8 +53,9 @@ function assertUptransVersion(bin) {
   }
   const major = Number(m[1]);
   const minor = Number(m[2]);
-  if (major < 0 || (major === 0 && minor < 2)) {
-    throw new Error(`uptrans >= 0.2.0 required to prevent JSX HTML entity regressions, found: ${out}`);
+  const patch = Number(m[3]);
+  if (major < 0 || (major === 0 && (minor < 3 || (minor === 3 && patch < 2)))) {
+    throw new Error(`uptrans >= 0.3.2 required to prevent JSX HTML entity regressions, found: ${out}`);
   }
 }
 

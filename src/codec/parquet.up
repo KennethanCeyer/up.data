@@ -1,7 +1,6 @@
 # up.data: Apache Parquet v1/v2 binary columnar reader and writer (UNCOMPRESSED/SNAPPY/GZIP/ZSTD, PLAIN/RLE_DICTIONARY)
 
 import bytes
-import c
 import file
 import {
     DTYPE_BOOL, DTYPE_DATE, DTYPE_DURATION, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, DTYPE_TIMESTAMP, Series,
@@ -473,9 +472,9 @@ func pqDecodeColumnChunk(pFile: Ptr, fileLen: int, sc: PqSchemaCol, chunk: PqCol
         if pType == 2 {
             # DICTIONARY_PAGE
             comp = bytes.alloc(cSz)
-            if cSz > 0 { c.bytesPtr(comp).copyFrom(pFile.offset(bodyPos), cSz) }
+            if cSz > 0 { comp.ptr().copyFrom(pFile.offset(bodyPos), cSz) }
             raw = pqDecompressPage(comp, chunk.codec)
-            pqDecodePlainChunk(c.bytesPtr(raw), 0, raw.len(), sc.physType, nVals, dictF, dictI, dictS, dictB)
+            pqDecodePlainChunk(raw.ptr(), 0, raw.len(), sc.physType, nVals, dictF, dictI, dictS, dictB)
             curOff = nextPos
             continue
         }
@@ -493,15 +492,15 @@ func pqDecodeColumnChunk(pFile: Ptr, fileLen: int, sc: PqSchemaCol, chunk: PqCol
             vOff = defStart + defLenV2
             vLen = cSz - repLenV2 - defLenV2
             vComp = bytes.alloc(vLen)
-            if vLen > 0 { c.bytesPtr(vComp).copyFrom(pFile.offset(vOff), vLen) }
+            if vLen > 0 { vComp.ptr().copyFrom(pFile.offset(vOff), vLen) }
             if isCompV2 == 1 { valBytes = pqDecompressPage(vComp, chunk.codec) } else { valBytes = vComp }
             valStart = 0
         } else {
             # DATA_PAGE v1
             comp = bytes.alloc(cSz)
-            if cSz > 0 { c.bytesPtr(comp).copyFrom(pFile.offset(bodyPos), cSz) }
+            if cSz > 0 { comp.ptr().copyFrom(pFile.offset(bodyPos), cSz) }
             valBytes = pqDecompressPage(comp, chunk.codec)
-            pv = c.bytesPtr(valBytes)
+            pv = valBytes.ptr()
             valStart = 0
             if sc.repType == 1 && valBytes.len() >= 4 {
                 dLen = pv.readI32(0)
@@ -515,7 +514,7 @@ func pqDecodeColumnChunk(pFile: Ptr, fileLen: int, sc: PqSchemaCol, chunk: PqCol
 
         nValid = 0
         for i in range(nVals) { if defLevels[i] != 0 { nValid += 1 } }
-        pv = c.bytesPtr(valBytes)
+        pv = valBytes.ptr()
         tmpF = List<float>(); tmpI = List<int>(); tmpS = List<str>(); tmpB = List<bool>()
         if enc == 8 || enc == 2 {
             # RLE_DICTIONARY / PLAIN_DICTIONARY
@@ -567,7 +566,7 @@ func pqDecodeColumnChunk(pFile: Ptr, fileLen: int, sc: PqSchemaCol, chunk: PqCol
 func decodeParquetProjected(raw: Bytes, columns: List<str>) -> DataFrame {
     n = raw.len()
     if n < 12 { throw Error("Invalid Parquet file: truncated") }
-    p = c.bytesPtr(raw)
+    p = raw.ptr()
     if raw.get(0) != b'P' || raw.get(1) != b'A' || raw.get(2) != b'R' || raw.get(3) != b'1' {
         throw Error("Invalid Parquet magic header (expected PAR1)")
     }

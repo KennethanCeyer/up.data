@@ -54,7 +54,7 @@ export func InteractiveWorkspace({ onOpenPlayground }) {
         return Promise.resolve({
             ok: true,
             output: out,
-            engine: isDefaultState ? "up 0.5.1 verified" : "up.data live engine",
+            engine: isDefaultState ? "up 0.5.2 verified" : "up.data live engine",
             elapsedMs: Math.max(1, Math.round(t1 - t0 + 1))
         })
     }

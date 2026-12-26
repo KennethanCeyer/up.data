@@ -20,7 +20,7 @@ func splitDelimitedRecords(text: str) -> List<str> {
         for i in range(len(rawLines)) {
             ln = rawLines[i]
             lnLen = len(ln)
-            if lnLen > 0 && ln.byteAt(lnLen - 1) == 13 {
+            if lnLen > 0 && ln.byteAt(lnLen - 1) == b'\r' {
                 sb = StrBuf()
                 if lnLen > 1 { sb.append(ln.readN(0, lnLen - 1)) }
                 ln = sb.str()
@@ -41,9 +41,9 @@ func splitDelimitedRecords(text: str) -> List<str> {
             i += 1
             continue
         }
-        if !inQuotes && b == 10 {
+        if !inQuotes && b == b'\n' {
             recEnd = i
-            if recEnd > recStart && clean.byteAt(recEnd - 1) == 13 { recEnd -= 1 }
+            if recEnd > recStart && clean.byteAt(recEnd - 1) == b'\r' { recEnd -= 1 }
             if recEnd > recStart {
                 sb = StrBuf()
                 sb.append(clean.readN(recStart, recEnd - recStart))
@@ -56,7 +56,7 @@ func splitDelimitedRecords(text: str) -> List<str> {
     }
     if recStart < n {
         recEnd = n
-        if recEnd > recStart && clean.byteAt(recEnd - 1) == 13 { recEnd -= 1 }
+        if recEnd > recStart && clean.byteAt(recEnd - 1) == b'\r' { recEnd -= 1 }
         if recEnd > recStart {
             sb = StrBuf()
             sb.append(clean.readN(recStart, recEnd - recStart))

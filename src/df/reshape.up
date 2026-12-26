@@ -1,6 +1,5 @@
 # up.data: DataFrame reshaping (concat, melt/unpivot, pivot, crosstab, explode), formatting, and fluent I/O methods
 
-import c
 import {
     DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
     dtypeIsIntBacked, seriesBool, seriesFloat, seriesInt, seriesNullableFloat, seriesNullableStr, seriesStr
@@ -46,8 +45,8 @@ func dfConcatRows(a: DataFrame, b: DataFrame) -> DataFrame {
         } else if dtypeIsIntBacked(ca.dtype) && ca.dtype == cb.dtype {
             iv = listFill(ntot, 0)
             if bothValid {
-                if na > 0 { c.listPtr(iv).copyFrom(c.listPtr(ca.ivals), na * 8) }
-                if nb > 0 { c.listPtr(iv).offset(na * 8).copyFrom(c.listPtr(cb.ivals), nb * 8) }
+                if na > 0 { iv.cPtr().copyFrom(ca.ivals.cPtr(), na * 8) }
+                if nb > 0 { iv.cPtr().offset(na * 8).copyFrom(cb.ivals.cPtr(), nb * 8) }
                 s = Series(ca.name, ca.dtype, List<float>(), iv, List<str>(), List<bool>(), List<bool>())
                 s.nrows = ntot
                 s.allValid = true

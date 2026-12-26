@@ -175,7 +175,7 @@ export func CodeBlock({
                             <i className={runResult.ok ? "ri-terminal-line" : "ri-error-warning-line"} aria-hidden="true" />
                             <span>{runResult.ok ? "Output" : "Error"}</span>
                             <span className="code-output-time tnum">
-                                {(runResult.engine || "up.data 0.5.1") + " | " + String(runResult.elapsedMs || 0) + " ms"}
+                                {(runResult.engine || "up.data 0.5.2") + " | " + String(runResult.elapsedMs || 0) + " ms"}
                             </span>
                         </div>
                         <div className="code-actions">
@@ -212,7 +212,7 @@ export func CodeBlock({
                         <div className="code-output-meta">
                             <i className="ri-check-double-line" aria-hidden="true" />
                             <span>Output</span>
-                            <span className="code-output-time tnum">verified with up 0.5.1</span>
+                            <span className="code-output-time tnum">verified with up 0.5.2</span>
                         </div>
                         {canRun ? (
                             <div className="code-actions">

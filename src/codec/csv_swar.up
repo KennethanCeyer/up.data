@@ -41,16 +41,16 @@ func csvCountLinesWorker(p: Ptr, start: int, end: int) -> int {
     }
     while pos < end {
         b = p.readU8(pos)
-        if b == 34 { return -1 }
-        if b == 10 { cnt += 1 }
+        if b == b'"' { return -1 }
+        if b == b'\n' { cnt += 1 }
         pos += 1
     }
-    if end > start && p.readU8(end - 1) != 10 {
+    if end > start && p.readU8(end - 1) != b'\n' {
         k = end - 1
         while k >= start {
             b = p.readU8(k)
-            if b == 10 { break }
-            if b > 32 { cnt += 1; break }
+            if b == b'\n' { break }
+            if b > b' ' { cnt += 1; break }
             k -= 1
         }
     }
@@ -91,10 +91,10 @@ func csvAdvanceDelim(p: Ptr, pos: int, end: int, ch: int, sepByte: int, isLast: 
         if ch != sepByte { return -1 }
         return pos + 1
     }
-    if ch == 10 { return pos + 1 }
-    if ch == 13 {
+    if ch == b'\n' { return pos + 1 }
+    if ch == b'\r' {
         nx = pos + 1
-        if nx < end && p.readU8(nx) == 10 { nx += 1 }
+        if nx < end && p.readU8(nx) == b'\n' { nx += 1 }
         return nx
     }
     if ch == 0 { return pos }
@@ -198,7 +198,7 @@ func csvParseDictSlow(p: Ptr, pos: int, end: int, sepByte: int, isLast: bool, ro
     key64 = 0
     sLen = 0
     ch = p.readU8(cur)
-    while ch != sepByte && ch != 10 && ch != 13 && ch != 0 {
+    while ch != sepByte && ch != b'\n' && ch != b'\r' && ch != 0 {
         if sLen < 8 { key64 = key64 | (ch << (sLen * 8)) }
         sLen += 1; cur += 1; ch = p.readU8(cur)
     }
@@ -250,13 +250,13 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: i
     mCr = 940422246894996749
     while pos < end {
         b0 = p.readU8(pos)
-        if b0 == 10 || b0 == 13 { pos += 1; continue }
+        if b0 == b'\n' || b0 == b'\r' { pos += 1; continue }
         for col in range(nc) {
             dBase = col * 24
             dt = pColDesc.readI64(dBase)
             if dt < 0 {
                 ch = p.readU8(pos)
-                while ch != sepByte && ch != 10 && ch != 13 && ch != 0 { pos += 1; ch = p.readU8(pos) }
+                while ch != sepByte && ch != b'\n' && ch != b'\r' && ch != 0 { pos += 1; ch = p.readU8(pos) }
                 nx = csvAdvanceDelim(p, pos, end, ch, sepByte, col == lastCol)
                 if nx < 0 { return -1 }
                 pos = nx
@@ -265,11 +265,11 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: i
             dstPtr = pColDesc.readPtr(dBase + 8)
             if dt == DTYPE_INT {
                 if pos <= safeEnd8 {
-                    w = p.readI64(pos); ch = w & 255; d0 = ch - 48
+                    w = p.readI64(pos); ch = w & 255; d0 = ch - b'0'
                     if d0 >= 0 && d0 <= 9 {
                         val = d0; adv = 1; w = w >> 8; ch = w & 255
-                        while ch >= 48 && ch <= 57 { val = val * 10 + (ch - 48); adv += 1; w = w >> 8; ch = w & 255 }
-                        if adv < 8 && ((col < lastCol && ch == sepByte) || (col == lastCol && ch == 10)) {
+                        while ch >= b'0' && ch <= b'9' { val = val * 10 + (ch - b'0'); adv += 1; w = w >> 8; ch = w & 255 }
+                        if adv < 8 && ((col < lastCol && ch == sepByte) || (col == lastCol && ch == b'\n')) {
                             pos += adv + 1; dstPtr.writeI64(row * 8, val); continue
                         }
                     }
@@ -279,17 +279,17 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: i
                 pos = nx
             } else if dt == DTYPE_FLOAT {
                 if pos <= safeEnd8 {
-                    w = p.readI64(pos); ch = w & 255; d0 = ch - 48
+                    w = p.readI64(pos); ch = w & 255; d0 = ch - b'0'
                     if d0 >= 0 && d0 <= 9 {
                         ip = d0; adv = 1; w = w >> 8; ch = w & 255
-                        while ch >= 48 && ch <= 57 { ip = ip * 10 + (ch - 48); adv += 1; w = w >> 8; ch = w & 255 }
+                        while ch >= b'0' && ch <= b'9' { ip = ip * 10 + (ch - b'0'); adv += 1; w = w >> 8; ch = w & 255 }
                         fv = float(ip); ok = adv < 8
-                        if ok && ch == 46 {
+                        if ok && ch == b'.' {
                             adv += 1; w = w >> 8; ch = w & 255; fp = 0; fs = 1
-                            while ch >= 48 && ch <= 57 { fp = fp * 10 + (ch - 48); fs *= 10; adv += 1; w = w >> 8; ch = w & 255 }
+                            while ch >= b'0' && ch <= b'9' { fp = fp * 10 + (ch - b'0'); fs *= 10; adv += 1; w = w >> 8; ch = w & 255 }
                             if adv < 8 { if fs > 1 { fv = float(ip * fs + fp) / float(fs) } } else { ok = false }
                         }
-                        if ok && ((col < lastCol && ch == sepByte) || (col == lastCol && ch == 10)) {
+                        if ok && ((col < lastCol && ch == sepByte) || (col == lastCol && ch == b'\n')) {
                             pos += adv + 1; dstPtr.writeF64(row * 8, fv); continue
                         }
                     }
@@ -320,13 +320,13 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: i
                             slot = (slot + 1) & dictMask
                         }
                         if fc < 0 { return -2 }
-                        if (col < lastCol && ch == sepByte) || (col == lastCol && ch == 10) {
+                        if (col < lastCol && ch == sepByte) || (col == lastCol && ch == b'\n') {
                             pos += sLen + 1; dstPtr.writeU8(row, fc); continue
                         }
                     } else {
                         # Fast >=8B dict string path reusing already-loaded key64 = w
                         sLen = 8; cur = pos + 8; ch = p.readU8(cur)
-                        while ch != sepByte && ch != 10 && ch != 13 && ch != 0 { sLen += 1; cur += 1; ch = p.readU8(cur) }
+                        while ch != sepByte && ch != b'\n' && ch != b'\r' && ch != 0 { sLen += 1; cur += 1; ch = p.readU8(cur) }
                         slot = ((w * 7046029254386353131) >> 24) & dictMask
                         fc = -1
                         while true {
@@ -340,7 +340,7 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: i
                             slot = (slot + 1) & dictMask
                         }
                         if fc < 0 { return -2 }
-                        if (col < lastCol && ch == sepByte) || (col == lastCol && ch == 10) {
+                        if (col < lastCol && ch == sepByte) || (col == lastCol && ch == b'\n') {
                             pos = cur + 1; dstPtr.writeU8(row, fc); continue
                         }
                     }
@@ -350,13 +350,13 @@ func csvParseChunkWorker(p: Ptr, start: int, end: int, safeEnd8: int, sepByte: i
                 pos = nx
             } else {
                 fStart = pos; ch = p.readU8(pos)
-                while ch != sepByte && ch != 10 && ch != 13 && ch != 0 { pos += 1; ch = p.readU8(pos) }
+                while ch != sepByte && ch != b'\n' && ch != b'\r' && ch != 0 { pos += 1; ch = p.readU8(pos) }
                 a = fStart; b = pos
-                while a < b && p.readU8(a) <= 32 { a += 1 }
-                while b > a && p.readU8(b - 1) <= 32 { b -= 1 }
+                while a < b && p.readU8(a) <= b' ' { a += 1 }
+                while b > a && p.readU8(b - 1) <= b' ' { b -= 1 }
                 if !csvSliceLooksBool(p, a, b) { return -1 }
                 c0 = p.readU8(a)
-                if c0 == 116 || c0 == 84 { dstPtr.writeI64(row * 8, 1) } else { dstPtr.writeI64(row * 8, 0) }
+                if c0 == b't' || c0 == b'T' { dstPtr.writeI64(row * 8, 1) } else { dstPtr.writeI64(row * 8, 0) }
                 nx = csvAdvanceDelim(p, pos, end, ch, sepByte, col == lastCol)
                 if nx < 0 { return -1 }
                 pos = nx
@@ -385,15 +385,15 @@ func csvScanHeaderFast(p: Ptr, totalLen: int, sepByte: int, headersOut: List<str
         hasNonWs = false
         while pos < totalLen {
             b = p.readU8(pos)
-            if b == 10 { break }
-            if b == 34 { return -1 }
-            if b > 32 { hasNonWs = true }
+            if b == b'\n' { break }
+            if b == b'"' { return -1 }
+            if b > b' ' { hasNonWs = true }
             pos += 1
         }
         le = pos
-        if pos < totalLen && p.readU8(pos) == 10 { pos += 1 }
+        if pos < totalLen && p.readU8(pos) == b'\n' { pos += 1 }
         if hasNonWs {
-            if le > ls && p.readU8(le - 1) == 13 { le -= 1 }
+            if le > ls && p.readU8(le - 1) == b'\r' { le -= 1 }
             hdrStart = ls; hdrEnd = le; foundHdr = true; break
         }
     }
@@ -403,8 +403,8 @@ func csvScanHeaderFast(p: Ptr, totalLen: int, sepByte: int, headersOut: List<str
         fs = hp
         while hp < hdrEnd && p.readU8(hp) != sepByte { hp += 1 }
         fe = hp
-        while fs < fe && p.readU8(fs) <= 32 { fs += 1 }
-        while fe > fs && p.readU8(fe - 1) <= 32 { fe -= 1 }
+        while fs < fe && p.readU8(fs) <= b' ' { fs += 1 }
+        while fe > fs && p.readU8(fe - 1) <= b' ' { fe -= 1 }
         if fe > fs { headersOut.push(p.offset(fs).readStrN(fe - fs)) } else { headersOut.push("") }
         if hp < hdrEnd && p.readU8(hp) == sepByte { hp += 1 } else { break }
     }
@@ -437,15 +437,15 @@ func csvSampleSchemaFast(p: Ptr, dataStart: int, totalLen: int, sepByte: int, ke
         hasNonWs = false
         while sp < totalLen {
             b = p.readU8(sp)
-            if b == 10 { break }
-            if b == 34 { return false }
-            if b > 32 { hasNonWs = true }
+            if b == b'\n' { break }
+            if b == b'"' { return false }
+            if b > b' ' { hasNonWs = true }
             sp += 1
         }
         le = sp
-        if sp < totalLen && p.readU8(sp) == 10 { sp += 1 }
+        if sp < totalLen && p.readU8(sp) == b'\n' { sp += 1 }
         if !hasNonWs { continue }
-        if le > ls && p.readU8(le - 1) == 13 { le -= 1 }
+        if le > ls && p.readU8(le - 1) == b'\r' { le -= 1 }
         fp = ls
         for col in range(nc) {
             fs = fp
@@ -564,7 +564,7 @@ func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataF
             if cur >= totalLen { break }
             target = cur + chunkBytes
             if ti == w - 1 || target >= totalLen { cStarts.push(cur); cEnds.push(totalLen); break }
-            while target < totalLen && p.readU8(target) != 10 { target += 1 }
+            while target < totalLen && p.readU8(target) != b'\n' { target += 1 }
             if target < totalLen { target += 1 }
             cStarts.push(cur); cEnds.push(target); cur = target
         }

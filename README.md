@@ -21,7 +21,7 @@
 
 ## Install
 
-Requires the [up v0.5.1](https://github.com/KennethanCeyer/up/releases/tag/v0.5.1) toolchain. Install `up.data` using [upkg](https://upkg.uplang.dev):
+Requires the [up v0.5.2](https://github.com/KennethanCeyer/up/releases/tag/v0.5.2) toolchain. Install `up.data` using [upkg](https://upkg.uplang.dev):
 
 ```bash
 up pkg add up.data
@@ -31,7 +31,7 @@ Or declare it in `upkg.toml` and run `up pkg install`:
 
 ```toml
 [toolchain]
-up = "0.5.1"
+up = "0.5.2"
 
 [dependencies]
 "up.data" = "0.2.0"

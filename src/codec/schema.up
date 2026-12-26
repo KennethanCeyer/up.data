@@ -1,7 +1,6 @@
 # up.data: Shared schema inference, null/numeric/boolean classifiers, UTF-8 sanitization, and CSV/TSV formatting
 
 import bytes
-import c
 import file
 import {
     DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
@@ -352,7 +351,7 @@ func buildInferredSeries(name: str, cells: List<str>) -> Series {
         internIdx = Map<str, int>()
         pool = List<str>()
         codes = bytes.alloc(n)
-        pCodes = c.bytesPtr(codes)
+        pCodes = codes.ptr()
         useDict = true
         for i in range(n) {
             if valid[i] {

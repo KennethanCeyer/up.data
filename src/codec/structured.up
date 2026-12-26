@@ -1,7 +1,6 @@
 # up.data: Structured document and spreadsheet codecs (JSON, JSONL, TOML, YAML, and XLSX)
 
 import bytes
-import c
 import file
 import json
 import toml
@@ -335,8 +334,7 @@ func writeYaml(path: str, df: DataFrame) {
 ## @return True when payload starts with ZIP signature bytes.
 func dataHasZipMagic(data: Bytes) -> bool {
     if data.len() < 4 { return false }
-    p = c.bytesPtr(data)
-    return p.readU8(0) == 80 && p.readU8(1) == 75 && p.readU8(2) == 3 && p.readU8(3) == 4
+    return data.get(0) == b'P' && data.get(1) == b'K' && data.get(2) == 3 && data.get(3) == 4
 }
 
 ## List worksheet names in an XLSX binary payload (returns an empty list on invalid or empty bytes).
