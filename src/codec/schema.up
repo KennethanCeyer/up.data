@@ -1,6 +1,7 @@
 # up.data: Shared schema inference, null/numeric/boolean classifiers, UTF-8 sanitization, and CSV/TSV formatting
 
 import bytes
+import encoding
 import file
 import {
     DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
@@ -29,48 +30,7 @@ func dataStripBom(text: str) -> str {
 ## @param raw Input byte string.
 ## @return Valid UTF-8 string.
 func dataSanitizeUtf8(raw: str) -> str {
-    n = len(raw)
-    if n == 0 { return raw }
-    valid = true
-    i = 0
-    while i < n {
-        b0 = raw.byteAt(i)
-        if b0 < 128 { i += 1; continue }
-        if b0 >= 194 && b0 <= 223 && i + 1 < n {
-            b1 = raw.byteAt(i + 1)
-            if (b1 & 192) == 128 { i += 2; continue }
-        } else if b0 >= 224 && b0 <= 239 && i + 2 < n {
-            b1 = raw.byteAt(i + 1)
-            b2 = raw.byteAt(i + 2)
-            if (b1 & 192) == 128 && (b2 & 192) == 128 { i += 3; continue }
-        } else if b0 >= 240 && b0 <= 244 && i + 3 < n {
-            b1 = raw.byteAt(i + 1)
-            b2 = raw.byteAt(i + 2)
-            b3 = raw.byteAt(i + 3)
-            if (b1 & 192) == 128 && (b2 & 192) == 128 && (b3 & 192) == 128 { i += 4; continue }
-        }
-        valid = false
-        break
-    }
-    if valid { return raw }
-    sb = StrBuf()
-    i = 0
-    while i < n {
-        b0 = raw.byteAt(i)
-        if b0 < 128 { sb.appendByte(byte(b0)); i += 1; continue }
-        if b0 >= 194 && b0 <= 223 && i + 1 < n && (raw.byteAt(i + 1) & 192) == 128 {
-            sb.append(raw.readN(i, 2)); i += 2; continue
-        }
-        if b0 >= 224 && b0 <= 239 && i + 2 < n && (raw.byteAt(i + 1) & 192) == 128 && (raw.byteAt(i + 2) & 192) == 128 {
-            sb.append(raw.readN(i, 3)); i += 3; continue
-        }
-        if b0 >= 240 && b0 <= 244 && i + 3 < n && (raw.byteAt(i + 1) & 192) == 128 && (raw.byteAt(i + 2) & 192) == 128 && (raw.byteAt(i + 3) & 192) == 128 {
-            sb.append(raw.readN(i, 4)); i += 4; continue
-        }
-        sb.append("\ufffd")
-        i += 1
-    }
-    return sb.str()
+    return encoding.utf8Sanitize(raw)
 }
 
 ## Trim surrounding ASCII whitespace only when leading or trailing whitespace is present.

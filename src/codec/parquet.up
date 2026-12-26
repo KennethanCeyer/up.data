@@ -464,16 +464,18 @@ func pqDecodeColumnChunk(pFile: Ptr, fileLen: int, sc: PqSchemaCol, chunk: PqCol
     rowsDecoded = 0
     while rowsDecoded < chunk.numValues && curOff < chunkEnd {
         hdr = pqReadPageHeader(pFile, curOff, chunkEnd)
-        pType = hdr[0]; cSz = hdr[2]; nVals = hdr[3]; enc = hdr[4]
+        pType = hdr[0]; uSz = hdr[1]; cSz = hdr[2]; nVals = hdr[3]; enc = hdr[4]
         defLenV2 = hdr[5]; repLenV2 = hdr[6]; isCompV2 = hdr[7]; bodyPos = hdr[8]
         nextPos = bodyPos + cSz
         if nextPos > fileLen { throw Error("Truncated Parquet page payload") }
+        pageCap = 0
+        if uSz > 0 { pageCap = uSz + 65536 }
 
         if pType == 2 {
             # DICTIONARY_PAGE
             comp = bytes.alloc(cSz)
             if cSz > 0 { comp.ptr().copyFrom(pFile.offset(bodyPos), cSz) }
-            raw = pqDecompressPage(comp, chunk.codec)
+            raw = pqDecompressPage(comp, chunk.codec, pageCap)
             pqDecodePlainChunk(raw.ptr(), 0, raw.len(), sc.physType, nVals, dictF, dictI, dictS, dictB)
             curOff = nextPos
             continue
@@ -493,13 +495,13 @@ func pqDecodeColumnChunk(pFile: Ptr, fileLen: int, sc: PqSchemaCol, chunk: PqCol
             vLen = cSz - repLenV2 - defLenV2
             vComp = bytes.alloc(vLen)
             if vLen > 0 { vComp.ptr().copyFrom(pFile.offset(vOff), vLen) }
-            if isCompV2 == 1 { valBytes = pqDecompressPage(vComp, chunk.codec) } else { valBytes = vComp }
+            if isCompV2 == 1 { valBytes = pqDecompressPage(vComp, chunk.codec, pageCap) } else { valBytes = vComp }
             valStart = 0
         } else {
             # DATA_PAGE v1
             comp = bytes.alloc(cSz)
             if cSz > 0 { comp.ptr().copyFrom(pFile.offset(bodyPos), cSz) }
-            valBytes = pqDecompressPage(comp, chunk.codec)
+            valBytes = pqDecompressPage(comp, chunk.codec, pageCap)
             pv = valBytes.ptr()
             valStart = 0
             if sc.repType == 1 && valBytes.len() >= 4 {

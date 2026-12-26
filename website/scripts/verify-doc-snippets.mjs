@@ -437,7 +437,7 @@ async function main() {
     updateDocOutputsInSourceFiles(docUpdates);
     updateSiteOutputsInSourceFile(siteUpdates);
     console.log(
-      `[verify-doc-snippets] Wrote verified up 0.5.2 outputs for ${docUpdates.length} doc + ${siteUpdates.length} site snippets (total ${results.length}/${results.length} executed, 0 skipped).`
+      `[verify-doc-snippets] Wrote verified up 0.5.3 outputs for ${docUpdates.length} doc + ${siteUpdates.length} site snippets (total ${results.length}/${results.length} executed, 0 skipped).`
     );
   } else {
     const counts = results.reduce((acc, r) => {

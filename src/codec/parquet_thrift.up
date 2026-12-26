@@ -370,11 +370,16 @@ func pqCompressPage(raw: Bytes, codec: int) -> Bytes {
 ##
 ## @param comp Compressed page bytes.
 ## @param codec Parquet CompressionCodec enum value.
+## @param maxUncompressed Optional maximum decompressed byte cap (0 defaults to a bounded 256 MiB ceiling).
 ## @return Uncompressed page bytes.
-func pqDecompressPage(comp: Bytes, codec: int) -> Bytes {
+func pqDecompressPage(comp: Bytes, codec: int, maxUncompressed: int = 0) -> Bytes {
     if codec == 0 { return comp }
     if codec == 1 { return compress.snappyDecompress(comp) }
-    if codec == 2 { return compress.gzipDecompress(comp) }
+    if codec == 2 {
+        cap = maxUncompressed
+        if cap <= 0 { cap = max(268435456, comp.len() * 16) }
+        return compress.gzipDecompressBounded(comp, cap)
+    }
     if codec == 6 { return compress.zstdDecompress(comp) }
     throw Error("Unsupported Parquet read compression codec: " + str(codec))
 }
