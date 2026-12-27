@@ -329,25 +329,22 @@ func dfJoinCross(left: DataFrame, right: DataFrame) -> DataFrame {
     return DataFrame(outCols)
 }
 
-## Build a composite join key string across keyCols for row r (returns empty string and ok=false when any key is null).
+## Build a composite join key string across keyCols for row r (returns nil when any key is null).
 ##
 ## @param cols Ordered key Series list.
 ## @param r Row index.
-## @param okOut Single-element bool list receiving true iff all key columns are valid at row r.
-## @return Encoded composite key string.
-func joinCompositeKey(cols: List<Series>, r: int, okOut: List<bool>) -> str {
+## @return Encoded composite key string, or nil when any key column is null at row r.
+func joinCompositeKey(cols: List<Series>, r: int) -> str? {
     sb = StrBuf()
     for k in range(len(cols)) {
         c0 = cols[k]
         if !c0.isValidAt(r) {
-            okOut[0] = false
-            return ""
+            return nil
         }
         if k > 0 { sb.append("\u001f") }
         if dtypeIsIntBacked(c0.dtype) { sb.append(str(c0.ivals[r])) }
         else { sb.append(c0.atStr(r)) }
     }
-    okOut[0] = true
     return sb.str()
 }
 
@@ -416,11 +413,11 @@ func dfJoinMulti(left: DataFrame, right: DataFrame, leftKeys: List<str>, rightKe
     }
 
     rBuckets = Map<str, List<int>>()
-    okFlag = [false]
     nr = right.nrows()
     for j in range(nr) {
-        key = joinCompositeKey(rCols, j, okFlag)
-        if okFlag[0] {
+        keyOpt = joinCompositeKey(rCols, j)
+        if keyOpt != nil {
+            key = keyOpt ?? ""
             if !rBuckets.has(key) { rBuckets.set(key, [j]) }
             else { rBuckets.get(key).push(j) }
         }
@@ -430,8 +427,8 @@ func dfJoinMulti(left: DataFrame, right: DataFrame, leftKeys: List<str>, rightKe
     if mode == "semi" || mode == "anti" {
         keep = List<int>()
         for i in range(nl) {
-            key = joinCompositeKey(lCols, i, okFlag)
-            matched = okFlag[0] && rBuckets.has(key)
+            keyOpt = joinCompositeKey(lCols, i)
+            matched = keyOpt != nil && rBuckets.has(keyOpt ?? "")
             if (mode == "semi" && matched) || (mode == "anti" && !matched) { keep.push(i) }
         }
         return left.take(keep)
@@ -441,9 +438,9 @@ func dfJoinMulti(left: DataFrame, right: DataFrame, leftKeys: List<str>, rightKe
     rIdx = List<int>()
     rMatched = listFill(nr, false)
     for i in range(nl) {
-        key = joinCompositeKey(lCols, i, okFlag)
-        if okFlag[0] && rBuckets.has(key) {
-            hits = rBuckets.get(key)
+        keyOpt = joinCompositeKey(lCols, i)
+        if keyOpt != nil && rBuckets.has(keyOpt ?? "") {
+            hits = rBuckets.get(keyOpt ?? "")
             for h in range(len(hits)) {
                 rj = hits[h]
                 lIdx.push(i); rIdx.push(rj); rMatched[rj] = true
@@ -646,19 +643,20 @@ func dfJoinAsofBy(left: DataFrame, right: DataFrame, keyCol: str, byCols: List<s
         lBy = List<Series>()
         rBy = List<Series>()
         for k in range(len(byCols)) { lBy.push(ls.col(byCols[k])); rBy.push(rs.col(byCols[k])) }
-        okFlag = [false]
         rMap = Map<str, List<int>>()
         for j in range(nr) {
-            key = joinCompositeKey(rBy, j, okFlag)
-            if okFlag[0] {
+            keyOpt = joinCompositeKey(rBy, j)
+            if keyOpt != nil {
+                key = keyOpt ?? ""
                 if !rMap.has(key) { rMap.set(key, [j]) } else { rMap.get(key).push(j) }
             }
         }
         lMap = Map<str, List<int>>()
         lOrder = List<str>()
         for i in range(nl) {
-            key = joinCompositeKey(lBy, i, okFlag)
-            if okFlag[0] && rMap.has(key) {
+            keyOpt = joinCompositeKey(lBy, i)
+            if keyOpt != nil && rMap.has(keyOpt ?? "") {
+                key = keyOpt ?? ""
                 if !lMap.has(key) { lMap.set(key, [i]); lOrder.push(key) }
                 else { lMap.get(key).push(i) }
             }

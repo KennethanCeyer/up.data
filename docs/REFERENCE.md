@@ -6568,17 +6568,16 @@ Returns: Cross-joined DataFrame with left.nrows() * right.nrows() rows.
 ### `joinCompositeKey`
 
 ```up
-func joinCompositeKey(cols: List<Series>, r: int, okOut: List<bool>) -> str
+func joinCompositeKey(cols: List<Series>, r: int) -> str?
 ```
 
-Build a composite join key string across keyCols for row r (returns empty string and ok=false when any key is null).
+Build a composite join key string across keyCols for row r (returns nil when any key is null).
 
 Parameters:
 - `cols`: Ordered key Series list.
 - `r`: Row index.
-- `okOut`: Single-element bool list receiving true iff all key columns are valid at row r.
 
-Returns: Encoded composite key string.
+Returns: Encoded composite key string, or nil when any key column is null at row r.
 
 ### `joinAssembleOutput`
 

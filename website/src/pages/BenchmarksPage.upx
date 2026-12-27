@@ -219,7 +219,7 @@ export func BenchmarksPage({ onOpenPlayground }) {
             <section className="sec">
                 <h2>Runnable Workload Pipeline Sample</h2>
                 <p className="sec-sub">
-                    A self-contained version of the benchmarked Filter + GroupBy + Hash Join + Rolling Window pipeline compiled and verified with <code>up 0.5.7</code>.
+                    A self-contained version of the benchmarked Filter + GroupBy + Hash Join + Rolling Window pipeline compiled and verified with <code>up 0.5.8</code>.
                 </p>
                 <CodeBlock
                     code={BENCHMARK_WORKLOAD_SNIPPET.code}
