@@ -91,7 +91,7 @@ test "series: creation, accessors, nulls, math, windows, strings, and sorting" {
     assertEq(sn.atInt(1), 0)
     assert(!sn.atBool(1))
     nanVal = sn.atFloat(1)
-    assert(nanVal != nanVal)
+    assert(math.isNaN(nanVal))
     assertEq(sn.dropna().len(), 3)
     filled = sn.fillnaFloat(20.0)
     assertEq(filled.nullCount(), 0)

@@ -1,6 +1,6 @@
 # User Guide
 
-This guide introduces `up.data` for engineers and data scientists moving tabular pipelines from Python or building native analytics in `up` (requires `up v0.5.3`). Every example compiles directly with `up run -O3`.
+This guide introduces `up.data` for engineers and data scientists moving tabular pipelines from Python or building native analytics in `up` (requires `up v0.5.4`). Every example compiles directly with `up run -O3`.
 
 ## Core Data Structures
 

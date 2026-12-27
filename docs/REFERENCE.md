@@ -8366,7 +8366,7 @@ Returns: Compressed page bytes.
 ### `pqDecompressPage`
 
 ```up
-func pqDecompressPage(comp: Bytes, codec: int) -> Bytes
+func pqDecompressPage(comp: Bytes, codec: int, maxUncompressed: int = 0) -> Bytes
 ```
 
 Decompress a Parquet page payload using codec code (0=UNCOMPRESSED, 1=SNAPPY, 2=GZIP, 6=ZSTD).
@@ -8374,6 +8374,7 @@ Decompress a Parquet page payload using codec code (0=UNCOMPRESSED, 1=SNAPPY, 2=
 Parameters:
 - `comp`: Compressed page bytes.
 - `codec`: Parquet CompressionCodec enum value.
+- `maxUncompressed`: Optional maximum decompressed byte cap (0 defaults to a bounded 256 MiB ceiling).
 
 Returns: Uncompressed page bytes.
 

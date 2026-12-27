@@ -675,7 +675,7 @@ func seriesNullableFloat(name: str, vals: List<float>, valid: List<bool>) -> Ser
     for i in range(n) {
         if valid[i] {
             v = vals[i]
-            if v == v { cleanValid[i] = true }
+            if !math.isNaN(v) { cleanValid[i] = true }
         }
     }
     return Series(name, DTYPE_FLOAT, vals, List<int>(), List<str>(), List<bool>(), cleanValid)

@@ -1,5 +1,6 @@
 # Null and IEEE-754 NaN boundary tests across Series, Rolling windows, GroupBy, Joins, Pivot, and describe()
 
+import math
 import {
     DTYPE_INT, Series, dfFromSeries, dfJoin, dfJoinAsof, seriesFloat, seriesInt,
     seriesNullableFloat, seriesNullableStr, seriesStr
@@ -13,7 +14,7 @@ test "NaN normalization in seriesFloat/seriesNullableFloat and rolling window bo
     assert(!s.isValidAt(1))
     assertEq(s.atStr(1), "null")
     vNan = s.atFloat(1)
-    assert(vNan != vNan)
+    assert(math.isNaN(vNan))
     assert(abs(s.sum() - 140.0) < 1e-9)
     assert(abs(s.mean() - 35.0) < 1e-9)
     assertEq(s.dropna().len(), 4)
