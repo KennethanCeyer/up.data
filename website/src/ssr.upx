@@ -10,11 +10,11 @@ export func getPrerenderRoutes() {
         getRouteMeta("/playground"),
         getRouteMeta("/reference")
     ]
-    for (let i = 0; i < DOC_CHAPTERS.length; i = i + 1) {
+    for (let i = 0; i < DOC_CHAPTERS.length; i += 1) {
         routes.push(getRouteMeta("/docs/" + DOC_CHAPTERS[i].slug))
     }
     const legacyKeys = Object.keys(DOC_LEGACY_ALIASES)
-    for (let i = 0; i < legacyKeys.length; i = i + 1) {
+    for (let i = 0; i < legacyKeys.length; i += 1) {
         routes.push(getRouteMeta("/docs/" + legacyKeys[i]))
     }
     return routes

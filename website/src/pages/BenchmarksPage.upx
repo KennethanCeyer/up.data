@@ -126,7 +126,7 @@ export func BenchmarksPage({ onOpenPlayground }) {
                         <tbody>
                             {BENCH_SUITES.map((s) => {
                                 const byKey = {}
-                                for (let i = 0; i < s.rows.length; i = i + 1) {
+                                for (let i = 0; i < s.rows.length; i += 1) {
                                     byKey[s.rows[i].key] = s.rows[i]
                                 }
                                 return (

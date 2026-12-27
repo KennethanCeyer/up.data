@@ -16,12 +16,12 @@ func padRight(s, w) {
 func displayWidth(s) {
     const str = String(s)
     let w = 0
-    for (let i = 0; i < str.length; i = i + 1) {
+    for (let i = 0; i < str.length; i += 1) {
         const c = str.charCodeAt(i)
         if (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3000 && c <= 0x30FF) {
             w = w + 2
         } else {
-            w = w + 1
+            w += 1
         }
     }
     return w
@@ -67,16 +67,16 @@ export func formatAsciiTable(columns, dtypes, rows, maxRows = 12) {
     const botN = showAll ? 0 : Math.max(1, maxRows - topN)
 
     const displayRows = []
-    for (let i = 0; i < topN; i = i + 1) { displayRows.push({ ellipsis: false, row: rows[i] }) }
+    for (let i = 0; i < topN; i += 1) { displayRows.push({ ellipsis: false, row: rows[i] }) }
     if !showAll { displayRows.push({ ellipsis: true, row: null }) }
-    for (let i = nrows - botN; i < nrows; i = i + 1) {
+    for (let i = nrows - botN; i < nrows; i += 1) {
         if i >= topN { displayRows.push({ ellipsis: false, row: rows[i] }) }
     }
 
     const widths = []
-    for (let c = 0; c < ncols; c = c + 1) {
+    for (let c = 0; c < ncols; c += 1) {
         let w = Math.max(displayWidth(columns[c]), displayWidth(dtypes[c] || "str"))
-        for (let r = 0; r < displayRows.length; r = r + 1) {
+        for (let r = 0; r < displayRows.length; r += 1) {
             if displayRows[r].ellipsis {
                 w = Math.max(w, 3)
             } else {
@@ -101,7 +101,7 @@ export func formatAsciiTable(columns, dtypes, rows, maxRows = 12) {
     lines.push("│" + columns.map((col, c) => " " + padDisplay(col, widths[c], isNumericDtype(dtypes[c])) + " ").join("│") + "│")
     lines.push("│" + dtypes.map((dt, c) => " " + padDisplay(dt, widths[c], isNumericDtype(dt)) + " ").join("│") + "│")
     lines.push(border("├", "┼", "┤"))
-    for (let r = 0; r < displayRows.length; r = r + 1) {
+    for (let r = 0; r < displayRows.length; r += 1) {
         if displayRows[r].ellipsis {
             lines.push("│" + widths.map((w) => " " + padDisplay("...", w, false) + " ").join("│") + "│")
         } else {
@@ -208,10 +208,10 @@ func evalClause(row, clause) {
 func applyQuery(rows, expr) {
     const orParts = expr.split(/\s+or\s+/i)
     return rows.filter((row) => {
-        for (let i = 0; i < orParts.length; i = i + 1) {
+        for (let i = 0; i < orParts.length; i += 1) {
             const andParts = orParts[i].split(/\s+and\s+/i)
             let ok = true
-            for (let j = 0; j < andParts.length; j = j + 1) {
+            for (let j = 0; j < andParts.length; j += 1) {
                 if !evalClause(row, andParts[j]) { ok = false; break }
             }
             if ok { return true }
@@ -230,7 +230,7 @@ func evalArithExpr(exprStr) {
         let left = parseMul()
         while pos < tokens.length && (tokens[pos] === "+" || tokens[pos] === "-") {
             const op = tokens[pos]
-            pos = pos + 1
+            pos += 1
             const right = parseMul()
             left = op === "+" ? (left + right) : (left - right)
         }
@@ -240,7 +240,7 @@ func evalArithExpr(exprStr) {
         let left = parsePrimary()
         while pos < tokens.length && (tokens[pos] === "*" || tokens[pos] === "/") {
             const op = tokens[pos]
-            pos = pos + 1
+            pos += 1
             const right = parsePrimary()
             left = op === "*" ? (left * right) : (right === 0 ? 0 : left / right)
         }
@@ -248,18 +248,18 @@ func evalArithExpr(exprStr) {
     }
     parsePrimary = () => {
         if pos < tokens.length && tokens[pos] === "-" {
-            pos = pos + 1
+            pos += 1
             return -parsePrimary()
         }
         if pos < tokens.length && tokens[pos] === "(" {
-            pos = pos + 1
+            pos += 1
             const val = parseAdd()
             if pos < tokens.length && tokens[pos] === ")" { pos = pos + 1 }
             return val
         }
         if pos < tokens.length {
             const n = Number(tokens[pos])
-            pos = pos + 1
+            pos += 1
             return Number.isFinite(n) ? n : 0
         }
         return 0
@@ -289,12 +289,12 @@ func applyEval(rows, dtypesMap, script) {
     const assigns = script.split(";").map((s) => s.trim()).filter(Boolean)
     const nextRows = rows.map((r) => Object.assign({}, r))
     const nextTypes = Object.assign({}, dtypesMap)
-    for (let i = 0; i < assigns.length; i = i + 1) {
+    for (let i = 0; i < assigns.length; i += 1) {
         const eq = assigns[i].indexOf("=")
         if eq <= 0 { continue }
         const lhs = assigns[i].slice(0, eq).trim()
         const rhs = assigns[i].slice(eq + 1).trim()
-        for (let r = 0; r < nextRows.length; r = r + 1) {
+        for (let r = 0; r < nextRows.length; r += 1) {
             nextRows[r][lhs] = evalSimpleArith(nextRows[r], rhs)
         }
         nextTypes[lhs] = "f64"
@@ -383,7 +383,7 @@ func runSalesPipeline(code) {
         rows = rows.map((r, idx) => {
             if idx + 1 < win { return Object.assign({}, r, { [out]: null }) }
             let sum = 0
-            for (let k = idx - win + 1; k <= idx; k = k + 1) { sum = sum + Number(rows[k][col]) }
+            for (let k = idx - win + 1; k <= idx; k += 1) { sum = sum + Number(rows[k][col]) }
             return Object.assign({}, r, { [out]: Number((sum / win).toFixed(2)) })
         })
         dtypesMap[out] = "f64"
@@ -416,7 +416,7 @@ func runSalesPipeline(code) {
         const op = gbM[2]
         const valCol = gbM[3]
         const groups = new Map()
-        for (let i = 0; i < rows.length; i = i + 1) {
+        for (let i = 0; i < rows.length; i += 1) {
             const k = String(rows[i][keyCol])
             if !groups.has(k) { groups.set(k, []) }
             groups.get(k).push(Number(rows[i][valCol]))
@@ -462,7 +462,7 @@ func runSalesPipeline(code) {
         const valCol = pivM[3]
         const pivKeys = []
         const map = new Map()
-        for (let i = 0; i < rows.length; i = i + 1) {
+        for (let i = 0; i < rows.length; i += 1) {
             const ik = String(rows[i][idxCol])
             const pk = String(rows[i][pivCol])
             if !pivKeys.includes(pk) { pivKeys.push(pk) }
@@ -537,12 +537,12 @@ func runNullImputation(code) {
         }
     } else if code.includes("interpolate") {
         const interp = (field) => {
-            for (let i = 0; i < rows.length; i = i + 1) {
+            for (let i = 0; i < rows.length; i += 1) {
                 if rows[i][field] !== null { continue }
                 let l = i - 1
                 while l >= 0 && rows[l][field] === null { l = l - 1 }
                 let r = i + 1
-                while r < rows.length && rows[r][field] === null { r = r + 1 }
+                while r < rows.length && rows[r][field] === null { r += 1 }
                 if l >= 0 && r < rows.length {
                     const frac = (i - l) / (r - l)
                     rows[i][field] = Number((rows[l][field] + frac * (rows[r][field] - rows[l][field])).toFixed(2))
@@ -646,7 +646,7 @@ func runAsofDemo(code) {
         const candidates = useBy ? QUOTES_ASOF.filter((q) => q.symbol === t.symbol) : QUOTES_ASOF
         let best = null
         let bestDist = Infinity
-        for (let i = 0; i < candidates.length; i = i + 1) {
+        for (let i = 0; i < candidates.length; i += 1) {
             const q = candidates[i]
             const diff = q.ts - t.ts
             if dir === "backward" && diff > 0 { continue }
@@ -737,7 +737,7 @@ func runParallelDemo(code) {
     const totalRows = 500000
     const chunk = Math.ceil(totalRows / parts)
     const rows = []
-    for (let p = 0; p < parts; p = p + 1) {
+    for (let p = 0; p < parts; p += 1) {
         const start = p * chunk
         const end = Math.min(totalRows, start + chunk)
         const count = Math.max(0, end - start)
