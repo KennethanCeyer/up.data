@@ -686,7 +686,7 @@ func Series.ewmStd(alpha: float) -> Series {
                 started = true
             } else {
                 diffVal = x - meanVal
-                meanVal = meanVal + a * diffVal
+                meanVal += a * diffVal
                 varVal = (1.0 - a) * (varVal + a * diffVal * diffVal)
             }
             fv[i] = math.sqrt(varVal)
