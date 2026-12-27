@@ -372,7 +372,7 @@ class DataFrame {
         iCols = List<List<int>>()
         bCols = List<List<bool>>()
         cBufs = List<Bytes>()
-        descMem = c.alloc(nc * 24)
+        descMem = bytes.alloc(nc * 24)
         pDesc = descMem.ptr()
         for i in range(nc) {
             col = this.cols[i]
@@ -380,14 +380,14 @@ class DataFrame {
             if col.dtype == DTYPE_FLOAT {
                 fv = listFill(n, 0.0)
                 pDesc.writeI64(dOff, 0)
-                pDesc.writePtr(dOff + 8, c.listPtr(col.fvals))
-                pDesc.writePtr(dOff + 16, c.listPtr(fv))
+                pDesc.writePtr(dOff + 8, col.fvals.cPtr())
+                pDesc.writePtr(dOff + 16, fv.cPtr())
                 fCols.push(fv); iCols.push(List<int>()); bCols.push(List<bool>()); cBufs.push(bytes.alloc(0))
             } else if dtypeIsIntBacked(col.dtype) {
                 iv = listFill(n, 0)
                 pDesc.writeI64(dOff, 0)
-                pDesc.writePtr(dOff + 8, c.listPtr(col.ivals))
-                pDesc.writePtr(dOff + 16, c.listPtr(iv))
+                pDesc.writePtr(dOff + 8, col.ivals.cPtr())
+                pDesc.writePtr(dOff + 16, iv.cPtr())
                 fCols.push(List<float>()); iCols.push(iv); bCols.push(List<bool>()); cBufs.push(bytes.alloc(0))
             } else if col.dtype == DTYPE_BOOL {
                 bv = listFill(n, false)
@@ -398,8 +398,8 @@ class DataFrame {
             } else {
                 cb = bytes.alloc(n * col.codeWidth)
                 if col.codeWidth == 1 { pDesc.writeI64(dOff, 1) } else { pDesc.writeI64(dOff, 2) }
-                pDesc.writePtr(dOff + 8, c.bytesPtr(col.codes))
-                pDesc.writePtr(dOff + 16, c.bytesPtr(cb))
+                pDesc.writePtr(dOff + 8, col.codes.ptr())
+                pDesc.writePtr(dOff + 16, cb.ptr())
                 fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(List<bool>()); cBufs.push(cb)
             }
         }
@@ -462,8 +462,8 @@ class DataFrame {
     ## @return Gathered DataFrame.
     func take(indices: List<int>) -> DataFrame {
         n = len(indices)
-        if n == 0 { return this.takePtr(c.alloc(8).ptr(), 0, true) }
-        pIdx = c.listPtr(indices)
+        if n == 0 { return this.takePtr(bytes.alloc(8).ptr(), 0, true) }
+        pIdx = indices.cPtr()
         srcN = this.nrows()
         allNonNeg = true
         for i in range(n) {
@@ -778,7 +778,7 @@ class DataFrame {
         if w <= 1 || n < 2 { return col.sum() }
         if w > n { w = n }
         if col.dtype == DTYPE_FLOAT && col.allValid {
-            pv = c.listPtr(col.fvals)
+            pv = col.fvals.cPtr()
             flows = List<UpFlow<float>>()
             chunk = (n + w - 1) / w
             r0 = 0
@@ -792,7 +792,7 @@ class DataFrame {
             for fi in range(len(flows)) { total += down flows[fi] }
             return total
         }
-        mem = c.alloc(n * 8)
+        mem = bytes.alloc(n * 8)
         pv = mem.ptr()
         for i in range(n) {
             if col.isValidAt(i) { pv.writeF64(i * 8, col.atFloat(i)) }

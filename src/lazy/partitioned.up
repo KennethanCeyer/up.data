@@ -1,6 +1,6 @@
 # up.data: Dask-style PartitionedFrame parallel shard execution via upflow
 
-import c
+import bytes
 import { seriesFloat, seriesStr } from series
 import { DataFrame, DataRow, dfConcatRows, dfEmpty } from df
 import { dfGroupBy } from groupby
@@ -150,7 +150,7 @@ class PartitionedFrame {
     func sumPar(colName: str) -> float {
         totRows = this.nrows()
         if totRows == 0 { return 0.0 }
-        mem = c.alloc(totRows * 8)
+        mem = bytes.alloc(totRows * 8)
         pv = mem.ptr()
         offsets = listFill(len(this.partitions) + 1, 0)
         cursor = 0

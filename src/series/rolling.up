@@ -1,5 +1,6 @@
 # up.data: Shift, diff, cumulative, expanding, rolling (mean/sum/std/min/max/quantile), and EWMA window kernels
 
+import bytes
 import c
 import math
 import { DTYPE_FLOAT, DTYPE_STR, Series, dataThreadCount, seriesFloat, seriesStr } from series.core
@@ -279,8 +280,8 @@ func Series.cumsum() -> Series {
     n = this.nrows
     fv = listFill(n, 0.0)
     if this.allValid && this.dtype == DTYPE_FLOAT && n > 0 {
-        ps = c.listPtr(this.fvals)
-        pd = c.listPtr(fv)
+        ps = this.fvals.cPtr()
+        pd = fv.cPtr()
         acc = 0.0
         for i in range(n) {
             acc += ps.readF64(i * 8)
@@ -398,8 +399,8 @@ func Series.rollingMean(window: int) -> Series {
         return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
     }
     if this.dtype == DTYPE_FLOAT && this.allValid {
-        ps = c.listPtr(this.fvals)
-        pd = c.listPtr(fv)
+        ps = this.fvals.cPtr()
+        pd = fv.cPtr()
         pv = c.listPtr(nv)
         invW = 1.0 / float(window)
         w = dataThreadCount()
@@ -453,8 +454,8 @@ func Series.rollingSum(window: int) -> Series {
         return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv)
     }
     if this.dtype == DTYPE_FLOAT && this.allValid {
-        ps = c.listPtr(this.fvals)
-        pd = c.listPtr(fv)
+        ps = this.fvals.cPtr()
+        pd = fv.cPtr()
         pv = c.listPtr(nv)
         w = dataThreadCount()
         startIdx = window - 1
@@ -544,8 +545,8 @@ func Series.rollingMin(window: int) -> Series {
     fv = listFill(n, 0.0)
     nv = listFill(n, false)
     if n == 0 { return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv) }
-    dqIdx = c.alloc(n * 8)
-    dqVal = c.alloc(n * 8)
+    dqIdx = bytes.alloc(n * 8)
+    dqVal = bytes.alloc(n * 8)
     pi = dqIdx.ptr()
     pv = dqVal.ptr()
     head = 0
@@ -578,8 +579,8 @@ func Series.rollingMax(window: int) -> Series {
     fv = listFill(n, 0.0)
     nv = listFill(n, false)
     if n == 0 { return Series(this.name, DTYPE_FLOAT, fv, List<int>(), List<str>(), List<bool>(), nv) }
-    dqIdx = c.alloc(n * 8)
-    dqVal = c.alloc(n * 8)
+    dqIdx = bytes.alloc(n * 8)
+    dqVal = bytes.alloc(n * 8)
     pi = dqIdx.ptr()
     pv = dqVal.ptr()
     head = 0

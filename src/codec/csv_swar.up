@@ -423,7 +423,7 @@ func csvScanHeaderFast(p: Ptr, totalLen: int, sepByte: int, headersOut: List<str
 ## @param dictMask Dictionary hash table mask.
 ## @param colTypesOut Output inferred dtype codes (-1 for skipped columns).
 ## @return True when sample qualifies for zero-copy SWAR fast path.
-func csvSampleSchemaFast(p: Ptr, dataStart: int, totalLen: int, sepByte: int, keepMask: List<bool>, dictTables: List<CMem>, dictPools: List<List<str>>, dictMask: int, colTypesOut: List<int>) -> bool {
+func csvSampleSchemaFast(p: Ptr, dataStart: int, totalLen: int, sepByte: int, keepMask: List<bool>, dictTables: List<Bytes>, dictPools: List<List<str>>, dictMask: int, colTypesOut: List<int>) -> bool {
     nc = len(keepMask)
     colBool = listFill(nc, true)
     colInt = listFill(nc, true)
@@ -514,7 +514,7 @@ func csvSampleSchemaFast(p: Ptr, dataStart: int, totalLen: int, sepByte: int, ke
 func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataFrame {
     totalLen = raw.len()
     if totalLen == 0 { return dfEmpty() }
-    p = c.bytesPtr(raw)
+    p = raw.ptr()
     sepByte = sep.byteAt(0)
     headers = List<str>()
     dataStart = csvScanHeaderFast(p, totalLen, sepByte, headers)
@@ -535,10 +535,10 @@ func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataF
 
     dictCap = 512
     dictMask = dictCap - 1
-    dictTables = List<CMem>()
+    dictTables = List<Bytes>()
     dictPools = List<List<str>>()
     for col in range(nc) {
-        dm = c.alloc(dictCap * 32)
+        dm = bytes.alloc(dictCap * 32)
         dp = dm.ptr()
         for s in range(dictCap) { dp.writeI64(s * 32 + 16, -1) }
         dictTables.push(dm)
@@ -608,17 +608,17 @@ func parseDelimitedBytesFast(raw: Bytes, sep: str, keepCols: List<str>) -> DataF
 ## @param rowOffs Starting row index per chunk.
 ## @param totalRows Exact total data row count.
 ## @return Materialized DataFrame.
-func csvMaterializeFast(raw: Bytes, sep: str, headers: List<str>, keepCols: List<str>, colTypes: List<int>, dictTables: List<CMem>, dictPools: List<List<str>>, dictMask: int, cStarts: List<int>, cEnds: List<int>, rowOffs: List<int>, totalRows: int) -> DataFrame {
+func csvMaterializeFast(raw: Bytes, sep: str, headers: List<str>, keepCols: List<str>, colTypes: List<int>, dictTables: List<Bytes>, dictPools: List<List<str>>, dictMask: int, cStarts: List<int>, cEnds: List<int>, rowOffs: List<int>, totalRows: int) -> DataFrame {
     nc = len(headers)
     nw = len(cStarts)
-    p = c.bytesPtr(raw)
+    p = raw.ptr()
     sepByte = sep.byteAt(0)
     safeEnd8 = raw.len() - 8
     fCols = List<List<float>>()
     iCols = List<List<int>>()
     bCols = List<List<bool>>()
     sCodes = List<Bytes>()
-    colDescMem = c.alloc(nc * 24)
+    colDescMem = bytes.alloc(nc * 24)
     pColDesc = colDescMem.ptr()
 
     for col in range(nc) {
@@ -628,15 +628,15 @@ func csvMaterializeFast(raw: Bytes, sep: str, headers: List<str>, keepCols: List
         pColDesc.writePtr(dBase + 16, dictTables[col].ptr())
         if dt == DTYPE_FLOAT {
             fv = listFill(totalRows, 0.0)
-            pColDesc.writePtr(dBase + 8, c.listPtr(fv))
+            pColDesc.writePtr(dBase + 8, fv.cPtr())
             fCols.push(fv); iCols.push(List<int>()); bCols.push(List<bool>()); sCodes.push(bytes.alloc(0))
         } else if dt == DTYPE_INT {
             iv = listFill(totalRows, 0)
-            pColDesc.writePtr(dBase + 8, c.listPtr(iv))
+            pColDesc.writePtr(dBase + 8, iv.cPtr())
             fCols.push(List<float>()); iCols.push(iv); bCols.push(List<bool>()); sCodes.push(bytes.alloc(0))
         } else if dt == DTYPE_STR {
             sc = bytes.alloc(totalRows)
-            pColDesc.writePtr(dBase + 8, c.bytesPtr(sc))
+            pColDesc.writePtr(dBase + 8, sc.ptr())
             fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(List<bool>()); sCodes.push(sc)
         } else if dt == DTYPE_BOOL {
             bv = listFill(totalRows, false)
@@ -722,7 +722,7 @@ func parseCsv(text: str) -> DataFrame { return parseDelimited(text, ",") }
 func csvReadRangeWorker(path: str, off: int, length: int, pDst: Ptr) -> int {
     chunk = file.readBytesRange(path, off, length)
     got = chunk.len()
-    if got > 0 { pDst.offset(off).copyFrom(c.bytesPtr(chunk), got) }
+    if got > 0 { pDst.offset(off).copyFrom(chunk.ptr(), got) }
     return got
 }
 
@@ -735,7 +735,7 @@ func readFileBytesParallel(path: str) -> Bytes {
     w = dataThreadCount()
     if sz < 262144 || w <= 1 { return file.readBytes(path) }
     out = bytes.alloc(sz)
-    pDst = c.bytesPtr(out)
+    pDst = out.ptr()
     chunk = (sz + w - 1) / w
     flows = List<UpFlow<int>>()
     off = 0

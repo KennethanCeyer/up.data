@@ -1,5 +1,6 @@
 # up.data: Parallel filtering, bucket+radix multi-key sorting, sampling, deduplication, and null-fill methods for DataFrame
 
+import bytes
 import c
 import math
 import {
@@ -69,8 +70,8 @@ func dfFilterFloatScatterWorker(pf: Ptr, pOut: Ptr, outOff: int, start: int, end
 func dfSortBucketFloatWorker(pPerm: Ptr, pFvals: Ptr, start: int, end: int, ascending: bool) -> int {
     cnt = end - start
     if cnt <= 1 { return cnt }
-    kMem = c.alloc(cnt * 8)
-    iMem = c.alloc(cnt * 8)
+    kMem = bytes.alloc(cnt * 8)
+    iMem = bytes.alloc(cnt * 8)
     pk = kMem.ptr()
     pi = iMem.ptr()
     pSlice = pPerm.offset(start * 8)
@@ -94,8 +95,8 @@ func dfSortBucketFloatWorker(pPerm: Ptr, pFvals: Ptr, start: int, end: int, asce
 func dfSortBucketIntWorker(pPerm: Ptr, pIvals: Ptr, start: int, end: int, ascending: bool) -> int {
     cnt = end - start
     if cnt <= 1 { return cnt }
-    kMem = c.alloc(cnt * 8)
-    iMem = c.alloc(cnt * 8)
+    kMem = bytes.alloc(cnt * 8)
+    iMem = bytes.alloc(cnt * 8)
     pk = kMem.ptr()
     pi = iMem.ptr()
     pSlice = pPerm.offset(start * 8)
@@ -181,15 +182,15 @@ func dfSortByMultiDictFast(df: DataFrame, k0: Series, k1: Series, asc0: bool, as
     n = df.nrows()
     u = len(k0.dict)
     ranks = dataDictRanks(k0.dict, asc0)
-    pRank = c.listPtr(ranks)
-    pCodes = c.bytesPtr(k0.codes)
-    permMem = c.alloc(n * 8)
+    pRank = ranks.cPtr()
+    pCodes = k0.codes.ptr()
+    permMem = bytes.alloc(n * 8)
     pPerm = permMem.ptr()
-    bStartMem = c.alloc((u + 1) * 8)
+    bStartMem = bytes.alloc((u + 1) * 8)
     pBStart = bStartMem.ptr()
     w = dataThreadCount()
     if w > 1 && n >= 131072 {
-        tCntMem = c.alloc(w * u * 8)
+        tCntMem = bytes.alloc(w * u * 8)
         pTCnt = tCntMem.ptr()
         pTCnt.fill(0, w * u * 8)
         chunk = (n + w - 1) / w
@@ -225,7 +226,7 @@ func dfSortByMultiDictFast(df: DataFrame, k0: Series, k1: Series, asc0: bool, as
         }
         for ti in range(len(sFlows)) { _ = down sFlows[ti] }
     } else {
-        cntMem = c.alloc(u * 8)
+        cntMem = bytes.alloc(u * 8)
         pCnt = cntMem.ptr()
         pCnt.fill(0, u * 8)
         _ = dfCountRanksWorker(pCodes, k0.codeWidth, pRank, pCnt, 0, n)
@@ -241,7 +242,7 @@ func dfSortByMultiDictFast(df: DataFrame, k0: Series, k1: Series, asc0: bool, as
     }
 
     if k1.dtype == DTYPE_FLOAT {
-        pFvals = c.listPtr(k1.fvals)
+        pFvals = k1.fvals.cPtr()
         if w > 1 && u > 1 && n >= 16384 {
             flows = List<UpFlow<int>>()
             for b in range(u) {
@@ -258,7 +259,7 @@ func dfSortByMultiDictFast(df: DataFrame, k0: Series, k1: Series, asc0: bool, as
             }
         }
     } else {
-        pIvals = c.listPtr(k1.ivals)
+        pIvals = k1.ivals.cPtr()
         if w > 1 && u > 1 && n >= 16384 {
             flows = List<UpFlow<int>>()
             for b in range(u) {
@@ -287,7 +288,7 @@ func DataFrame.filterMask(mask: List<bool>) -> DataFrame {
     n = len(mask)
     if n == 0 { return this.slice(0, 0) }
     pMask = c.listPtr(mask)
-    idxMem = c.alloc(n * 8)
+    idxMem = bytes.alloc(n * 8)
     pIdx = idxMem.ptr()
     cnt = 0
     for i in range(n) {
@@ -310,7 +311,7 @@ func DataFrame.filterFloatOp(colName: str, op: int, threshold: float) -> DataFra
     n = col.len()
     if n == 0 { return this.slice(0, 0) }
     if col.dtype == DTYPE_FLOAT && col.allValid {
-        pf = c.listPtr(col.fvals)
+        pf = col.fvals.cPtr()
         w = dataThreadCount()
         if w > 1 && n >= 131072 {
             chunk = (n + w - 1) / w
@@ -331,7 +332,7 @@ func DataFrame.filterFloatOp(colName: str, op: int, threshold: float) -> DataFra
             total = 0
             for b in range(len(cFlows)) { offs[b] = total; total += down cFlows[b] }
             if total == 0 { return this.slice(0, 0) }
-            idxMem = c.alloc(total * 8)
+            idxMem = bytes.alloc(total * 8)
             pIdx = idxMem.ptr()
             sFlows = List<UpFlow<int>>()
             for b in range(nb) {
@@ -340,12 +341,12 @@ func DataFrame.filterFloatOp(colName: str, op: int, threshold: float) -> DataFra
             for b in range(len(sFlows)) { _ = down sFlows[b] }
             return this.takePtr(pIdx, total, true)
         }
-        idxMem = c.alloc(n * 8)
+        idxMem = bytes.alloc(n * 8)
         pIdx = idxMem.ptr()
         cnt = dfFilterFloatScatterWorker(pf, pIdx, 0, 0, n, op, threshold)
         return this.takePtr(pIdx, cnt, true)
     }
-    idxMem = c.alloc(n * 8)
+    idxMem = bytes.alloc(n * 8)
     pIdx = idxMem.ptr()
     cnt = 0
     for i in range(n) {
@@ -420,7 +421,7 @@ func DataFrame.filterEqStr(colName: str, value: str) -> DataFrame {
     col = this.col(colName)
     n = col.len()
     if n == 0 { return this.slice(0, 0) }
-    idxMem = c.alloc(n * 8)
+    idxMem = bytes.alloc(n * 8)
     pIdx = idxMem.ptr()
     cnt = 0
     if col.dtype == DTYPE_STR && col.isDict {
@@ -429,7 +430,7 @@ func DataFrame.filterEqStr(colName: str, value: str) -> DataFrame {
             if col.dict[d] == value { targetCode = d; break }
         }
         if targetCode < 0 { return this.slice(0, 0) }
-        pc = c.bytesPtr(col.codes)
+        pc = col.codes.ptr()
         for i in range(n) {
             if col.isValidAt(i) {
                 cd = 0
@@ -473,11 +474,11 @@ func DataFrame.filterBetween(colName: str, lo: float, hi: float) -> DataFrame {
     col = this.col(colName)
     n = col.len()
     if n == 0 { return this.slice(0, 0) }
-    idxMem = c.alloc(n * 8)
+    idxMem = bytes.alloc(n * 8)
     pIdx = idxMem.ptr()
     cnt = 0
     if col.dtype == DTYPE_FLOAT && col.allValid {
-        pf = c.listPtr(col.fvals)
+        pf = col.fvals.cPtr()
         for i in range(n) {
             v = pf.readF64(i * 8)
             if v >= lo && v <= hi { pIdx.writeI64(cnt * 8, i); cnt += 1 }
@@ -646,7 +647,7 @@ func DataFrame.castStr(colName: str) -> DataFrame { return this.withCol(this.col
 func DataFrame.sortBy(colName: str, ascending: bool) -> DataFrame {
     ord = this.col(colName).argsort(ascending)
     if len(ord) == 0 { return this.slice(0, 0) }
-    return this.takePtr(c.listPtr(ord), len(ord), true)
+    return this.takePtr(ord.cPtr(), len(ord), true)
 }
 
 ## Sort rows ascending by colName.
@@ -687,8 +688,8 @@ func DataFrame.sortByMulti(colNames: List<str>, ascendingList: List<bool>) -> Da
             return dfSortByMultiDictFast(this, k0, k1, asc0, asc1)
         }
     }
-    permMem = c.alloc(n * 8)
-    nextMem = c.alloc(n * 8)
+    permMem = bytes.alloc(n * 8)
+    nextMem = bytes.alloc(n * 8)
     pPerm = permMem.ptr()
     pNext = nextMem.ptr()
     for i in range(n) { pPerm.writeI64(i * 8, i) }
@@ -698,7 +699,7 @@ func DataFrame.sortByMulti(colNames: List<str>, ascendingList: List<bool>) -> Da
         if k < len(ascendingList) { asc = ascendingList[k] }
         keyCol = this.col(colNames[k]).takePtr(pPerm, n, true)
         step = keyCol.argsort(asc)
-        pStep = c.listPtr(step)
+        pStep = step.cPtr()
         for i in range(n) { pNext.writeI64(i * 8, pPerm.readI64(pStep.readI64(i * 8) * 8)) }
         pPerm.copyFrom(pNext, n * 8)
         k -= 1

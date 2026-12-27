@@ -279,8 +279,8 @@ class Series {
     ## @param i Zero-based element index.
     ## @return Dictionary code index.
     func dictCodeAt(i: int) -> int {
-        if this.codeWidth == 1 { return c.bytesPtr(this.codes).readU8(i) }
-        return c.bytesPtr(this.codes).readI32(i * 4)
+        if this.codeWidth == 1 { return this.codes.ptr().readU8(i) }
+        return this.codes.ptr().readI32(i * 4)
     }
 
     ## Return true when element i is null.
@@ -400,7 +400,7 @@ class Series {
         out = listFill(n, 0.0)
         if n == 0 { return out }
         if this.dtype == DTYPE_FLOAT && this.allValid {
-            c.listPtr(out).copyFrom(c.listPtr(this.fvals), n * 8)
+            out.cPtr().copyFrom(this.fvals.cPtr(), n * 8)
             return out
         }
         for i in range(n) {
@@ -477,12 +477,12 @@ class Series {
         if this.allValid {
             if this.dtype == DTYPE_FLOAT {
                 fv = listFill(cnt, 0.0)
-                c.listPtr(fv).copyFrom(c.listPtr(this.fvals).offset(s * 8), cnt * 8)
+                fv.cPtr().copyFrom(this.fvals.cPtr().offset(s * 8), cnt * 8)
                 return seriesFloat(this.name, fv)
             }
             if dtypeIsIntBacked(this.dtype) {
                 iv = listFill(cnt, 0)
-                c.listPtr(iv).copyFrom(c.listPtr(this.ivals).offset(s * 8), cnt * 8)
+                iv.cPtr().copyFrom(this.ivals.cPtr().offset(s * 8), cnt * 8)
                 out = Series(this.name, this.dtype, List<float>(), iv, List<str>(), List<bool>(), List<bool>())
                 out.nrows = cnt
                 out.allValid = true
@@ -491,12 +491,12 @@ class Series {
             }
             if this.dtype == DTYPE_STR && this.isDict {
                 nc = bytes.alloc(cnt * this.codeWidth)
-                c.bytesPtr(nc).copyFrom(c.bytesPtr(this.codes).offset(s * this.codeWidth), cnt * this.codeWidth)
+                nc.ptr().copyFrom(this.codes.ptr().offset(s * this.codeWidth), cnt * this.codeWidth)
                 return seriesDictStr(this.name, this.dict, nc, this.codeWidth, cnt)
             }
         }
         idx = listFill(cnt, 0)
-        pIdx = c.listPtr(idx)
+        pIdx = idx.cPtr()
         for i in range(cnt) { pIdx.writeI64(i * 8, s + i) }
         return this.takePtr(pIdx, cnt, this.allValid)
     }
@@ -527,7 +527,7 @@ class Series {
         n = len(mask)
         if n == 0 { return this.emptyLike() }
         pMask = c.listPtr(mask)
-        idxMem = c.alloc(n * 8)
+        idxMem = bytes.alloc(n * 8)
         pIdx = idxMem.ptr()
         cnt = 0
         for i in range(n) {

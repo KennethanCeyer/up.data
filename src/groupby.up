@@ -1,6 +1,6 @@
 # up.data: Hash-partitioned & dictionary-accelerated parallel GroupBy aggregations (count, sum, mean, min, max, std, median, agg, summary)
 
-import c
+import bytes
 import math
 import {
     DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series, dataThreadCount,
@@ -147,7 +147,7 @@ class GroupBy {
             u = len(kc.dict)
             if n > 0 {
                 seen = listFill(u, false)
-                pc = c.bytesPtr(kc.codes)
+                pc = kc.codes.ptr()
                 found = 0
                 for i in range(n) {
                     cd = 0
@@ -180,7 +180,7 @@ class GroupBy {
                 this.groupRows.push(List<int>())
             }
             if n > 0 {
-                pc = c.bytesPtr(kc.codes)
+                pc = kc.codes.ptr()
                 for i in range(n) {
                     cd = 0
                     if kc.codeWidth == 1 { cd = pc.readU8(i) } else { cd = pc.readI32(i * 4) }
@@ -213,24 +213,24 @@ class GroupBy {
     ##
     ## @param vc Dense numeric Series (DTYPE_FLOAT or DTYPE_INT, allValid == true).
     ## @return CMem holding 6 * 8 bytes per dictionary code: (cnt, sum, mean, m2, min, max).
-    func computeDictNumericStats(vc: Series) -> CMem {
+    func computeDictNumericStats(vc: Series) -> Bytes {
         kc = this.df.col(this.keyCol)
         u = len(kc.dict)
         n = vc.len()
         stride = u * 48
-        merged = c.alloc(stride)
+        merged = bytes.alloc(stride)
         pM = merged.ptr()
         pM.fill(0, stride)
         if n == 0 || u == 0 { return merged }
-        pCodes = c.bytesPtr(kc.codes)
+        pCodes = kc.codes.ptr()
         isFloat = vc.dtype == DTYPE_FLOAT
-        pVals = c.alloc(8).ptr()
-        if isFloat { pVals = c.listPtr(vc.fvals) } else { pVals = c.listPtr(vc.ivals) }
+        pVals = bytes.alloc(8).ptr()
+        if isFloat { pVals = vc.fvals.cPtr() } else { pVals = vc.ivals.cPtr() }
 
         w = dataThreadCount()
         if w > 1 && n >= 65536 {
             chunk = (n + w - 1) / w
-            workMem = c.alloc(w * stride)
+            workMem = bytes.alloc(w * stride)
             pWork = workMem.ptr()
             pWork.fill(0, w * stride)
             flows = List<UpFlow<int>>()
@@ -368,14 +368,14 @@ class GroupBy {
             u = len(kc.dict)
             n = kc.len()
             if n > 0 {
-                pCodes = c.bytesPtr(kc.codes)
+                pCodes = kc.codes.ptr()
                 w = dataThreadCount()
-                totMem = c.alloc(u * 8)
+                totMem = bytes.alloc(u * 8)
                 pTot = totMem.ptr()
                 pTot.fill(0, u * 8)
                 if w > 1 && n >= 65536 {
                     chunk = (n + w - 1) / w
-                    tMem = c.alloc(w * u * 8)
+                    tMem = bytes.alloc(w * u * 8)
                     pT = tMem.ptr()
                     pT.fill(0, w * u * 8)
                     flows = List<UpFlow<int>>()

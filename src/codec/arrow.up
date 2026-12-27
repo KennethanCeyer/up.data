@@ -1,7 +1,6 @@
 # up.data: Apache Arrow IPC File Format (.arrow / .feather v2) reader and writer with FlatBuffers wire codec
 
 import bytes
-import c
 import file
 import {
     DTYPE_BOOL, DTYPE_DATE, DTYPE_DURATION, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, DTYPE_TIMESTAMP, Series,
@@ -44,7 +43,7 @@ class FbWriter {
         while newCap - used < need { newCap *= 2 }
         nb = bytes.alloc(newCap)
         newHead = newCap - used
-        if used > 0 { c.bytesPtr(nb).offset(newHead).copyFrom(c.bytesPtr(this.buf).offset(this.head), used) }
+        if used > 0 { nb.ptr().offset(newHead).copyFrom(this.buf.ptr().offset(this.head), used) }
         this.buf = nb
         this.head = newHead
     }
@@ -56,7 +55,7 @@ class FbWriter {
     func prep(align: int, extra: int) {
         pad = (0 - (this.offset() + extra)) & (align - 1)
         this.growIfNeeded(pad + extra)
-        p = c.bytesPtr(this.buf)
+        p = this.buf.ptr()
         for _ in range(pad) {
             this.head -= 1
             p.writeU8(this.head, 0)
@@ -69,7 +68,7 @@ class FbWriter {
     func putU8(v: int) {
         this.prep(1, 1)
         this.head -= 1
-        c.bytesPtr(this.buf).writeU8(this.head, v & 255)
+        this.buf.ptr().writeU8(this.head, v & 255)
     }
 
     ## Prepend a 16-bit little-endian integer.
@@ -78,7 +77,7 @@ class FbWriter {
     func putI16(v: int) {
         this.prep(2, 2)
         this.head -= 2
-        p = c.bytesPtr(this.buf)
+        p = this.buf.ptr()
         p.writeU8(this.head, v & 255)
         p.writeU8(this.head + 1, (v >> 8) & 255)
     }
@@ -89,7 +88,7 @@ class FbWriter {
     func putI32(v: int) {
         this.prep(4, 4)
         this.head -= 4
-        c.bytesPtr(this.buf).writeI32(this.head, v)
+        this.buf.ptr().writeI32(this.head, v)
     }
 
     ## Prepend a 64-bit little-endian integer.
@@ -98,7 +97,7 @@ class FbWriter {
     func putI64(v: int) {
         this.prep(8, 8)
         this.head -= 8
-        c.bytesPtr(this.buf).writeI64(this.head, v)
+        this.buf.ptr().writeI64(this.head, v)
     }
 
     ## Prepend a 32-bit relative forward offset pointing to targetOff.
@@ -108,7 +107,7 @@ class FbWriter {
         this.prep(4, 4)
         rel = (this.offset() + 4) - targetOff
         this.head -= 4
-        c.bytesPtr(this.buf).writeI32(this.head, rel)
+        this.buf.ptr().writeI32(this.head, rel)
     }
 
     ## Create a NUL-terminated FlatBuffers UTF-8 string and return its offset.
@@ -121,7 +120,7 @@ class FbWriter {
         this.putU8(0)
         this.prep(4, n + 4)
         this.head -= n
-        if n > 0 { c.bytesPtr(this.buf).offset(this.head).copyFrom(c.bytesPtr(sb), n) }
+        if n > 0 { this.buf.ptr().offset(this.head).copyFrom(sb.ptr(), n) }
         this.putI32(n)
         return this.offset()
     }
@@ -217,7 +216,7 @@ class FbWriter {
         vtableOff = this.offset()
         # Patch signed offset at tableOff: tablePos - vtablePos = vtableOff - tableOff
         tablePos = this.buf.len() - tableOff
-        c.bytesPtr(this.buf).writeI32(tablePos, vtableOff - tableOff)
+        this.buf.ptr().writeI32(tablePos, vtableOff - tableOff)
         return tableOff
     }
 
@@ -230,7 +229,7 @@ class FbWriter {
         this.putOffset(rootOff)
         used = this.buf.len() - this.head
         out = bytes.alloc(used)
-        if used > 0 { c.bytesPtr(out).copyFrom(c.bytesPtr(this.buf).offset(this.head), used) }
+        if used > 0 { out.ptr().copyFrom(this.buf.ptr().offset(this.head), used) }
         return out
     }
 }
@@ -393,7 +392,7 @@ func arrowPackValidity(col: Series) -> Bytes {
     nr = col.len()
     nBytes = (nr + 7) / 8
     bm = bytes.alloc(nBytes)
-    pb = c.bytesPtr(bm)
+    pb = bm.ptr()
     pb.fill(0, nBytes)
     for i in range(nr) {
         if col.valid[i] { pb.writeU8(i >> 3, pb.readU8(i >> 3) | (1 << (i & 7))) }
@@ -449,21 +448,21 @@ func encodeArrowIpc(df: DataFrame) -> Bytes {
         arrowAppendBodyBuffer(body, arrowPackValidity(col), bufOffs, bufLens)
         if col.dtype == DTYPE_FLOAT {
             db = bytes.alloc(nr * 8)
-            if nr > 0 { c.bytesPtr(db).copyFrom(c.listPtr(col.fvals), nr * 8) }
+            if nr > 0 { db.ptr().copyFrom(col.fvals.cPtr(), nr * 8) }
             arrowAppendBodyBuffer(body, db, bufOffs, bufLens)
         } else if col.dtype == DTYPE_DATE {
             db = bytes.alloc(nr * 4)
-            pd = c.bytesPtr(db)
+            pd = db.ptr()
             for i in range(nr) { pd.writeI32(i * 4, col.ivals[i]) }
             arrowAppendBodyBuffer(body, db, bufOffs, bufLens)
         } else if col.dtype == DTYPE_INT || col.dtype == DTYPE_TIMESTAMP || col.dtype == DTYPE_DURATION {
             db = bytes.alloc(nr * 8)
-            if nr > 0 { c.bytesPtr(db).copyFrom(c.listPtr(col.ivals), nr * 8) }
+            if nr > 0 { db.ptr().copyFrom(col.ivals.cPtr(), nr * 8) }
             arrowAppendBodyBuffer(body, db, bufOffs, bufLens)
         } else if col.dtype == DTYPE_BOOL {
             nb = (nr + 7) / 8
             db = bytes.alloc(nb)
-            pd = c.bytesPtr(db)
+            pd = db.ptr()
             pd.fill(0, nb)
             for i in range(nr) {
                 if col.isValidAt(i) && col.bvals[i] { pd.writeU8(i >> 3, pd.readU8(i >> 3) | (1 << (i & 7))) }
@@ -471,7 +470,7 @@ func encodeArrowIpc(df: DataFrame) -> Bytes {
             arrowAppendBodyBuffer(body, db, bufOffs, bufLens)
         } else {
             offBuf = bytes.alloc((nr + 1) * 4)
-            po = c.bytesPtr(offBuf)
+            po = offBuf.ptr()
             strData = bytes.buf(nr * 8 + 16)
             po.writeI32(0, 0)
             for i in range(nr) {
@@ -686,7 +685,7 @@ func arrowDecodeBatchCol(p: Ptr, bodyBase: int, fm: ArrowFieldMeta, nr: int, bOf
 func decodeArrowIpcProjected(raw: Bytes, columns: List<str>) -> DataFrame {
     n = raw.len()
     if n < 24 { throw Error("Invalid Arrow IPC file: truncated") }
-    p = c.bytesPtr(raw)
+    p = raw.ptr()
     if raw.get(0) != b'A' || raw.get(1) != b'R' || raw.get(2) != b'R' || raw.get(3) != b'O' || raw.get(4) != b'W' || raw.get(5) != b'1' {
         throw Error("Invalid Arrow IPC header magic (expected ARROW1)")
     }

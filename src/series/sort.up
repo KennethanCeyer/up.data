@@ -18,8 +18,8 @@ func Series.takePtrDense(pIdx: Ptr, n: int) -> Series {
     w = dataThreadCount()
     if this.dtype == DTYPE_FLOAT {
         fv = listFill(n, 0.0)
-        pSrc = c.listPtr(this.fvals)
-        pDst = c.listPtr(fv)
+        pSrc = this.fvals.cPtr()
+        pDst = fv.cPtr()
         if w > 1 && n >= 131072 {
             chunk = (n + w - 1) / w
             flows = List<UpFlow<int>>()
@@ -38,8 +38,8 @@ func Series.takePtrDense(pIdx: Ptr, n: int) -> Series {
     }
     if dtypeIsIntBacked(this.dtype) {
         iv = listFill(n, 0)
-        pSrc = c.listPtr(this.ivals)
-        pDst = c.listPtr(iv)
+        pSrc = this.ivals.cPtr()
+        pDst = iv.cPtr()
         if w > 1 && n >= 131072 {
             chunk = (n + w - 1) / w
             flows = List<UpFlow<int>>()
@@ -82,8 +82,8 @@ func Series.takePtrDense(pIdx: Ptr, n: int) -> Series {
 func Series.takePtrDictDense(pIdx: Ptr, n: int, w: int) -> Series {
     if this.codeWidth == 1 {
         nc = bytes.alloc(n)
-        pSrc = c.bytesPtr(this.codes)
-        pDst = c.bytesPtr(nc)
+        pSrc = this.codes.ptr()
+        pDst = nc.ptr()
         if w > 1 && n >= 131072 {
             chunk = (n + w - 1) / w
             flows = List<UpFlow<int>>()
@@ -101,8 +101,8 @@ func Series.takePtrDictDense(pIdx: Ptr, n: int, w: int) -> Series {
         return seriesDictStr(this.name, this.dict, nc, 1, n)
     }
     nc = bytes.alloc(n * 4)
-    pSrc = c.bytesPtr(this.codes)
-    pDst = c.bytesPtr(nc)
+    pSrc = this.codes.ptr()
+    pDst = nc.ptr()
     if w > 1 && n >= 131072 {
         chunk = (n + w - 1) / w
         flows = List<UpFlow<int>>()
@@ -131,9 +131,9 @@ func Series.takePtrNullable(pIdx: Ptr, n: int) -> Series {
     srcN = this.nrows
     if this.dtype == DTYPE_FLOAT {
         fv = listFill(n, 0.0)
-        pDst = c.listPtr(fv)
+        pDst = fv.cPtr()
         if srcN > 0 {
-            pSrc = c.listPtr(this.fvals)
+            pSrc = this.fvals.cPtr()
             for i in range(n) {
                 idx = pIdx.readI64(i * 8)
                 if idx >= 0 && idx < srcN && this.isValidAt(idx) {
@@ -146,9 +146,9 @@ func Series.takePtrNullable(pIdx: Ptr, n: int) -> Series {
     }
     if dtypeIsIntBacked(this.dtype) {
         iv = listFill(n, 0)
-        pDst = c.listPtr(iv)
+        pDst = iv.cPtr()
         if srcN > 0 {
-            pSrc = c.listPtr(this.ivals)
+            pSrc = this.ivals.cPtr()
             for i in range(n) {
                 idx = pIdx.readI64(i * 8)
                 if idx >= 0 && idx < srcN && this.isValidAt(idx) {
@@ -164,8 +164,8 @@ func Series.takePtrNullable(pIdx: Ptr, n: int) -> Series {
     if this.dtype == DTYPE_STR {
         if this.isDict {
             nc = bytes.alloc(n * this.codeWidth)
-            pSrc = c.bytesPtr(this.codes)
-            pDst = c.bytesPtr(nc)
+            pSrc = this.codes.ptr()
+            pDst = nc.ptr()
             if srcN > 0 {
                 for i in range(n) {
                     idx = pIdx.readI64(i * 8)
@@ -222,7 +222,7 @@ func Series.takePtr(pIdx: Ptr, n: int, allNonNeg: bool) -> Series {
 func Series.take(indices: List<int>) -> Series {
     n = len(indices)
     if n == 0 { return this.emptyLike() }
-    pIdx = c.listPtr(indices)
+    pIdx = indices.cPtr()
     allNonNeg = true
     srcN = this.nrows
     if this.allValid {
@@ -256,7 +256,7 @@ func dataFloatBitsToSortKey(bits: int, ascending: bool) -> int {
 ## @param outIdx Output int64 row indices pointer.
 func dataInsertionSortPairsPtr(kSrc: Ptr, iSrc: Ptr, n: int, outIdx: Ptr) {
     outIdx.copyFrom(iSrc, n * 8)
-    kTmp = c.alloc(n * 8)
+    kTmp = bytes.alloc(n * 8)
     pk = kTmp.ptr()
     pk.copyFrom(kSrc, n * 8)
     for i in range(1, n) {
@@ -300,10 +300,10 @@ func dataRadixSortPairsPtr(kSrc: Ptr, iSrc: Ptr, n: int, outIdx: Ptr) {
         return
     }
 
-    histMem = c.alloc(256 * 8)
+    histMem = bytes.alloc(256 * 8)
     ph = histMem.ptr()
-    kBuf = c.alloc(n * 8)
-    iBuf = c.alloc(n * 8)
+    kBuf = bytes.alloc(n * 8)
+    iBuf = bytes.alloc(n * 8)
     curK = kSrc
     curI = iSrc
     dstK = kBuf.ptr()
@@ -372,8 +372,8 @@ func dataArgsortFloat(vals: List<float>, valid: List<bool>, ascending: bool) -> 
     n = len(vals)
     idx = listFill(n, 0)
     if n <= 1 { return idx }
-    pv = c.listPtr(vals)
-    pOut = c.listPtr(idx)
+    pv = vals.cPtr()
+    pOut = idx.cPtr()
     allOk = len(valid) == 0
     if !allOk {
         pVal = c.listPtr(valid)
@@ -383,8 +383,8 @@ func dataArgsortFloat(vals: List<float>, valid: List<bool>, ascending: bool) -> 
         }
     }
     if allOk {
-        kMem = c.alloc(n * 8)
-        iMem = c.alloc(n * 8)
+        kMem = bytes.alloc(n * 8)
+        iMem = bytes.alloc(n * 8)
         pk = kMem.ptr()
         pi = iMem.ptr()
         for i in range(n) {
@@ -396,9 +396,9 @@ func dataArgsortFloat(vals: List<float>, valid: List<bool>, ascending: bool) -> 
         return idx
     }
     pVal = c.listPtr(valid)
-    kMem = c.alloc(n * 8)
-    iMem = c.alloc(n * 8)
-    nullMem = c.alloc(n * 8)
+    kMem = bytes.alloc(n * 8)
+    iMem = bytes.alloc(n * 8)
+    nullMem = bytes.alloc(n * 8)
     pk = kMem.ptr()
     pi = iMem.ptr()
     pn = nullMem.ptr()
@@ -441,8 +441,8 @@ func dataArgsortInt(vals: List<int>, valid: List<bool>, ascending: bool) -> List
     n = len(vals)
     idx = listFill(n, 0)
     if n <= 1 { return idx }
-    pv = c.listPtr(vals)
-    pOut = c.listPtr(idx)
+    pv = vals.cPtr()
+    pOut = idx.cPtr()
     allOk = len(valid) == 0
     if !allOk {
         pVal = c.listPtr(valid)
@@ -452,8 +452,8 @@ func dataArgsortInt(vals: List<int>, valid: List<bool>, ascending: bool) -> List
         }
     }
     if allOk {
-        kMem = c.alloc(n * 8)
-        iMem = c.alloc(n * 8)
+        kMem = bytes.alloc(n * 8)
+        iMem = bytes.alloc(n * 8)
         pk = kMem.ptr()
         pi = iMem.ptr()
         if ascending {
@@ -471,9 +471,9 @@ func dataArgsortInt(vals: List<int>, valid: List<bool>, ascending: bool) -> List
         return idx
     }
     pVal = c.listPtr(valid)
-    kMem = c.alloc(n * 8)
-    iMem = c.alloc(n * 8)
-    nullMem = c.alloc(n * 8)
+    kMem = bytes.alloc(n * 8)
+    iMem = bytes.alloc(n * 8)
+    nullMem = bytes.alloc(n * 8)
     pk = kMem.ptr()
     pi = iMem.ptr()
     pn = nullMem.ptr()
@@ -558,10 +558,10 @@ func dataArgsortDict(dict: List<str>, codes: Bytes, codeWidth: int, n: int, allV
     if n <= 1 { return idx }
     u = len(dict)
     ranks = dataDictRanks(dict, ascending)
-    pRank = c.listPtr(ranks)
-    pCodes = c.bytesPtr(codes)
-    pOut = c.listPtr(idx)
-    cntMem = c.alloc((u + 1) * 8)
+    pRank = ranks.cPtr()
+    pCodes = codes.ptr()
+    pOut = idx.cPtr()
+    cntMem = bytes.alloc((u + 1) * 8)
     pCnt = cntMem.ptr()
     pCnt.fill(0, (u + 1) * 8)
     if allValid {
@@ -665,7 +665,7 @@ func Series.unique() -> List<str> {
         u = len(this.dict)
         seen = listFill(u, false)
         out = List<str>()
-        pc = c.bytesPtr(this.codes)
+        pc = this.codes.ptr()
         for i in range(this.nrows) {
             cd = 0
             if this.codeWidth == 1 { cd = pc.readU8(i) } else { cd = pc.readI32(i * 4) }
@@ -771,7 +771,7 @@ func Series.isin(targets: List<str>) -> List<bool> {
         for d in range(u) {
             if lookup.has(this.dict[d]) { hit[d] = true }
         }
-        pc = c.bytesPtr(this.codes)
+        pc = this.codes.ptr()
         pOut = c.listPtr(out)
         for i in range(n) {
             if this.isValidAt(i) {

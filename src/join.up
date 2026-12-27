@@ -1,6 +1,6 @@
 # up.data: High-performance single- and multi-key hash joins (inner, left, right, full outer, semi, anti, cross) and as-of joins
 
-import c
+import bytes
 import {
     DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
     dataThreadCount, dtypeIsIntBacked, seriesNullableStr
@@ -78,7 +78,7 @@ func joinNormalizeHow(how: str) -> str {
 ## @param pRIdx Destination right-index array pointer.
 ## @return Total matches (>= 0) or -1 on duplicate right key.
 func joinIntProbeDense(pLk: Ptr, nl: int, pRk: Ptr, nr: int, minKey: int, span: int, pRIdx: Ptr) -> int {
-    tabMem = c.alloc(span * 4)
+    tabMem = bytes.alloc(span * 4)
     pTab = tabMem.ptr()
     pTab.fill(255, span * 4)
     for j in range(nr) {
@@ -116,8 +116,8 @@ func joinIntProbeHash(pLk: Ptr, nl: int, pRk: Ptr, nr: int, pRIdx: Ptr) -> int {
     cap = 16
     while cap < nr * 2 { cap *= 2 }
     mask = cap - 1
-    hkMem = c.alloc(cap * 8)
-    hvMem = c.alloc(cap * 4)
+    hkMem = bytes.alloc(cap * 8)
+    hvMem = bytes.alloc(cap * 4)
     pHk = hkMem.ptr()
     pHv = hvMem.ptr()
     pHv.fill(255, cap * 4)
@@ -167,8 +167,8 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
         handled.writeI64(0, 0)
         return left
     }
-    pLk = c.listPtr(lk.ivals)
-    pRk = c.listPtr(rk.ivals)
+    pLk = lk.ivals.cPtr()
+    pRk = rk.ivals.cPtr()
     minKey = pRk.readI64(0)
     maxKey = minKey
     for j in range(1, nr) {
@@ -181,7 +181,7 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
     if maxDense < 65536 { maxDense = 65536 }
     if maxDense > 4194304 { maxDense = 4194304 }
 
-    rIdxMem = c.alloc(nl * 8)
+    rIdxMem = bytes.alloc(nl * 8)
     pRIdx = rIdxMem.ptr()
     totalHits = -1
     if span > 0 && span <= maxDense {
@@ -215,7 +215,7 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
         return DataFrame(outCols)
     }
     if totalHits == 0 {
-        emptyIdx = c.alloc(8).ptr()
+        emptyIdx = bytes.alloc(8).ptr()
         for colIdx in range(left.ncols()) {
             s = left.cols[colIdx].takePtr(emptyIdx, 0, true)
             outCols.push(s); used.add(s.name)
@@ -229,8 +229,8 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
         }
         return DataFrame(outCols)
     }
-    lOutMem = c.alloc(totalHits * 8)
-    rOutMem = c.alloc(totalHits * 8)
+    lOutMem = bytes.alloc(totalHits * 8)
+    rOutMem = bytes.alloc(totalHits * 8)
     pLOut = lOutMem.ptr()
     pROut = rOutMem.ptr()
     pos = 0
@@ -480,7 +480,7 @@ func dfJoinOn(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, ho
     useIntKey = dtypeIsIntBacked(lk.dtype) && lk.dtype == rk.dtype
 
     if useIntKey && (mode == "inner" || mode == "left") {
-        flagMem = c.alloc(8)
+        flagMem = bytes.alloc(8)
         flagPtr = flagMem.ptr()
         flagPtr.writeI64(0, 0)
         fastRes = dfJoinIntUniqueFast(left, right, leftKey, rightKey, mode, flagPtr)
