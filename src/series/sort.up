@@ -1,7 +1,6 @@
 # up.data: Radix sort, dictionary counting sort, argsort, uniqueness, value counts, and membership kernels
 
 import bytes
-import c
 import {
     DTYPE_BOOL, DTYPE_FLOAT, DTYPE_STR, Series, ValueCount,
     dataThreadCount, dtypeIsIntBacked, seriesBool, seriesDictStr,
@@ -67,8 +66,8 @@ func Series.takePtrDense(pIdx: Ptr, n: int) -> Series {
         return seriesStr(this.name, sv)
     }
     bv = listFill(n, false)
-    pSrc = c.listPtr(this.bvals)
-    pDst = c.listPtr(bv)
+    pSrc = this.bvals.cPtr()
+    pDst = bv.cPtr()
     for i in range(n) { pDst.writeI64(i * 8, pSrc.readI64(pIdx.readI64(i * 8) * 8)) }
     return seriesBool(this.name, bv)
 }
@@ -127,7 +126,7 @@ func Series.takePtrDictDense(pIdx: Ptr, n: int, w: int) -> Series {
 ## @return Gathered nullable Series.
 func Series.takePtrNullable(pIdx: Ptr, n: int) -> Series {
     nv = listFill(n, false)
-    pNv = c.listPtr(nv)
+    pNv = nv.cPtr()
     srcN = this.nrows
     if this.dtype == DTYPE_FLOAT {
         fv = listFill(n, 0.0)
@@ -189,9 +188,9 @@ func Series.takePtrNullable(pIdx: Ptr, n: int) -> Series {
         return Series(this.name, DTYPE_STR, List<float>(), List<int>(), sv, List<bool>(), nv)
     }
     bv = listFill(n, false)
-    pDst = c.listPtr(bv)
+    pDst = bv.cPtr()
     if srcN > 0 {
-        pSrc = c.listPtr(this.bvals)
+        pSrc = this.bvals.cPtr()
         for i in range(n) {
             idx = pIdx.readI64(i * 8)
             if idx >= 0 && idx < srcN && this.isValidAt(idx) {
@@ -376,7 +375,7 @@ func dataArgsortFloat(vals: List<float>, valid: List<bool>, ascending: bool) -> 
     pOut = idx.cPtr()
     allOk = len(valid) == 0
     if !allOk {
-        pVal = c.listPtr(valid)
+        pVal = valid.cPtr()
         allOk = true
         for i in range(n) {
             if pVal.readI64(i * 8) == 0 { allOk = false; break }
@@ -395,7 +394,7 @@ func dataArgsortFloat(vals: List<float>, valid: List<bool>, ascending: bool) -> 
         dataRadixSortPairsPtr(pk, pi, n, pOut)
         return idx
     }
-    pVal = c.listPtr(valid)
+    pVal = valid.cPtr()
     kMem = bytes.alloc(n * 8)
     iMem = bytes.alloc(n * 8)
     nullMem = bytes.alloc(n * 8)
@@ -445,7 +444,7 @@ func dataArgsortInt(vals: List<int>, valid: List<bool>, ascending: bool) -> List
     pOut = idx.cPtr()
     allOk = len(valid) == 0
     if !allOk {
-        pVal = c.listPtr(valid)
+        pVal = valid.cPtr()
         allOk = true
         for i in range(n) {
             if pVal.readI64(i * 8) == 0 { allOk = false; break }
@@ -470,7 +469,7 @@ func dataArgsortInt(vals: List<int>, valid: List<bool>, ascending: bool) -> List
         dataRadixSortPairsPtr(pk, pi, n, pOut)
         return idx
     }
-    pVal = c.listPtr(valid)
+    pVal = valid.cPtr()
     kMem = bytes.alloc(n * 8)
     iMem = bytes.alloc(n * 8)
     nullMem = bytes.alloc(n * 8)
@@ -572,7 +571,7 @@ func dataArgsortDict(dict: List<str>, codes: Bytes, codeWidth: int, n: int, allV
             pCnt.writeI64(r * 8, pCnt.readI64(r * 8) + 1)
         }
     } else {
-        pVal = c.listPtr(valid)
+        pVal = valid.cPtr()
         for i in range(n) {
             if pVal.readI64(i * 8) != 0 {
                 cd = 0
@@ -600,7 +599,7 @@ func dataArgsortDict(dict: List<str>, codes: Bytes, codeWidth: int, n: int, allV
             pOut.writeI64(pos * 8, i)
         }
     } else {
-        pVal = c.listPtr(valid)
+        pVal = valid.cPtr()
         for i in range(n) {
             b = u
             if pVal.readI64(i * 8) != 0 {
@@ -772,7 +771,7 @@ func Series.isin(targets: List<str>) -> List<bool> {
             if lookup.has(this.dict[d]) { hit[d] = true }
         }
         pc = this.codes.ptr()
-        pOut = c.listPtr(out)
+        pOut = out.cPtr()
         for i in range(n) {
             if this.isValidAt(i) {
                 cd = 0

@@ -1,7 +1,6 @@
 # Comprehensive codec edge-case tests: CSV (quotes/newlines/BOM/empty), JSON, JSONL (malformed lines), TOML, YAML, XLSX, and UPDF
 
 import bytes
-import c
 import file
 import path
 import {
@@ -18,7 +17,7 @@ import {
 ## @return 3-byte UTF-8 BOM string.
 func testUtf8Bom() -> str {
     b = bytes.alloc(3)
-    p = c.bytesPtr(b)
+    p = b.ptr()
     p.writeU8(0, 239)
     p.writeU8(1, 187)
     p.writeU8(2, 191)

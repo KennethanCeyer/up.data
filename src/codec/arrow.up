@@ -234,15 +234,6 @@ class FbWriter {
     }
 }
 
-## Read a 16-bit unsigned little-endian integer from p at offset pos.
-##
-## @param p Raw bytes pointer.
-## @param pos Byte offset.
-## @return Unsigned 16-bit integer.
-func fbReadU16(p: Ptr, pos: int) -> int {
-    return p.readU8(pos) | (p.readU8(pos + 1) << 8)
-}
-
 ## Resolve the byte position of field slot inside a FlatBuffer table at tablePos (returns 0 if field absent).
 ##
 ## @param p Raw FlatBuffer pointer.
@@ -252,10 +243,10 @@ func fbReadU16(p: Ptr, pos: int) -> int {
 func fbFieldPos(p: Ptr, tablePos: int, slot: int) -> int {
     vtableRel = p.readI32(tablePos)
     vtablePos = tablePos - vtableRel
-    vtableLen = fbReadU16(p, vtablePos)
+    vtableLen = p.readU16(vtablePos)
     entryOff = 4 + slot * 2
     if entryOff >= vtableLen { return 0 }
-    fOff = fbReadU16(p, vtablePos + entryOff)
+    fOff = p.readU16(vtablePos + entryOff)
     if fOff == 0 { return 0 }
     return tablePos + fOff
 }
@@ -574,10 +565,10 @@ func arrowParseSchema(p: Ptr, schemaPos: int) -> List<ArrowFieldMeta> {
                 if p0 > 0 { bw = p.readI32(p0) }
             } else if typeTag == 3 {
                 p0 = fbFieldPos(p, tyPos, 0)
-                if p0 > 0 { prec = fbReadU16(p, p0) }
+                if p0 > 0 { prec = p.readU16(p0) }
             } else if typeTag == 8 || typeTag == 10 || typeTag == 18 {
                 p0 = fbFieldPos(p, tyPos, 0)
-                if p0 > 0 { tu = fbReadU16(p, p0) }
+                if p0 > 0 { tu = p.readU16(p0) }
             }
         }
         out.push(ArrowFieldMeta(name, typeTag, bw, prec, tu, 0))

@@ -1035,7 +1035,7 @@ export func executeDocCodeBlock(code, verifiedOutput) {
     return Promise.resolve({
         ok: true,
         output: out,
-        engine: "up.data v0.5.4 verified",
+        engine: "up.data v0.5.7 verified",
         elapsedMs: Math.max(1, Math.round(t1 - t0 + 1))
     })
 }

@@ -1,7 +1,6 @@
 # up.data: Native UPDF v1/v2/v3 parallel striped LZ4 + xxhash64 binary columnar container codec with projection pushdown
 
 import bytes
-import c
 import compress
 import file
 import {
@@ -20,7 +19,7 @@ import { parseCsv } from codec.csv_swar
 ## @param bitmapBytes Number of bitmap bytes ((nr + 7) / 8).
 func updfWriteBitmap(pb: Ptr, col: Series, nr: int, bitmapBytes: int) {
     pb.fill(0, bitmapBytes)
-    pv = c.listPtr(col.valid)
+    pv = col.valid.cPtr()
     for i in range(nr) {
         if pv.readI64(i * 8) != 0 {
             bOff = i >> 3
@@ -152,7 +151,7 @@ func updfPackColumn(col: Series, outMeta: Ptr) -> Bytes {
         pb = buf.ptr()
         if hasNulls == 1 { updfWriteBitmap(pb, col, nr, bitmapBytes) }
         if nr > 0 {
-            pSrc = c.listPtr(col.bvals)
+            pSrc = col.bvals.cPtr()
             pDst = pb.offset(bitmapBytes)
             for i in range(nr) { pDst.writeU8(i, pSrc.readI64(i * 8)) }
         }
@@ -283,7 +282,7 @@ func updfPackStripe(df: DataFrame, kinds: List<int>, codeWs: List<int>, r0: int,
             for i in range(cnt) { pDst.writeI32(i * 4, pSrc.readI64(i * 8)) }
             pos += cnt * 4
         } else if k == 3 {
-            pSrc = c.listPtr(col.bvals).offset(r0 * 8)
+            pSrc = col.bvals.cPtr().offset(r0 * 8)
             pDst = pr.offset(pos)
             for i in range(cnt) { pDst.writeU8(i, pSrc.readI64(i * 8)) }
             pos += cnt
@@ -478,7 +477,7 @@ func decodeUpdfStripedProjected(data: Bytes, keepCols: List<str>) -> DataFrame {
             iv = listFill(nr, 0); pDesc.writePtr(dOff + 16, iv.cPtr())
             fCols.push(List<float>()); iCols.push(iv); bCols.push(List<bool>()); codeBufs.push(bytes.alloc(0))
         } else if k == 3 {
-            bv = listFill(nr, false); pDesc.writePtr(dOff + 16, c.listPtr(bv))
+            bv = listFill(nr, false); pDesc.writePtr(dOff + 16, bv.cPtr())
             fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(bv); codeBufs.push(bytes.alloc(0))
         } else {
             cb = bytes.alloc(nr * cw); pDesc.writePtr(dOff + 16, cb.ptr())
@@ -538,7 +537,7 @@ func updfDecodeStrCol(name: str, p: Ptr, colOff: int, compLen: int, expectedHash
     valid = List<bool>()
     if hasNulls == 1 {
         valid = listFill(nr, false)
-        pos = updfReadBitmap(pr, nr, c.listPtr(valid))
+        pos = updfReadBitmap(pr, nr, valid.cPtr())
     }
     if kind == 4 {
         u = pr.readU32(pos); pos += 4
@@ -631,7 +630,7 @@ func decodeUpdfV2Projected(data: Bytes, keepCols: List<str>) -> DataFrame {
         }
         valid = List<bool>()
         pNull = pTz
-        if hasNulls == 1 { valid = listFill(nr, false); if nr > 0 { pNull = c.listPtr(valid) } }
+        if hasNulls == 1 { valid = listFill(nr, false); if nr > 0 { pNull = valid.cPtr() } }
         if kind == 0 {
             fv = listFill(nr, 0.0)
             pVal = pTz
@@ -644,7 +643,7 @@ func decodeUpdfV2Projected(data: Bytes, keepCols: List<str>) -> DataFrame {
         } else if kind == 3 {
             bv = listFill(nr, false)
             pVal = pTz
-            if nr > 0 { pVal = c.listPtr(bv) }
+            if nr > 0 { pVal = bv.cPtr() }
             if updfDecodeNumericWorker(p, colOffs[colIdx], colLens[colIdx], colHashes[colIdx], 3, hasNulls, 0, nr, pVal, pNull, pTz) < 0 {
                 throw Error("Corrupted .updf checksum mismatch")
             }

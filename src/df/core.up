@@ -1,7 +1,6 @@
 # up.data: Core DataFrame and DataRow containers, dense multi-column gather, stats, and fluent bridges
 
 import bytes
-import c
 import math
 import {
     DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
@@ -392,8 +391,8 @@ class DataFrame {
             } else if col.dtype == DTYPE_BOOL {
                 bv = listFill(n, false)
                 pDesc.writeI64(dOff, 0)
-                pDesc.writePtr(dOff + 8, c.listPtr(col.bvals))
-                pDesc.writePtr(dOff + 16, c.listPtr(bv))
+                pDesc.writePtr(dOff + 8, col.bvals.cPtr())
+                pDesc.writePtr(dOff + 16, bv.cPtr())
                 fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(bv); cBufs.push(bytes.alloc(0))
             } else {
                 cb = bytes.alloc(n * col.codeWidth)

@@ -1,7 +1,6 @@
 # up.data: Core Series container, dtype constants, typed accessors, gather/slice kernels, and constructors
 
 import bytes
-import c
 import math
 import os
 import { dtFormatDuration, dtFormatIsoDate, dtFormatIsoTimestamp } from series.datetime
@@ -247,7 +246,7 @@ class Series {
         this.codeWidth = 0
         this.tzOffsetSec = 0
         if this.nrows > 0 {
-            pv = c.listPtr(valid)
+            pv = valid.cPtr()
             ok = true
             for i in range(this.nrows) {
                 if pv.readI64(i * 8) == 0 { ok = false; break }
@@ -299,7 +298,7 @@ class Series {
     func nullCount() -> int {
         if this.allValid { return 0 }
         c0 = 0
-        pv = c.listPtr(this.valid)
+        pv = this.valid.cPtr()
         for i in range(this.nrows) {
             if pv.readI64(i * 8) == 0 { c0 += 1 }
         }
@@ -526,7 +525,7 @@ class Series {
         if len(mask) != this.nrows { throw Error("mask length mismatch") }
         n = len(mask)
         if n == 0 { return this.emptyLike() }
-        pMask = c.listPtr(mask)
+        pMask = mask.cPtr()
         idxMem = bytes.alloc(n * 8)
         pIdx = idxMem.ptr()
         cnt = 0

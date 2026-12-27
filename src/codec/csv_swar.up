@@ -1,7 +1,6 @@
 # up.data: Parallel 64-bit SWAR byte-slice CSV/TSV fast-path scanner and parallel file range reader
 
 import bytes
-import c
 import file
 import {
     DTYPE_BOOL, DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
@@ -640,7 +639,7 @@ func csvMaterializeFast(raw: Bytes, sep: str, headers: List<str>, keepCols: List
             fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(List<bool>()); sCodes.push(sc)
         } else if dt == DTYPE_BOOL {
             bv = listFill(totalRows, false)
-            pColDesc.writePtr(dBase + 8, c.listPtr(bv))
+            pColDesc.writePtr(dBase + 8, bv.cPtr())
             fCols.push(List<float>()); iCols.push(List<int>()); bCols.push(bv); sCodes.push(bytes.alloc(0))
         } else {
             pColDesc.writeI64(dBase + 8, 0)

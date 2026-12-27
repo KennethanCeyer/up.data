@@ -1,7 +1,6 @@
 # Comprehensive tests for up.data (Series, DataFrame, GroupBy, Joins, I/O, Windows, Terminal)
 
 import bytes
-import c
 import compress
 import file
 import math
@@ -625,7 +624,7 @@ test "columnar engine: dictionary strings, radix sort, expanding windows, GroupB
     # Dictionary-encoded strings (codeWidth=1 and codeWidth=4, dense and nullable)
     dict = ["apac", "emea", "west", "12.5", "true"]
     codes1 = bytes.alloc(5)
-    pC1 = c.bytesPtr(codes1)
+    pC1 = codes1.ptr()
     for i in range(5) { pC1.writeU8(i, i) }
     sd1 = seriesDictStr("region", dict, codes1, 1, 5)
     assertEq(sd1.len(), 5)
@@ -643,7 +642,7 @@ test "columnar engine: dictionary strings, radix sort, expanding windows, GroupB
     assertEq(sd1.argsort(false)[0], 2)
 
     codes4 = bytes.alloc(20)
-    pC4 = c.bytesPtr(codes4)
+    pC4 = codes4.ptr()
     for i in range(5) { pC4.writeI32(i * 4, 4 - i) }
     sd4 = seriesDictStr("reg4", dict, codes4, 4, 5)
     assertEq(sd4.atStr(0), "true")
@@ -653,9 +652,9 @@ test "columnar engine: dictionary strings, radix sort, expanding windows, GroupB
     assertEq(sd4.argsort(true)[0], 1)
 
     nullCodes = bytes.alloc(3)
-    c.bytesPtr(nullCodes).writeU8(0, 0)
-    c.bytesPtr(nullCodes).writeU8(1, 1)
-    c.bytesPtr(nullCodes).writeU8(2, 0)
+    nullCodes.ptr().writeU8(0, 0)
+    nullCodes.ptr().writeU8(1, 1)
+    nullCodes.ptr().writeU8(2, 0)
     sdNull = seriesNullableDictStr("regn", ["b", "a"], nullCodes, 1, [true, false, true])
     assert(sdNull.isNull(1))
     assertEq(sdNull.atStr(0), "b")
@@ -678,9 +677,9 @@ test "columnar engine: dictionary strings, radix sort, expanding windows, GroupB
     assertEq(sf1.rollingSum(10).nullCount(), 4)
 
     # Radix sort edge cases (0, 1, constant, <=32 insertion, >32 radix with negatives & floats)
-    kMem = c.alloc(64 * 8)
-    iMem = c.alloc(64 * 8)
-    oMem = c.alloc(64 * 8)
+    kMem = bytes.alloc(64 * 8)
+    iMem = bytes.alloc(64 * 8)
+    oMem = bytes.alloc(64 * 8)
     pk = kMem.ptr()
     pi = iMem.ptr()
     po = oMem.ptr()
@@ -704,7 +703,7 @@ test "columnar engine: dictionary strings, radix sort, expanding windows, GroupB
     # Dictionary-backed DataFrame: filterEqStr, sortByMulti (float + int), GroupBy.agg + individual aggs
     nRows = 48
     regCodes = bytes.alloc(nRows)
-    pRc = c.bytesPtr(regCodes)
+    pRc = regCodes.ptr()
     revs = listFill(nRows, 0.0)
     units = listFill(nRows, 0)
     for i in range(nRows) {
@@ -787,9 +786,9 @@ test "columnar engine: dictionary strings, radix sort, expanding windows, GroupB
 
     # UPDF v2 (int64 > i32, bools, nulls, dict strings) + UPDF v1 legacy compatibility
     ndCodes = bytes.alloc(3)
-    c.bytesPtr(ndCodes).writeU8(0, 0)
-    c.bytesPtr(ndCodes).writeU8(1, 1)
-    c.bytesPtr(ndCodes).writeU8(2, 0)
+    ndCodes.ptr().writeU8(0, 0)
+    ndCodes.ptr().writeU8(1, 1)
+    ndCodes.ptr().writeU8(2, 0)
     dfBigInt = dfFromSeries([
         seriesInt("big", [5000000000, -5000000000, 42]),
         seriesBool("fl", [true, false, true]),
@@ -810,7 +809,7 @@ test "columnar engine: dictionary strings, radix sort, expanding windows, GroupB
     v1Buf.set(0, 85); v1Buf.set(1, 80); v1Buf.set(2, 68); v1Buf.set(3, 70)
     _ = v1Buf.writeU32Be(4, v1Crc)
     _ = v1Buf.writeU32Be(8, v1Comp.len())
-    c.bytesPtr(v1Buf).offset(12).copyFrom(c.bytesPtr(v1Comp), v1Comp.len())
+    v1Buf.ptr().offset(12).copyFrom(v1Comp.ptr(), v1Comp.len())
     decV1 = decodeUpdf(v1Buf)
     assertEq(decV1.nrows(), 2)
     assertEq(decV1.col("a").atInt(1), 3)
@@ -854,7 +853,7 @@ test "parallel columnar kernels: SWAR CSV, UPDF v3 striped, gather, radix bucket
     assertEq(dfEdge.col("a").atInt(1), 123456789)
     assert(abs(dfEdge.col("b").atFloat(1) - 125.0) < 1e-6)
     assertEq(dfEdge.col("c").atStr(1), "longstring_value")
-    assertEq(csvCountLinesWorker(c.bytesPtr(bytes.fromStr("a,b\n\"q\",2\n")), 0, 10), -1)
+    assertEq(csvCountLinesWorker(bytes.fromStr("a,b\n\"q\",2\n").ptr(), 0, 10), -1)
 
     # UPDF v3 striped parallel encode/decode roundtrip (exercises encodeUpdfStriped + decodeUpdfStriped + parallel stripe workers)
     nBig = 33000
@@ -863,11 +862,11 @@ test "parallel columnar kernels: SWAR CSV, UPDF v3 striped, gather, radix bucket
     bFloats = listFill(nBig, 0.0)
     bBools = listFill(nBig, false)
     bCodes = bytes.alloc(nBig)
-    pBc = c.bytesPtr(bCodes)
-    pId = c.listPtr(bIds)
-    pBg = c.listPtr(bBig)
-    pFl = c.listPtr(bFloats)
-    pBl = c.listPtr(bBools)
+    pBc = bCodes.ptr()
+    pId = bIds.cPtr()
+    pBg = bBig.cPtr()
+    pFl = bFloats.cPtr()
+    pBl = bBools.cPtr()
     for i in range(nBig) {
         pId.writeI64(i * 8, i)
         pBg.writeI64(i * 8, 5000000000 + i)
@@ -890,14 +889,14 @@ test "parallel columnar kernels: SWAR CSV, UPDF v3 striped, gather, radix bucket
 
     # Corrupted UPDF v3 stripe checksum error handling
     bad3 = bytes.alloc(updf3.len())
-    c.bytesPtr(bad3).copyFrom(c.bytesPtr(updf3), updf3.len())
+    bad3.ptr().copyFrom(updf3.ptr(), updf3.len())
     bad3.set(bad3.len() - 1, (bad3.get(bad3.len() - 1) + 1) % 256)
     caught3 = false
     try { _ = decodeUpdf(bad3) } catch e { caught3 = true }
     assert(caught3)
 
     # Direct worker kernel unit tests (covers gather, filter, sort buckets, rolling, dict stats, hash probes cleanly at -O0)
-    idxMem = c.alloc(16 * 8)
+    idxMem = bytes.alloc(16 * 8)
     pIx = idxMem.ptr()
     for i in range(16) { pIx.writeI64(i * 8, 15 - i) }
     outF = listFill(16, 0.0)
@@ -905,33 +904,33 @@ test "parallel columnar kernels: SWAR CSV, UPDF v3 striped, gather, radix bucket
     outU8 = bytes.alloc(16)
     srcI32 = bytes.alloc(64)
     outI32 = bytes.alloc(64)
-    for i in range(16) { c.bytesPtr(srcI32).writeI32(i * 4, i * 10) }
-    assertEq(seriesGatherF64Worker(pFl, pIx, c.listPtr(outF), 0, 16), 16)
-    assertEq(seriesGatherI64Worker(pId, pIx, c.listPtr(outI), 0, 16), 16)
-    assertEq(seriesGatherU8Worker(pBc, pIx, c.bytesPtr(outU8), 0, 16), 16)
-    assertEq(seriesGatherI32Worker(c.bytesPtr(srcI32), pIx, c.bytesPtr(outI32), 0, 16), 16)
+    for i in range(16) { srcI32.ptr().writeI32(i * 4, i * 10) }
+    assertEq(seriesGatherF64Worker(pFl, pIx, outF.cPtr(), 0, 16), 16)
+    assertEq(seriesGatherI64Worker(pId, pIx, outI.cPtr(), 0, 16), 16)
+    assertEq(seriesGatherU8Worker(pBc, pIx, outU8.ptr(), 0, 16), 16)
+    assertEq(seriesGatherI32Worker(srcI32.ptr(), pIx, outI32.ptr(), 0, 16), 16)
     assertEq(outI[0], 15)
-    assertEq(c.bytesPtr(outI32).readI32(0), 150)
+    assertEq(outI32.ptr().readI32(0), 150)
 
     # Multi-column gather worker
-    descMem = c.alloc(3 * 24)
+    descMem = bytes.alloc(3 * 24)
     pDesc = descMem.ptr()
-    pDesc.writeI64(0, 0); pDesc.writePtr(8, pId); pDesc.writePtr(16, c.listPtr(outI))
-    pDesc.writeI64(24, 1); pDesc.writePtr(32, pBc); pDesc.writePtr(40, c.bytesPtr(outU8))
-    pDesc.writeI64(48, 2); pDesc.writePtr(56, c.bytesPtr(srcI32)); pDesc.writePtr(64, c.bytesPtr(outI32))
+    pDesc.writeI64(0, 0); pDesc.writePtr(8, pId); pDesc.writePtr(16, outI.cPtr())
+    pDesc.writeI64(24, 1); pDesc.writePtr(32, pBc); pDesc.writePtr(40, outU8.ptr())
+    pDesc.writeI64(48, 2); pDesc.writePtr(56, srcI32.ptr()); pDesc.writePtr(64, outI32.ptr())
     assertEq(dfGatherMultiWorker(pDesc, 3, pIx, 0, 16), 16)
 
     # Filter count/scatter workers (>, >=, <)
     assert(dfFilterFloatCountWorker(pFl, 0, 100, 1, 50.0) > 0)
     assert(dfFilterFloatCountWorker(pFl, 0, 100, 2, 50.0) > 0)
     assert(dfFilterFloatCountWorker(pFl, 0, 100, 3, 50.0) > 0)
-    filtOut = c.alloc(100 * 8)
+    filtOut = bytes.alloc(100 * 8)
     assert(dfFilterFloatScatterWorker(pFl, filtOut.ptr(), 0, 0, 100, 1, 50.0) > 0)
     assert(dfFilterFloatScatterWorker(pFl, filtOut.ptr(), 0, 0, 100, 2, 50.0) > 0)
     assert(dfFilterFloatScatterWorker(pFl, filtOut.ptr(), 0, 0, 100, 3, 50.0) > 0)
 
     # Bucket sort workers (float + int, asc + desc)
-    bPerm = c.alloc(16 * 8)
+    bPerm = bytes.alloc(16 * 8)
     for i in range(16) { bPerm.ptr().writeI64(i * 8, i) }
     assertEq(dfSortBucketFloatWorker(bPerm.ptr(), pFl, 0, 16, false), 16)
     assertEq(dfSortBucketIntWorker(bPerm.ptr(), pId, 0, 16, false), 16)
@@ -940,21 +939,21 @@ test "parallel columnar kernels: SWAR CSV, UPDF v3 striped, gather, radix bucket
     # Rolling worker + GroupBy dict workers + Join probe workers
     rOut = listFill(16, 0.0)
     rVal = listFill(16, false)
-    assertEq(seriesRollingF64Worker(pFl, c.listPtr(rOut), c.listPtr(rVal), 3, 16, 4, 0.25), 13)
-    gbOut = c.alloc(4 * 48)
+    assertEq(seriesRollingF64Worker(pFl, rOut.cPtr(), rVal.cPtr(), 3, 16, 4, 0.25), 13)
+    gbOut = bytes.alloc(4 * 48)
     gbOut.ptr().fill(0, 4 * 48)
     assertEq(gbDictStatsWorker(pBc, 1, pFl, true, 4, gbOut.ptr(), 0, 100), 100)
-    gbCnt = c.alloc(4 * 8)
+    gbCnt = bytes.alloc(4 * 8)
     gbCnt.ptr().fill(0, 4 * 8)
     assertEq(gbDictCountWorker(pBc, 1, gbCnt.ptr(), 0, 100), 100)
     assertEq(gbCnt.ptr().readI64(0), 25)
 
-    jTab = c.alloc(16 * 4)
+    jTab = bytes.alloc(16 * 4)
     jTab.ptr().fill(255, 16 * 4)
     jTab.ptr().writeI32(0, 0)
-    jOut = c.alloc(16 * 8)
+    jOut = bytes.alloc(16 * 8)
     assertEq(joinProbeDenseUniqueWorker(pId, jTab.ptr(), 0, 16, jOut.ptr(), 0, 16), 1)
-    assertEq(csvPackKey64(c.bytesPtr(bytes.fromStr("abcd")), 0, 4) > 0, true)
+    assertEq(csvPackKey64(bytes.fromStr("abcd").ptr(), 0, 4) > 0, true)
 }
 
 test "parallel threshold fast paths: filter, groupby, multikey sort, join, take, and rolling" {
@@ -964,11 +963,11 @@ test "parallel threshold fast paths: filter, groupby, multikey sort, join, take,
     revs = listFill(n, 0.0)
     codes1 = bytes.alloc(n)
     codes4 = bytes.alloc(n * 4)
-    pId = c.listPtr(ids)
-    pSp = c.listPtr(sparseIds)
-    pRv = c.listPtr(revs)
-    pC1 = c.bytesPtr(codes1)
-    pC4 = c.bytesPtr(codes4)
+    pId = ids.cPtr()
+    pSp = sparseIds.cPtr()
+    pRv = revs.cPtr()
+    pC1 = codes1.ptr()
+    pC4 = codes4.ptr()
     for i in range(n) {
         pId.writeI64(i * 8, i & 1023)
         pSp.writeI64(i * 8, (i & 15) * 1000000)
@@ -992,7 +991,7 @@ test "parallel threshold fast paths: filter, groupby, multikey sort, join, take,
 
     # Parallel single-column take for float, int, dict u8, dict i32
     idxList = listFill(n, 0)
-    pIx = c.listPtr(idxList)
+    pIx = idxList.cPtr()
     for i in range(n) { pIx.writeI64(i * 8, n - 1 - i) }
     assertEq(df.col("revenue").takePtr(pIx, n, true).len(), n)
     assertEq(df.col("store_id").takePtr(pIx, n, true).len(), n)
@@ -1071,7 +1070,7 @@ test "coverage completeness: nullable fast paths, string joins, pivot aggs, and 
 
     # filterEqStr on nullable dict + int column + bool takePtr
     ndc = bytes.alloc(3)
-    c.bytesPtr(ndc).writeU8(0, 0); c.bytesPtr(ndc).writeU8(1, 1); c.bytesPtr(ndc).writeU8(2, 0)
+    ndc.ptr().writeU8(0, 0); ndc.ptr().writeU8(1, 1); ndc.ptr().writeU8(2, 0)
     dfEq = dfFromSeries([
         seriesNullableDictStr("d", ["alpha", "beta"], ndc, 1, [true, false, true]),
         seriesInt("k", [1, 2, 1])

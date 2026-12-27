@@ -1,7 +1,6 @@
 # up.data: Shift, diff, cumulative, expanding, rolling (mean/sum/std/min/max/quantile), and EWMA window kernels
 
 import bytes
-import c
 import math
 import { DTYPE_FLOAT, DTYPE_STR, Series, dataThreadCount, seriesFloat, seriesStr } from series.core
 import { dataArgsortFloat } from series.sort
@@ -401,7 +400,7 @@ func Series.rollingMean(window: int) -> Series {
     if this.dtype == DTYPE_FLOAT && this.allValid {
         ps = this.fvals.cPtr()
         pd = fv.cPtr()
-        pv = c.listPtr(nv)
+        pv = nv.cPtr()
         invW = 1.0 / float(window)
         w = dataThreadCount()
         startIdx = window - 1
@@ -456,7 +455,7 @@ func Series.rollingSum(window: int) -> Series {
     if this.dtype == DTYPE_FLOAT && this.allValid {
         ps = this.fvals.cPtr()
         pd = fv.cPtr()
-        pv = c.listPtr(nv)
+        pv = nv.cPtr()
         w = dataThreadCount()
         startIdx = window - 1
         workN = n - startIdx

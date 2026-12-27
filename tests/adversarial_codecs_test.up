@@ -1,7 +1,6 @@
 # Adversarial codec & input resilience tests: broken CSV quotes, embedded newlines, BOM, wide 120-col CSV, invalid UTF-8, mixed type promotion, corrupted binaries
 
 import bytes
-import c
 import {
     DTYPE_FLOAT, DTYPE_INT, DTYPE_STR,
     dataSanitizeUtf8, decodeArrowIpc, decodeParquet, decodeUpdf,
@@ -17,9 +16,9 @@ func approx(a: float, b: float, tol: float) -> bool {
 test "adversarial CSV: broken quotes, embedded CRLF, UTF-8 BOM, wide 120-column table, mixed type promotion, invalid UTF-8" {
     # 1. Embedded CRLF + doubled quotes + UTF-8 BOM (raw 0xEF 0xBB 0xBF)
     bomBytes = bytes.alloc(3)
-    c.bytesPtr(bomBytes).writeU8(0, 239)
-    c.bytesPtr(bomBytes).writeU8(1, 187)
-    c.bytesPtr(bomBytes).writeU8(2, 191)
+    bomBytes.ptr().writeU8(0, 239)
+    bomBytes.ptr().writeU8(1, 187)
+    bomBytes.ptr().writeU8(2, 191)
     bom = bomBytes.toStr()
     csv1 = bom + "id,note,val\r\n1,\"line1\r\nline2 \"\"quoted\"\"\",10\r\n2,\"plain\",20.5\r\n3,NA,\r\n"
     df1 = parseCsv(csv1)
@@ -72,7 +71,7 @@ test "adversarial CSV: broken quotes, embedded CRLF, UTF-8 BOM, wide 120-column 
 
     # 5. Invalid UTF-8 byte sequence sanitization (0xFF, 0xFE replaced by U+FFFD cleanly)
     badBuf = bytes.alloc(5)
-    pb = c.bytesPtr(badBuf)
+    pb = badBuf.ptr()
     pb.writeU8(0, 65)  # 'A'
     pb.writeU8(1, 255) # invalid UTF-8 byte
     pb.writeU8(2, 66)  # 'B'

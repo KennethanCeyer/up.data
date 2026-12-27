@@ -1,6 +1,6 @@
 # up.data API Reference
 
-Complete API reference for `up.data` covering 815 exported symbols across 25 modules.
+Complete API reference for `up.data` covering 814 exported symbols across 25 modules.
 
 ## Modules
 
@@ -27,7 +27,7 @@ Complete API reference for `up.data` covering 815 exported symbols across 25 mod
 | [UPDF Binary Columnar Codec](#codec-updf) | `src/codec/updf.up` | 16 | Parallel row-group striped LZ4 + xxhash64 `.updf` v3/v2 containers with temporal types, projection pushdown, and v1 compatibility. |
 | [Parquet Thrift Compact & RLE Codec](#codec-parquet-thrift) | `src/codec/parquet_thrift.up` | 28 | Apache Thrift Compact Protocol wire encoder/decoder, RLE/BitPacked hybrid codec, and Snappy/Zstd/Gzip page compression. |
 | [Apache Parquet Reader & Writer](#codec-parquet) | `src/codec/parquet.up` | 19 | Interoperable Apache Parquet v1/v2 reader & writer (Uncompressed/Snappy/Gzip/Zstd, PLAIN/RLE_DICTIONARY, column pruning). |
-| [Apache Arrow IPC Reader & Writer](#codec-arrow) | `src/codec/arrow.up` | 37 | Interoperable Apache Arrow IPC File Format (.arrow / .feather v2) FlatBuffers reader & writer with Utf8/LargeUtf8/Utf8View and pruning. |
+| [Apache Arrow IPC Reader & Writer](#codec-arrow) | `src/codec/arrow.up` | 36 | Interoperable Apache Arrow IPC File Format (.arrow / .feather v2) FlatBuffers reader & writer with Utf8/LargeUtf8/Utf8View and pruning. |
 | [LazyFrame Query Optimizer](#lazy-plan) | `src/lazy/plan.up` | 90 | Deferred query planner with Predicate Pushdown, Projection Pushdown, Common Subplan Elimination (CSE), explain(), and telemetry. |
 | [PartitionedFrame Parallel Shards](#lazy-partitioned) | `src/lazy/partitioned.up` | 33 | Dask-style shard-partitioned DataFrames executing map-reduce filters, sums, and GroupBy aggregations in parallel via upflow. |
 | [Terminal & upnote Display](#terminal) | `src/terminal.up` | 10 | UTF-8/CJK width-aligned Unicode box-drawing terminal table renderer and upnote structured MIME serializer. |
@@ -6131,7 +6131,7 @@ Materialize per-group row index lists for non-dictionary or order-dependent aggr
 ### `GroupBy.computeDictNumericStats`
 
 ```up
-func GroupBy.computeDictNumericStats(vc: Series) -> CMem
+func GroupBy.computeDictNumericStats(vc: Series) -> Bytes
 ```
 
 Internal helper computing merged parallel Welford stats across all dictionary codes for a dense numeric column.
@@ -7276,7 +7276,7 @@ Returns: Byte offset of first data row, or -1 to trigger RFC 4180 fallback.
 ### `csvSampleSchemaFast`
 
 ```up
-func csvSampleSchemaFast(p: Ptr, dataStart: int, totalLen: int, sepByte: int, keepMask: List<bool>, dictTables: List<CMem>, dictPools: List<List<str>>, dictMask: int, colTypesOut: List<int>) -> bool
+func csvSampleSchemaFast(p: Ptr, dataStart: int, totalLen: int, sepByte: int, keepMask: List<bool>, dictTables: List<Bytes>, dictPools: List<List<str>>, dictMask: int, colTypesOut: List<int>) -> bool
 ```
 
 Sample up to 512 rows to infer dense column dtypes and seed low-cardinality string dictionaries.
@@ -7312,7 +7312,7 @@ Returns: Parsed DataFrame.
 ### `csvMaterializeFast`
 
 ```up
-func csvMaterializeFast(raw: Bytes, sep: str, headers: List<str>, keepCols: List<str>, colTypes: List<int>, dictTables: List<CMem>, dictPools: List<List<str>>, dictMask: int, cStarts: List<int>, cEnds: List<int>, rowOffs: List<int>, totalRows: int) -> DataFrame
+func csvMaterializeFast(raw: Bytes, sep: str, headers: List<str>, keepCols: List<str>, colTypes: List<int>, dictTables: List<Bytes>, dictPools: List<List<str>>, dictMask: int, cStarts: List<int>, cEnds: List<int>, rowOffs: List<int>, totalRows: int) -> DataFrame
 ```
 
 Allocate final typed column buffers, execute parallel SWAR chunk workers, and assemble the DataFrame.
@@ -8900,20 +8900,6 @@ Parameters:
 - `rootOff`: Root table offset.
 
 Returns: Finalized FlatBuffer bytes.
-
-### `fbReadU16`
-
-```up
-func fbReadU16(p: Ptr, pos: int) -> int
-```
-
-Read a 16-bit unsigned little-endian integer from p at offset pos.
-
-Parameters:
-- `p`: Raw bytes pointer.
-- `pos`: Byte offset.
-
-Returns: Unsigned 16-bit integer.
 
 ### `fbFieldPos`
 

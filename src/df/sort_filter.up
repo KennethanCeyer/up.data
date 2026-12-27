@@ -1,7 +1,6 @@
 # up.data: Parallel filtering, bucket+radix multi-key sorting, sampling, deduplication, and null-fill methods for DataFrame
 
 import bytes
-import c
 import math
 import {
     DTYPE_FLOAT, DTYPE_INT, DTYPE_STR, Series,
@@ -287,7 +286,7 @@ func DataFrame.filterMask(mask: List<bool>) -> DataFrame {
     if len(mask) != this.nrows() { throw Error("Row mask length mismatch") }
     n = len(mask)
     if n == 0 { return this.slice(0, 0) }
-    pMask = c.listPtr(mask)
+    pMask = mask.cPtr()
     idxMem = bytes.alloc(n * 8)
     pIdx = idxMem.ptr()
     cnt = 0
