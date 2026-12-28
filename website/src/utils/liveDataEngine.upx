@@ -32,7 +32,7 @@ func padDisplay(s, w, rightAlign) {
     const cur = displayWidth(str)
     const pad = Math.max(0, w - cur)
     let spaces = ""
-    for (let i = 0; i < pad; i = i + 1) { spaces = spaces + " " }
+    for (let i = 0; i < pad; i += 1) { spaces = spaces + " " }
     return rightAlign ? (spaces + str) : (str + spaces)
 }
 
@@ -90,7 +90,7 @@ export func formatAsciiTable(columns, dtypes, rows, maxRows = 12) {
     const border = (l, m, r) => {
         const segs = widths.map((w) => {
             let s = ""
-            for (let i = 0; i < w + 2; i = i + 1) { s = s + "─" }
+            for (let i = 0; i < w + 2; i += 1) { s = s + "─" }
             return s
         })
         return l + segs.join(m) + r
@@ -254,7 +254,7 @@ func evalArithExpr(exprStr) {
         if pos < tokens.length && tokens[pos] === "(" {
             pos += 1
             const val = parseAdd()
-            if pos < tokens.length && tokens[pos] === ")" { pos = pos + 1 }
+            if pos < tokens.length && tokens[pos] === ")" { pos += 1 }
             return val
         }
         if pos < tokens.length {
@@ -529,7 +529,7 @@ func runNullImputation(code) {
     } else if code.includes("bfill") {
         let nt = null
         let nh = null
-        for (let i = rows.length - 1; i >= 0; i = i - 1) {
+        for (let i = rows.length - 1; i >= 0; i -= 1) {
             if rows[i].temp !== null { nt = rows[i].temp }
             if rows[i].humidity !== null { nh = rows[i].humidity }
             rows[i].temp = nt
@@ -540,7 +540,7 @@ func runNullImputation(code) {
             for (let i = 0; i < rows.length; i += 1) {
                 if rows[i][field] !== null { continue }
                 let l = i - 1
-                while l >= 0 && rows[l][field] === null { l = l - 1 }
+                while l >= 0 && rows[l][field] === null { l -= 1 }
                 let r = i + 1
                 while r < rows.length && rows[r][field] === null { r += 1 }
                 if l >= 0 && r < rows.length {
