@@ -224,8 +224,7 @@ class GroupBy {
         if n == 0 || u == 0 { return merged }
         pCodes = kc.codes.ptr()
         isFloat = vc.dtype == DTYPE_FLOAT
-        pVals = bytes.alloc(8).ptr()
-        if isFloat { pVals = vc.fvals.cPtr() } else { pVals = vc.ivals.cPtr() }
+        pVals = isFloat ? vc.fvals.cPtr() : vc.ivals.cPtr()
 
         w = dataThreadCount()
         if w > 1 && n >= 65536 {

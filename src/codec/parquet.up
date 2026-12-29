@@ -260,10 +260,9 @@ func pqReadSchemaElem(r: TCompReader) -> PqSchemaCol {
     ct = -1
     last = 0
     while true {
-        fh = r.readFieldHeader(last)
-        if fh[1] == 0 { break }
-        last = fh[0]
-        fid = fh[0]; tag = fh[1]
+        (fid, tag) = r.readFieldHeader(last)
+        if tag == 0 { break }
+        last = fid
         if fid == 1 && tag == 5 { pt = r.readZigZag() }
         else if fid == 3 && tag == 5 { rep = r.readZigZag() }
         else if fid == 4 && tag == 8 { name = r.readTString() }
@@ -272,33 +271,33 @@ func pqReadSchemaElem(r: TCompReader) -> PqSchemaCol {
             # LogicalType union: 1=STRING, 6=DATE, 8=TIMESTAMP
             ll = 0
             while true {
-                lf = r.readFieldHeader(ll)
-                if lf[1] == 0 { break }
-                ll = lf[0]
-                if lf[0] == 1 { ct = 0; r.skipValue(lf[1]) }
-                else if lf[0] == 6 { ct = 6; r.skipValue(lf[1]) }
-                else if lf[0] == 8 && lf[1] == 12 {
+                (lfid, ltag) = r.readFieldHeader(ll)
+                if ltag == 0 { break }
+                ll = lfid
+                if lfid == 1 { ct = 0; r.skipValue(ltag) }
+                else if lfid == 6 { ct = 6; r.skipValue(ltag) }
+                else if lfid == 8 && ltag == 12 {
                     tl = 0
                     while true {
-                        tf = r.readFieldHeader(tl)
-                        if tf[1] == 0 { break }
-                        tl = tf[0]
-                        if tf[0] == 2 && tf[1] == 12 {
+                        (tfid, ttag) = r.readFieldHeader(tl)
+                        if ttag == 0 { break }
+                        tl = tfid
+                        if tfid == 2 && ttag == 12 {
                             ul = 0
                             while true {
-                                uf = r.readFieldHeader(ul)
-                                if uf[1] == 0 { break }
-                                ul = uf[0]
-                                if uf[0] == 1 { ct = 9 }
-                                else if uf[0] == 2 { ct = 10 }
-                                r.skipValue(uf[1])
+                                (ufid, utag) = r.readFieldHeader(ul)
+                                if utag == 0 { break }
+                                ul = ufid
+                                if ufid == 1 { ct = 9 }
+                                else if ufid == 2 { ct = 10 }
+                                r.skipValue(utag)
                             }
                         } else {
-                            r.skipValue(tf[1])
+                            r.skipValue(ttag)
                         }
                     }
                 } else {
-                    r.skipValue(lf[1])
+                    r.skipValue(ltag)
                 }
             }
         } else {
@@ -316,31 +315,31 @@ func pqReadColChunk(r: TCompReader) -> PqColChunk {
     colName = ""; pt = 6; codec = 0; numVals = 0; compSz = 0; dataOff = 0; dictOff = -1
     last = 0
     while true {
-        fh = r.readFieldHeader(last)
-        if fh[1] == 0 { break }
-        last = fh[0]
-        if fh[0] == 3 && fh[1] == 12 {
+        (cfid, ctag) = r.readFieldHeader(last)
+        if ctag == 0 { break }
+        last = cfid
+        if cfid == 3 && ctag == 12 {
             ml = 0
             while true {
-                mf = r.readFieldHeader(ml)
-                if mf[1] == 0 { break }
-                ml = mf[0]
-                if mf[0] == 1 && mf[1] == 5 { pt = r.readZigZag() }
-                else if mf[0] == 3 && mf[1] == 9 {
-                    lh = r.readListHeader()
-                    for k in range(lh[1]) {
+                (mfid, mtag) = r.readFieldHeader(ml)
+                if mtag == 0 { break }
+                ml = mfid
+                if mfid == 1 && mtag == 5 { pt = r.readZigZag() }
+                else if mfid == 3 && mtag == 9 {
+                    (_, lCnt) = r.readListHeader()
+                    for k in range(lCnt) {
                         seg = r.readTString()
-                        if k == lh[1] - 1 { colName = seg }
+                        if k == lCnt - 1 { colName = seg }
                     }
-                } else if mf[0] == 4 && mf[1] == 5 { codec = r.readZigZag() }
-                else if mf[0] == 5 && mf[1] == 6 { numVals = r.readZigZag() }
-                else if mf[0] == 7 && mf[1] == 6 { compSz = r.readZigZag() }
-                else if mf[0] == 9 && mf[1] == 6 { dataOff = r.readZigZag() }
-                else if mf[0] == 11 && mf[1] == 6 { dictOff = r.readZigZag() }
-                else { r.skipValue(mf[1]) }
+                } else if mfid == 4 && mtag == 5 { codec = r.readZigZag() }
+                else if mfid == 5 && mtag == 6 { numVals = r.readZigZag() }
+                else if mfid == 7 && mtag == 6 { compSz = r.readZigZag() }
+                else if mfid == 9 && mtag == 6 { dataOff = r.readZigZag() }
+                else if mfid == 11 && mtag == 6 { dictOff = r.readZigZag() }
+                else { r.skipValue(mtag) }
             }
         } else {
-            r.skipValue(fh[1])
+            r.skipValue(ctag)
         }
     }
     return PqColChunk(colName, pt, codec, numVals, compSz, dataOff, dictOff)
@@ -357,48 +356,48 @@ func pqReadPageHeader(p: Ptr, pos: int, end: int) -> List<int> {
     pType = 0; uSz = 0; cSz = 0; nVals = 0; enc = 0; defLen = 0; repLen = 0; isComp = 1
     last = 0
     while true {
-        fh = r.readFieldHeader(last)
-        if fh[1] == 0 { break }
-        last = fh[0]
-        if fh[0] == 1 && fh[1] == 5 { pType = r.readZigZag() }
-        else if fh[0] == 2 && fh[1] == 5 { uSz = r.readZigZag() }
-        else if fh[0] == 3 && fh[1] == 5 { cSz = r.readZigZag() }
-        else if fh[0] == 5 && fh[1] == 12 {
+        (pfid, ptag) = r.readFieldHeader(last)
+        if ptag == 0 { break }
+        last = pfid
+        if pfid == 1 && ptag == 5 { pType = r.readZigZag() }
+        else if pfid == 2 && ptag == 5 { uSz = r.readZigZag() }
+        else if pfid == 3 && ptag == 5 { cSz = r.readZigZag() }
+        else if pfid == 5 && ptag == 12 {
             dl = 0
             while true {
-                df = r.readFieldHeader(dl)
-                if df[1] == 0 { break }
-                dl = df[0]
-                if df[0] == 1 && df[1] == 5 { nVals = r.readZigZag() }
-                else if df[0] == 2 && df[1] == 5 { enc = r.readZigZag() }
-                else { r.skipValue(df[1]) }
+                (dfid, dtag) = r.readFieldHeader(dl)
+                if dtag == 0 { break }
+                dl = dfid
+                if dfid == 1 && dtag == 5 { nVals = r.readZigZag() }
+                else if dfid == 2 && dtag == 5 { enc = r.readZigZag() }
+                else { r.skipValue(dtag) }
             }
-        } else if fh[0] == 7 && fh[1] == 12 {
+        } else if pfid == 7 && ptag == 12 {
             dl = 0
             while true {
-                df = r.readFieldHeader(dl)
-                if df[1] == 0 { break }
-                dl = df[0]
-                if df[0] == 1 && df[1] == 5 { nVals = r.readZigZag() }
-                else if df[0] == 2 && df[1] == 5 { enc = r.readZigZag() }
-                else { r.skipValue(df[1]) }
+                (dfid, dtag) = r.readFieldHeader(dl)
+                if dtag == 0 { break }
+                dl = dfid
+                if dfid == 1 && dtag == 5 { nVals = r.readZigZag() }
+                else if dfid == 2 && dtag == 5 { enc = r.readZigZag() }
+                else { r.skipValue(dtag) }
             }
-        } else if fh[0] == 8 && fh[1] == 12 {
+        } else if pfid == 8 && ptag == 12 {
             dl = 0
             while true {
-                df = r.readFieldHeader(dl)
-                if df[1] == 0 { break }
-                dl = df[0]
-                if df[0] == 1 && df[1] == 5 { nVals = r.readZigZag() }
-                else if df[0] == 4 && df[1] == 5 { enc = r.readZigZag() }
-                else if df[0] == 5 && df[1] == 5 { defLen = r.readZigZag() }
-                else if df[0] == 6 && df[1] == 5 { repLen = r.readZigZag() }
-                else if df[0] == 7 && df[1] == 1 { isComp = 1 }
-                else if df[0] == 7 && df[1] == 2 { isComp = 0 }
-                else { r.skipValue(df[1]) }
+                (dfid, dtag) = r.readFieldHeader(dl)
+                if dtag == 0 { break }
+                dl = dfid
+                if dfid == 1 && dtag == 5 { nVals = r.readZigZag() }
+                else if dfid == 4 && dtag == 5 { enc = r.readZigZag() }
+                else if dfid == 5 && dtag == 5 { defLen = r.readZigZag() }
+                else if dfid == 6 && dtag == 5 { repLen = r.readZigZag() }
+                else if dfid == 7 && dtag == 1 { isComp = 1 }
+                else if dfid == 7 && dtag == 2 { isComp = 0 }
+                else { r.skipValue(dtag) }
             }
         } else {
-            r.skipValue(fh[1])
+            r.skipValue(ptag)
         }
     }
     return [pType, uSz, cSz, nVals, enc, defLen, repLen, isComp, r.pos]
@@ -584,35 +583,35 @@ func decodeParquetProjected(raw: Bytes, columns: List<str>) -> DataFrame {
     rowGroups = List<List<PqColChunk>>()
     last = 0
     while true {
-        fh = r.readFieldHeader(last)
-        if fh[1] == 0 { break }
-        last = fh[0]
-        if fh[0] == 2 && fh[1] == 9 {
-            lh = r.readListHeader()
-            for _ in range(lh[1]) {
+        (ffid, ftag) = r.readFieldHeader(last)
+        if ftag == 0 { break }
+        last = ffid
+        if ffid == 2 && ftag == 9 {
+            (_, sCnt) = r.readListHeader()
+            for _ in range(sCnt) {
                 sc = pqReadSchemaElem(r)
                 if sc.physType >= 0 { schemaCols.push(sc) }
             }
-        } else if fh[0] == 4 && fh[1] == 9 {
-            lh = r.readListHeader()
-            for _ in range(lh[1]) {
+        } else if ffid == 4 && ftag == 9 {
+            (_, rgCnt) = r.readListHeader()
+            for _ in range(rgCnt) {
                 rgChunks = List<PqColChunk>()
                 rgl = 0
                 while true {
-                    rf = r.readFieldHeader(rgl)
-                    if rf[1] == 0 { break }
-                    rgl = rf[0]
-                    if rf[0] == 1 && rf[1] == 9 {
-                        clh = r.readListHeader()
-                        for _ in range(clh[1]) { rgChunks.push(pqReadColChunk(r)) }
+                    (rfid, rtag) = r.readFieldHeader(rgl)
+                    if rtag == 0 { break }
+                    rgl = rfid
+                    if rfid == 1 && rtag == 9 {
+                        (_, cCnt) = r.readListHeader()
+                        for _ in range(cCnt) { rgChunks.push(pqReadColChunk(r)) }
                     } else {
-                        r.skipValue(rf[1])
+                        r.skipValue(rtag)
                     }
                 }
                 rowGroups.push(rgChunks)
             }
         } else {
-            r.skipValue(fh[1])
+            r.skipValue(ftag)
         }
     }
 

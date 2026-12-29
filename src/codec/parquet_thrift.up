@@ -2,6 +2,7 @@
 
 import bytes
 import compress
+import encoding
 
 ## Growable little-endian byte buffer for Thrift Compact Protocol and Parquet page encoding, backed by native `ByteBuf`.
 class PqBuf {
@@ -84,8 +85,7 @@ class PqBuf {
     ##
     ## @param v Signed integer.
     func writeZigZag(v: int) {
-        zz = (v << 1) ^ (v >> 63)
-        this.writeUVarint(zz)
+        this.writeUVarint(encoding.zigzagEncode(v))
     }
 
     ## Write a Thrift Compact Protocol field header and return the new fieldId.
@@ -181,10 +181,7 @@ class TCompReader {
     ##
     ## @return Decoded signed integer.
     func readZigZag() -> int {
-        u = this.readUVarint()
-        half = u >>> 1
-        if (u & 1) != 0 { return -half - 1 }
-        return half
+        return encoding.zigzagDecode(this.readUVarint())
     }
 
     ## Read a length-prefixed UTF-8 string.
@@ -199,29 +196,29 @@ class TCompReader {
         return s
     }
 
-    ## Read the next field header in a Thrift Compact struct; returns [fieldId, typeTag] ([0, 0] on STOP byte).
+    ## Read the next field header in a Thrift Compact struct; returns (fieldId, typeTag) ((0, 0) on STOP byte).
     ##
     ## @param lastId Previous field ID in the current struct.
-    ## @return 2-element list [fieldId, typeTag].
-    func readFieldHeader(lastId: int) -> List<int> {
+    ## @return Tuple (fieldId, typeTag).
+    func readFieldHeader(lastId: int) -> (int, int) {
         b = this.readU8()
-        if b == 0 { return [0, 0] }
+        if b == 0 { return (0, 0) }
         delta = (b >> 4) & 15
         tag = b & 15
         fid = lastId + delta
         if delta == 0 { fid = this.readZigZag() }
-        return [fid, tag]
+        return (fid, tag)
     }
 
-    ## Read a Thrift Compact list header, returning [elemTypeTag, count].
+    ## Read a Thrift Compact list header, returning (elemTypeTag, count).
     ##
-    ## @return 2-element list [elemTypeTag, count].
-    func readListHeader() -> List<int> {
+    ## @return Tuple (elemTypeTag, count).
+    func readListHeader() -> (int, int) {
         b = this.readU8()
         sz = (b >> 4) & 15
         et = b & 15
         if sz == 15 { sz = this.readUVarint() }
-        return [et, sz]
+        return (et, sz)
     }
 
     ## Skip any Thrift Compact value of the given typeTag recursively so unknown metadata fields are safely ignored.
@@ -238,8 +235,7 @@ class TCompReader {
             return
         }
         if typeTag == 9 || typeTag == 10 {
-            lh = this.readListHeader()
-            et = lh[0]; cnt = lh[1]
+            (et, cnt) = this.readListHeader()
             for _ in range(cnt) { this.skipValue(et) }
             return
         }
@@ -256,10 +252,10 @@ class TCompReader {
         if typeTag == 12 {
             last = 0
             while true {
-                fh = this.readFieldHeader(last)
-                if fh[1] == 0 { return }
-                last = fh[0]
-                this.skipValue(fh[1])
+                (fid, ftag) = this.readFieldHeader(last)
+                if ftag == 0 { return }
+                last = fid
+                this.skipValue(ftag)
             }
         }
     }
@@ -380,6 +376,10 @@ func pqDecompressPage(comp: Bytes, codec: int, maxUncompressed: int = 0) -> Byte
         if cap <= 0 { cap = max(268435456, comp.len() * 16) }
         return compress.gzipDecompressBounded(comp, cap)
     }
-    if codec == 6 { return compress.zstdDecompress(comp) }
+    if codec == 6 {
+        cap = maxUncompressed
+        if cap <= 0 { cap = max(268435456, comp.len() * 16) }
+        return compress.zstdDecompressBounded(comp, cap)
+    }
     throw Error("Unsupported Parquet read compression codec: " + str(codec))
 }

@@ -27,26 +27,10 @@ func dataIsZeroWidthCodepoint(cp: int) -> bool {
 ## @param text Input UTF-8 string.
 ## @return Visual column width in monospace cells.
 func dataDisplayWidth(text: str) -> int {
-    n = len(text)
-    i = 0
-    w = 0
-    while i < n {
-        b0 = text.byteAt(i)
-        if b0 == b'\t' {
-            w += 2
-            i += 1
-            continue
-        }
-        step = strings.utf8ByteLen(b0)
-        if i + step > n {
-            w += 1
-            i += 1
-            continue
-        }
-        w += strings.charWidth(text.codePointAt(i))
-        i += step
+    if !text.contains("\t") {
+        return strings.displayWidth(text)
     }
-    return w
+    return strings.displayWidth(text.replace("\t", "  "))
 }
 
 ## Sanitize a table cell for single-line rendering and optionally truncate at UTF-8 codepoint boundaries to maxWidth visual columns.
@@ -62,30 +46,7 @@ func dataSanitizeCell(text: str, maxWidth: int) -> str {
     if maxWidth <= 3 || dataDisplayWidth(clean) <= maxWidth {
         return clean
     }
-    limit = maxWidth - 3
-    n = len(clean)
-    i = 0
-    w = 0
-    endByte = 0
-    while i < n {
-        b0 = clean.byteAt(i)
-        step = strings.utf8ByteLen(b0)
-        cw = 1
-        if i + step > n {
-            step = 1
-        } else {
-            cw = strings.charWidth(clean.codePointAt(i))
-        }
-        if w + cw > limit { break }
-        w += cw
-        i += step
-        endByte = i
-    }
-    if endByte == 0 { return "..." }
-    sb = StrBuf()
-    sb.append(clean.readN(0, endByte))
-    sb.append("...")
-    return sb.str()
+    return strings.truncateWidth(clean, maxWidth - 3) + "..."
 }
 
 ## Pad a cell string on the left or right with spaces to reach a target monospace visual width.

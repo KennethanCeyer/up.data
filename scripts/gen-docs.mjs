@@ -12,8 +12,9 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const srcDir = path.join(repoRoot, "src");
 const refMdPath = path.join(repoRoot, "docs", "REFERENCE.md");
 const refUpxPath = path.join(repoRoot, "website", "src", "data", "reference.upx");
@@ -238,7 +239,7 @@ function parseFuncHeader(raw, isMethod) {
   if (closeIdx < 0) return null;
   const paramStr = raw.slice(openIdx + 1, closeIdx).trim();
   const rest = raw.slice(closeIdx + 1);
-  const retMatch = rest.match(/^\s*->\s*([^\s{=]+)/);
+  const retMatch = rest.match(/^\s*->\s*([^{=]+)/);
   const retType = retMatch ? retMatch[1].trim() : null;
   return { name, paramStr, retType };
 }

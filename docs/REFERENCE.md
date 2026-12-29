@@ -1,6 +1,6 @@
 # up.data API Reference
 
-Complete API reference for `up.data` covering 814 exported symbols across 25 modules.
+Complete API reference for `up.data` covering 812 exported symbols across 25 modules.
 
 ## Modules
 
@@ -8,7 +8,7 @@ Complete API reference for `up.data` covering 814 exported symbols across 25 mod
 | --- | --- | ---: | --- |
 | [Package Entry Point](#mod) | `src/mod.up` | 1 | Unified re-export of all up.data subsystems and package version metadata. |
 | [Series Core & Typed Accessors](#series-core) | `src/series/core.up` | 57 | Columnar Series container, dtype tags (f64, i64, str, bool, date, timestamp, duration), null masks, and constructors. |
-| [Series Gather, Radix Sort & Uniqueness](#series-sort) | `src/series/sort.up` | 21 | Parallel gather kernels, O(n) LSD radix sort, dictionary counting sort, argsort, unique, valueCounts, and membership. |
+| [Series Gather, Radix Sort & Uniqueness](#series-sort) | `src/series/sort.up` | 20 | Parallel gather kernels, O(n) LSD radix sort, dictionary counting sort, argsort, unique, valueCounts, and membership. |
 | [Series Numeric & Statistical Ops](#series-numeric) | `src/series/numeric.up` | 51 | Vectorized arithmetic, descriptive stats, quantiles, ranking, scaling, binning, comparisons, and functional maps. |
 | [Series String & Regex Ops](#series-string) | `src/series/string.up` | 16 | Case/trim/slice transforms, substring predicates, regex extract/replace/match, and delimiter splitting. |
 | [Series Date, Timestamp & Duration](#series-datetime) | `src/series/datetime.up` | 41 | Native calendar Date, tz-aware UTC/offset Timestamp, and Duration Series with ISO-8601 parsing, calendar accessors, and truncation. |
@@ -23,7 +23,7 @@ Complete API reference for `up.data` covering 814 exported symbols across 25 mod
 | [Shared Schema Inference & Delimited Writer](#codec-schema) | `src/codec/schema.up` | 19 | Shared type inference, auto-promotion diagnostics, UTF-8 sanitization, BOM stripping, and RFC 4180 CSV/TSV formatting. |
 | [RFC 4180 Fallback & Streaming Readers](#codec-csv-rfc4180) | `src/codec/csv_rfc4180.up` | 8 | Quoted/multiline CSV parser plus bounded-memory streaming chunked CSV/JSONL readers with scan-level predicate pushdown. |
 | [64-Bit SWAR Parallel CSV/TSV Engine](#codec-csv-swar) | `src/codec/csv_swar.up` | 20 | Multi-threaded parallel range I/O and zero-copy 64-bit SWAR byte-slice CSV/TSV parsing with column projection pushdown. |
-| [JSON, JSONL, TOML, YAML & XLSX Codecs](#codec-structured) | `src/codec/structured.up` | 27 | Structured document and spreadsheet codecs with BOM stripping, malformed-line tolerance, and ZIP magic guards. |
+| [JSON, JSONL, TOML, YAML & XLSX Codecs](#codec-structured) | `src/codec/structured.up` | 26 | Structured document and spreadsheet codecs with BOM stripping, malformed-line tolerance, and ZIP magic guards. |
 | [UPDF Binary Columnar Codec](#codec-updf) | `src/codec/updf.up` | 16 | Parallel row-group striped LZ4 + xxhash64 `.updf` v3/v2 containers with temporal types, projection pushdown, and v1 compatibility. |
 | [Parquet Thrift Compact & RLE Codec](#codec-parquet-thrift) | `src/codec/parquet_thrift.up` | 28 | Apache Thrift Compact Protocol wire encoder/decoder, RLE/BitPacked hybrid codec, and Snappy/Zstd/Gzip page compression. |
 | [Apache Parquet Reader & Writer](#codec-parquet) | `src/codec/parquet.up` | 19 | Interoperable Apache Parquet v1/v2 reader & writer (Uncompressed/Snappy/Gzip/Zstd, PLAIN/RLE_DICTIONARY, column pruning). |
@@ -916,20 +916,6 @@ Parameters:
 - `ascending`: Sort ascending when true, descending when false.
 
 Returns: Permutation list of row indices.
-
-### `dataStrCmp`
-
-```up
-func dataStrCmp(a: str, b: str) -> int
-```
-
-Compare two strings lexicographically by UTF-8 byte order.
-
-Parameters:
-- `a`: First string.
-- `b`: Second string.
-
-Returns: Negative if a < b, 0 if equal, positive if a > b.
 
 ### `dataArgsortInt`
 
@@ -2899,7 +2885,7 @@ Returns: List of column names.
 ### `DataRow.toMap`
 
 ```up
-func DataRow.toMap() -> Map<str,
+func DataRow.toMap() -> Map<str, str>
 ```
 
 Materialize this row as a string-valued column map.
@@ -3347,7 +3333,7 @@ Returns: Filtered/reordered DataFrame ready for continued chaining.
 ### `DataFrame.toRecords`
 
 ```up
-func DataFrame.toRecords() -> List<Map<str,
+func DataFrame.toRecords() -> List<Map<str, str>>
 ```
 
 Export all rows as a list of column-name-to-string record maps.
@@ -6520,10 +6506,10 @@ Returns: Total matches (>= 0) or -1 on duplicate right key.
 ### `dfJoinIntUniqueFast`
 
 ```up
-func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, how: str, handled: Ptr) -> DataFrame
+func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, how: str) -> (bool, DataFrame)
 ```
 
-Fast parallel int64 inner/left join path for unique right-side keys (sets handled=1 when fast path succeeded).
+Fast parallel int64 inner/left join path for unique right-side keys.
 
 Parameters:
 - `left`: Left DataFrame.
@@ -6531,9 +6517,8 @@ Parameters:
 - `leftKey`: Join key column in left.
 - `rightKey`: Join key column in right.
 - `how`: Join mode ("inner" or "left").
-- `handled`: Out flag pointer (writeI64(0, 1) when fast path succeeded).
 
-Returns: Joined DataFrame when handled == 1.
+Returns: Tuple `(handled, joined)` where `handled` is true when the fast path succeeded.
 
 ### `joinCoalesceKeySeries`
 
@@ -7446,19 +7431,6 @@ Returns: Parsed DataFrame.
 
 Structured document and spreadsheet codecs with BOM stripping, malformed-line tolerance, and ZIP magic guards.
 
-### `dataEscapeJson`
-
-```up
-func dataEscapeJson(s: str) -> str
-```
-
-Escape a string for safe JSON output.
-
-Parameters:
-- `s`: Raw string.
-
-Returns: JSON-escaped inner string (without surrounding quotes).
-
 ### `dataJsonScalarCell`
 
 ```up
@@ -8287,25 +8259,25 @@ Returns: Decoded string.
 ### `TCompReader.readFieldHeader`
 
 ```up
-func TCompReader.readFieldHeader(lastId: int) -> List<int>
+func TCompReader.readFieldHeader(lastId: int) -> (int, int)
 ```
 
-Read the next field header in a Thrift Compact struct; returns [fieldId, typeTag] ([0, 0] on STOP byte).
+Read the next field header in a Thrift Compact struct; returns (fieldId, typeTag) ((0, 0) on STOP byte).
 
 Parameters:
 - `lastId`: Previous field ID in the current struct.
 
-Returns: 2-element list [fieldId, typeTag].
+Returns: Tuple (fieldId, typeTag).
 
 ### `TCompReader.readListHeader`
 
 ```up
-func TCompReader.readListHeader() -> List<int>
+func TCompReader.readListHeader() -> (int, int)
 ```
 
-Read a Thrift Compact list header, returning [elemTypeTag, count].
+Read a Thrift Compact list header, returning (elemTypeTag, count).
 
-Returns: 2-element list [elemTypeTag, count].
+Returns: Tuple (elemTypeTag, count).
 
 ### `TCompReader.skipValue`
 

@@ -461,7 +461,7 @@ class DataFrame {
     ## @return Gathered DataFrame.
     func take(indices: List<int>) -> DataFrame {
         n = len(indices)
-        if n == 0 { return this.takePtr(bytes.alloc(8).ptr(), 0, true) }
+        if n == 0 { return this.takePtr(Ptr.null(), 0, true) }
         pIdx = indices.cPtr()
         srcN = this.nrows()
         allNonNeg = true

@@ -629,7 +629,7 @@ func decodeUpdfV2Projected(data: Bytes, keepCols: List<str>) -> DataFrame {
             continue
         }
         valid = List<bool>()
-        pNull = pTz
+        pNull = Ptr.null()
         if hasNulls == 1 { valid = listFill(nr, false); if nr > 0 { pNull = valid.cPtr() } }
         if kind == 0 {
             fv = listFill(nr, 0.0)

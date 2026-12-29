@@ -17,12 +17,13 @@ func benchUpdfRead(updfPath: str) -> List<float> {
 }
 
 func main() {
+    tmpDir = file.tempDir()
     csvPath = os.env("UPDATA_BENCH_CSV")
-    if len(csvPath) == 0 { csvPath = "/tmp/updata_bench_facts.csv" }
+    if len(csvPath) == 0 { csvPath = tmpDir + "/updata_bench_facts.csv" }
     dimPath = os.env("UPDATA_BENCH_DIM")
-    if len(dimPath) == 0 { dimPath = "/tmp/updata_bench_dim.csv" }
+    if len(dimPath) == 0 { dimPath = tmpDir + "/updata_bench_dim.csv" }
     updfPath = os.env("UPDATA_BENCH_UPDF")
-    if len(updfPath) == 0 { updfPath = "/tmp/updata_bench_facts.updf" }
+    if len(updfPath) == 0 { updfPath = tmpDir + "/updata_bench_facts.updf" }
     mode = os.env("UPDATA_BENCH_MODE")
 
     if mode == "prep" {

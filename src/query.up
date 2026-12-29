@@ -3,7 +3,7 @@
 import math
 import {
     DTYPE_BOOL, DTYPE_FLOAT, DTYPE_STR, Series,
-    dataStrCmp, seriesBool, seriesFloat, seriesStr
+    seriesBool, seriesFloat, seriesStr
 } from series
 import { DataFrame } from df
 
@@ -164,13 +164,10 @@ func queryCompareSeries(a: Series, b: Series, op: str) -> List<bool> {
             sb = b.atStr(i)
             if op == "==" { out[i] = sa == sb }
             else if op == "!=" { out[i] = sa != sb }
-            else {
-                cmp = dataStrCmp(sa, sb)
-                if op == "<" { out[i] = cmp < 0 }
-                else if op == "<=" { out[i] = cmp <= 0 }
-                else if op == ">" { out[i] = cmp > 0 }
-                else if op == ">=" { out[i] = cmp >= 0 }
-            }
+            else if op == "<" { out[i] = sa < sb }
+            else if op == "<=" { out[i] = sa <= sb }
+            else if op == ">" { out[i] = sa > sb }
+            else if op == ">=" { out[i] = sa >= sb }
         } else if isBool {
             ba = a.atBool(i)
             bb = b.atBool(i)

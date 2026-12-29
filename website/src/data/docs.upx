@@ -29,7 +29,7 @@ export const DOC_CHAPTERS = [
 export func resolveDocSlug(slug) {
     if !slug { return DOC_CHAPTERS[0].slug }
     const mapped = DOC_LEGACY_ALIASES[slug] || slug
-    for (let i = 0; i < DOC_CHAPTERS.length; i = i + 1) {
+    for (let i = 0; i < DOC_CHAPTERS.length; i += 1) {
         if DOC_CHAPTERS[i].slug === mapped { return mapped }
     }
     return DOC_CHAPTERS[0].slug
@@ -37,7 +37,7 @@ export func resolveDocSlug(slug) {
 
 export func findDocChapter(slug) {
     const resolved = resolveDocSlug(slug)
-    for (let i = 0; i < DOC_CHAPTERS.length; i = i + 1) {
+    for (let i = 0; i < DOC_CHAPTERS.length; i += 1) {
         if DOC_CHAPTERS[i].slug === resolved { return DOC_CHAPTERS[i] }
     }
     return DOC_CHAPTERS[0]

@@ -2,12 +2,12 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-const websiteDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const websiteDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(websiteDir, "..");
 const ssrDir = path.join(websiteDir, ".ssr");
 const docsDataDir = path.join(websiteDir, "src", "data", "docs");
@@ -41,7 +41,6 @@ function isExecutable(p) {
 function resolveUptrans() {
   const candidates = [
     process.env.UPTRANS_BIN,
-    process.env.UPX_BIN,
     path.join(os.homedir(), ".local/bin/uptrans"),
     path.join(websiteDir, ".cache/uptrans"),
     "/usr/local/bin/uptrans"
@@ -437,7 +436,7 @@ async function main() {
     updateDocOutputsInSourceFiles(docUpdates);
     updateSiteOutputsInSourceFile(siteUpdates);
     console.log(
-      `[verify-doc-snippets] Wrote verified up 0.5.11 outputs for ${docUpdates.length} doc + ${siteUpdates.length} site snippets (total ${results.length}/${results.length} executed, 0 skipped).`
+      `[verify-doc-snippets] Wrote verified up 0.5.14 outputs for ${docUpdates.length} doc + ${siteUpdates.length} site snippets (total ${results.length}/${results.length} executed, 0 skipped).`
     );
   } else {
     const counts = results.reduce((acc, r) => {

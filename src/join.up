@@ -149,23 +149,21 @@ func joinIntProbeHash(pLk: Ptr, nl: int, pRk: Ptr, nr: int, pRIdx: Ptr) -> int {
     return joinProbeFlatHashUniqueWorker(pLk, pHk, pHv, mask, pRIdx, 0, nl)
 }
 
-## Fast parallel int64 inner/left join path for unique right-side keys (sets handled=1 when fast path succeeded).
+## Fast parallel int64 inner/left join path for unique right-side keys.
 ##
 ## @param left Left DataFrame.
 ## @param right Right DataFrame.
 ## @param leftKey Join key column in left.
 ## @param rightKey Join key column in right.
 ## @param how Join mode ("inner" or "left").
-## @param handled Out flag pointer (writeI64(0, 1) when fast path succeeded).
-## @return Joined DataFrame when handled == 1.
-func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, how: str, handled: Ptr) -> DataFrame {
+## @return Tuple `(handled, joined)` where `handled` is true when the fast path succeeded.
+func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, how: str) -> (bool, DataFrame) {
     lk = left.col(leftKey)
     rk = right.col(rightKey)
     nl = lk.len()
     nr = rk.len()
     if nl == 0 || nr == 0 || !lk.allValid || !rk.allValid {
-        handled.writeI64(0, 0)
-        return left
+        return (false, left)
     }
     pLk = lk.ivals.cPtr()
     pRk = rk.ivals.cPtr()
@@ -190,11 +188,9 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
         totalHits = joinIntProbeHash(pLk, nl, pRk, nr, pRIdx)
     }
     if totalHits < 0 {
-        handled.writeI64(0, 0)
-        return left
+        return (false, left)
     }
 
-    handled.writeI64(0, 1)
     sameKey = leftKey == rightKey
     outCols = List<Series>()
     used = Set<str>()
@@ -212,10 +208,10 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
             if used.has(s.name) { s = s.rename(s.name + "_right") }
             outCols.push(s)
         }
-        return DataFrame(outCols)
+        return (true, DataFrame(outCols))
     }
     if totalHits == 0 {
-        emptyIdx = bytes.alloc(8).ptr()
+        emptyIdx = Ptr.null()
         for colIdx in range(left.ncols()) {
             s = left.cols[colIdx].takePtr(emptyIdx, 0, true)
             outCols.push(s); used.add(s.name)
@@ -227,7 +223,7 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
             if used.has(s.name) { s = s.rename(s.name + "_right") }
             outCols.push(s)
         }
-        return DataFrame(outCols)
+        return (true, DataFrame(outCols))
     }
     lOutMem = bytes.alloc(totalHits * 8)
     rOutMem = bytes.alloc(totalHits * 8)
@@ -249,7 +245,7 @@ func dfJoinIntUniqueFast(left: DataFrame, right: DataFrame, leftKey: str, rightK
         if used.has(s.name) { s = s.rename(s.name + "_right") }
         outCols.push(s)
     }
-    return DataFrame(outCols)
+    return (true, DataFrame(outCols))
 }
 
 ## Coalesce a shared join key column from left and right rows while preserving original dtype and temporal metadata.
@@ -477,11 +473,8 @@ func dfJoinOn(left: DataFrame, right: DataFrame, leftKey: str, rightKey: str, ho
     useIntKey = dtypeIsIntBacked(lk.dtype) && lk.dtype == rk.dtype
 
     if useIntKey && (mode == "inner" || mode == "left") {
-        flagMem = bytes.alloc(8)
-        flagPtr = flagMem.ptr()
-        flagPtr.writeI64(0, 0)
-        fastRes = dfJoinIntUniqueFast(left, right, leftKey, rightKey, mode, flagPtr)
-        if flagPtr.readI64(0) == 1 { return fastRes }
+        (fastOk, fastRes) = dfJoinIntUniqueFast(left, right, leftKey, rightKey, mode)
+        if fastOk { return fastRes }
     }
 
     rBuckets = Map<str, List<int>>()

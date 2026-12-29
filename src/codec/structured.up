@@ -13,14 +13,6 @@ import {
 import { DataFrame, dfEmpty } from df
 import { buildInferredSeries, dataStripBom } from codec.schema
 
-## Escape a string for safe JSON output.
-##
-## @param s Raw string.
-## @return JSON-escaped inner string (without surrounding quotes).
-func dataEscapeJson(s: str) -> str {
-    return json.escape(s)
-}
-
 ## Convert a single scalar Json value into a string cell suitable for type inference.
 ##
 ## @param v Parsed Json value.
@@ -164,7 +156,7 @@ func dfToJson(df: DataFrame) -> str {
         for colIdx in range(df.ncols()) {
             if colIdx > 0 { sb.append(",") }
             col = df.cols[colIdx]
-            sb.append("\"" + dataEscapeJson(col.name) + "\":")
+            sb.append(json.quote(col.name) + ":")
             if !col.isValidAt(r) {
                 sb.append("null")
             } else if col.dtype == DTYPE_INT {
@@ -174,7 +166,7 @@ func dfToJson(df: DataFrame) -> str {
             } else if col.dtype == DTYPE_BOOL {
                 if col.bvals[r] { sb.append("true") } else { sb.append("false") }
             } else {
-                sb.append("\"" + dataEscapeJson(col.atStr(r)) + "\"")
+                sb.append(json.quote(col.atStr(r)))
             }
         }
         sb.append("}")
@@ -202,7 +194,7 @@ func dfToJsonl(df: DataFrame) -> str {
         for colIdx in range(df.ncols()) {
             if colIdx > 0 { sb.append(",") }
             col = df.cols[colIdx]
-            sb.append("\"" + dataEscapeJson(col.name) + "\":")
+            sb.append(json.quote(col.name) + ":")
             if !col.isValidAt(r) {
                 sb.append("null")
             } else if col.dtype == DTYPE_INT {
@@ -212,7 +204,7 @@ func dfToJsonl(df: DataFrame) -> str {
             } else if col.dtype == DTYPE_BOOL {
                 if col.bvals[r] { sb.append("true") } else { sb.append("false") }
             } else {
-                sb.append("\"" + dataEscapeJson(col.atStr(r)) + "\"")
+                sb.append(json.quote(col.atStr(r)))
             }
         }
         sb.append("}\n")
@@ -419,7 +411,7 @@ func encodeXlsx(df: DataFrame, sheetName: str) -> Bytes {
     sb.append("[[")
     for cIdx in range(df.ncols()) {
         if cIdx > 0 { sb.append(",") }
-        sb.append("\"" + dataEscapeJson(df.cols[cIdx].name) + "\"")
+        sb.append(json.quote(df.cols[cIdx].name))
     }
     sb.append("]")
     for r in range(df.nrows()) {
@@ -436,7 +428,7 @@ func encodeXlsx(df: DataFrame, sheetName: str) -> Bytes {
             } else if col.dtype == DTYPE_BOOL {
                 if col.bvals[r] { sb.append("true") } else { sb.append("false") }
             } else {
-                sb.append("\"" + dataEscapeJson(col.atStr(r)) + "\"")
+                sb.append(json.quote(col.atStr(r)))
             }
         }
         sb.append("]")

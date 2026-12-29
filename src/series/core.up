@@ -70,7 +70,7 @@ func dtypeName(dtype: int) -> str {
 ## @return Formatted string representation.
 func dataFormatFloat(v: float, decimals: int) -> str {
     if math.isNaN(v) { return "NaN" }
-    if (v > 1e308 || v < -1e308) {
+    if math.isInf(v) {
         if v < 0.0 { return "-Inf" }
         return "Inf"
     }
