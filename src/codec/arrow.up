@@ -77,9 +77,7 @@ class FbWriter {
     func putI16(v: int) {
         this.prep(2, 2)
         this.head -= 2
-        p = this.buf.ptr()
-        p.writeU8(this.head, v & 255)
-        p.writeU8(this.head + 1, (v >> 8) & 255)
+        this.buf.ptr().writeI16(this.head, v)
     }
 
     ## Prepend a 32-bit little-endian integer.
