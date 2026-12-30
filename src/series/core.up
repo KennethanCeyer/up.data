@@ -32,10 +32,7 @@ const DTYPE_DURATION: int = 6
 func dataThreadCount() -> int {
     raw = os.env("UPDATA_THREADS")
     if len(raw) > 0 {
-        w = raw.toInt()
-        if w < 1 { return 1 }
-        if w > 16 { return 16 }
-        return w
+        return clamp(raw.toInt(), 1, 16)
     }
     return 8
 }
